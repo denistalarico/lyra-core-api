@@ -6,6 +6,8 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Repository, SelectQueryBuilder } from 'typeorm';
 import type { RequestContext } from '../../common/context/request-context.interface';
+import { ActivityEntityType } from '../activities/enums';
+import { saveWithArchivedActivities } from '../activities/services/activity-archive';
 import { CreateInboxChannelDto } from './dto/create-inbox-channel.dto';
 import { CreateInboxConversationDto } from './dto/create-inbox-conversation.dto';
 import { CreateInboxMessageDto } from './dto/create-inbox-message.dto';
@@ -704,7 +706,14 @@ export class InboxService {
         dto.status === 'archived' ? new Date() : conversation.archivedAt,
     });
 
-    const saved = await this.conversationsRepository.save(conversation);
+    const saved =
+      dto.status === 'archived'
+        ? await saveWithArchivedActivities(
+            this.conversationsRepository,
+            conversation,
+            ActivityEntityType.InboxConversation,
+          )
+        : await this.conversationsRepository.save(conversation);
 
     await this.eventsRepository.save(
       this.eventsRepository.create({
@@ -788,7 +797,11 @@ export class InboxService {
       archivedBy: ctx.userId ?? null,
     };
 
-    const saved = await this.conversationsRepository.save(conversation);
+    const saved = await saveWithArchivedActivities(
+      this.conversationsRepository,
+      conversation,
+      ActivityEntityType.InboxConversation,
+    );
 
     await this.createEvent(ctx, saved.id, 'conversation_archived');
 

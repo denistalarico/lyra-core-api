@@ -11,6 +11,7 @@ import { Brackets, In, IsNull, Repository, EntityManager } from 'typeorm';
 import { isActiveProductEntitlement } from '../../../common/context/product-entitlement-availability';
 import { AgencyActivity, AgencyActivityLink } from '../../activities/entities';
 import { ActivityEntityType, ActivityStatus } from '../../activities/enums';
+import { archiveLinkedActivities } from '../../activities/services/activity-archive';
 import { AgencyProject, AgencyTask } from '../../projects/entities';
 import { ProjectStatus, TaskStatus } from '../../projects/enums';
 import {
@@ -452,20 +453,32 @@ export class ClientsService {
       delete (profile as Partial<AgencyClient>).status;
       delete (profile as Partial<AgencyClient>).archivedAt;
     }
-    const persisted = contactChanged
+    const archiving = dto.status === AgencyClientStatus.Archived;
+    const persisted = contactChanged || archiving
       ? await this.clientsRepository.manager.transaction(async (manager) => {
-          // Serialize company setup with explicit company changes.
-          await manager.getRepository(AgencyClient).findOneOrFail({
-            where: { id: client.id },
-            lock: { mode: 'pessimistic_write' },
-          });
+          if (contactChanged) {
+            // Serialize company setup with explicit company changes.
+            await manager.getRepository(AgencyClient).findOneOrFail({
+              where: { id: client.id },
+              lock: { mode: 'pessimistic_write' },
+            });
+          }
           const saved = await manager.getRepository(AgencyClient).save(profile);
-          await this.companySetup.apply(
-            manager,
-            saved,
-            dto.companyContactIds,
-            context.userId,
-          );
+          if (contactChanged) {
+            await this.companySetup.apply(
+              manager,
+              saved,
+              dto.companyContactIds,
+              context.userId,
+            );
+          }
+          if (archiving) {
+            await archiveLinkedActivities(
+              manager,
+              saved,
+              ActivityEntityType.Client,
+            );
+          }
           return saved;
         })
       : await this.clientsRepository.save(profile);
@@ -547,20 +560,26 @@ export class ClientsService {
       afterCommit: Array<() => Promise<unknown>>;
     },
   ) {
-    const repository =
-      operation?.manager.getRepository(AgencyClient) ?? this.clientsRepository;
-    const client = await repository.findOne({
-      where: {
-        id: clientId,
-        tenantId: context.tenantId,
-        workspaceId: context.workspaceId,
-      },
-    });
-    if (!client) throw new NotFoundException('Client not found');
-    client.status = AgencyClientStatus.Archived;
-    client.archivedAt = client.archivedAt ?? new Date();
-    client.archiveStatus = 'none';
-    const saved = await repository.save(client);
+    const persist = async (manager: EntityManager) => {
+      const repository = manager.getRepository(AgencyClient);
+      const client = await repository.findOne({
+        where: {
+          id: clientId,
+          tenantId: context.tenantId,
+          workspaceId: context.workspaceId,
+        },
+      });
+      if (!client) throw new NotFoundException('Client not found');
+      client.status = AgencyClientStatus.Archived;
+      client.archivedAt ??= new Date();
+      client.archiveStatus = 'none';
+      const saved = await repository.save(client);
+      await archiveLinkedActivities(manager, saved, ActivityEntityType.Client);
+      return saved;
+    };
+    const saved = operation
+      ? await persist(operation.manager)
+      : await this.clientsRepository.manager.transaction(persist);
     const notify = () =>
       this.lifecycleHooks.onClientArchived({
         ...context,

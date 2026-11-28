@@ -8,6 +8,8 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, IsNull, Raw } from 'typeorm';
 import { RequestContext } from '../../../common/context/request-context.interface';
+import { ActivityEntityType } from '../../activities/enums';
+import { archiveLinkedActivities } from '../../activities/services/activity-archive';
 import { InboxDomainOutboxEntity } from '../../inbox/entities/inbox-domain-outbox.entity';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
 import { CrmOpportunityEventEntity } from '../entities/crm-opportunity-event.entity';
@@ -219,6 +221,14 @@ export class CrmOpportunityCommandService {
       const saved = await manager
         .getRepository(CrmOpportunityEntity)
         .save(locked);
+      if (saved.deletedAt) {
+        await archiveLinkedActivities(
+          manager,
+          saved,
+          ActivityEntityType.CrmOpportunity,
+          ActivityEntityType.SalesOpportunity,
+        );
+      }
       await this.appendHistory(manager, ctx, {
         ...options,
         opportunity: saved,

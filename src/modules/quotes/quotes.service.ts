@@ -6,6 +6,8 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ILike, Repository } from 'typeorm';
+import { ActivityEntityType } from '../activities/enums';
+import { saveWithArchivedActivities } from '../activities/services/activity-archive';
 import { ContactEntity } from '../contacts/entities/contact.entity';
 import { SalesNotificationPublisher } from '../crm/sales-notification.publisher';
 import { DocumentPdfRendererService } from '../document-layouts/document-pdf-renderer.service';
@@ -449,7 +451,14 @@ export class QuotesService {
       quote.quoteNumber = await this.generateQuoteNumber(context);
     }
 
-    const saved = await this.quotesRepo.save(quote);
+    const saved =
+      dto.status === 'archived'
+        ? await saveWithArchivedActivities(
+            this.quotesRepo,
+            quote,
+            ActivityEntityType.SalesQuote,
+          )
+        : await this.quotesRepo.save(quote);
 
     if (dto.status && dto.status !== previousStatus) {
       await this.recordStatusChange(
@@ -813,7 +822,14 @@ export class QuotesService {
     quote.status = status;
     quote.updatedByUserId = context.userId ?? quote.updatedByUserId;
 
-    const saved = await this.quotesRepo.save(quote);
+    const saved =
+      status === 'archived'
+        ? await saveWithArchivedActivities(
+            this.quotesRepo,
+            quote,
+            ActivityEntityType.SalesQuote,
+          )
+        : await this.quotesRepo.save(quote);
 
     if (previousStatus !== status) {
       const statusHistory = await this.recordStatusChange(

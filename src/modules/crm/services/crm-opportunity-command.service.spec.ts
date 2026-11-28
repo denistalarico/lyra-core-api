@@ -1,4 +1,6 @@
 import { ConflictException } from '@nestjs/common';
+import { ActivityEntityType } from '../../activities/enums';
+import * as activityArchive from '../../activities/services/activity-archive';
 import { CrmOpportunityEventEntity } from '../entities/crm-opportunity-event.entity';
 import { CrmOpportunityEntity } from '../entities/crm-opportunity.entity';
 import { CrmPipelineEntity } from '../entities/crm-pipeline.entity';
@@ -251,6 +253,36 @@ function harness(
 }
 
 describe('CrmOpportunityCommandService', () => {
+  it('archives both opportunity link types before committing and rolls back on cascade failure', async () => {
+    const current = opportunity();
+    const { service, committed } = harness({ initial: [current] });
+    const archived = { ...current, deletedAt: new Date() };
+    const cascade = jest.spyOn(activityArchive, 'archiveLinkedActivities');
+
+    try {
+      cascade.mockRejectedValueOnce(new Error('cascade failed'));
+      await expect(service.updateOpportunity(ctx, archived)).rejects.toThrow(
+        'cascade failed',
+      );
+      expect(committed.opportunities[0].deletedAt).toBeNull();
+
+      cascade.mockResolvedValueOnce(undefined);
+      await service.updateOpportunity(ctx, archived);
+      expect(cascade).toHaveBeenLastCalledWith(
+        expect.objectContaining({ getRepository: expect.any(Function) }),
+        expect.objectContaining({
+          id: current.id,
+          deletedAt: archived.deletedAt,
+        }),
+        ActivityEntityType.CrmOpportunity,
+        ActivityEntityType.SalesOpportunity,
+      );
+      expect(committed.opportunities[0].deletedAt).toEqual(archived.deletedAt);
+    } finally {
+      cascade.mockRestore();
+    }
+  });
+
   describe('distributeOpportunityOwner (Fase 4)', () => {
     const pipelineId = opportunity().pipelineId;
 

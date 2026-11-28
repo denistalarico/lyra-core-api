@@ -11,6 +11,6 @@ export type NotificationProcessingResult =
     }
   | {
       status: 'skipped';
-      reason: 'no_recipients';
+      reason: 'no_recipients' | 'inactive_activity';
       recipientCount: 0;
     };

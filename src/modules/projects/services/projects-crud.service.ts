@@ -7,6 +7,8 @@ import {
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, Repository } from 'typeorm';
+import { ActivityEntityType } from '../../activities/enums';
+import { saveWithArchivedActivities } from '../../activities/services/activity-archive';
 import {
   AgencyProject,
   AgencyProjectAttachment,
@@ -266,7 +268,17 @@ export class ProjectsCrudService {
       }
     }
 
-    const saved = await this.projectsRepository.save(project);
+    if (dto.status === ProjectStatus.Archived) {
+      project.archivedAt = new Date();
+    }
+    const saved =
+      dto.status === ProjectStatus.Archived
+        ? await saveWithArchivedActivities(
+            this.projectsRepository,
+            project,
+            ActivityEntityType.Project,
+          )
+        : await this.projectsRepository.save(project);
 
     // Record events using captured prev values
     if (dto.status !== undefined && dto.status !== prev.status) {
@@ -324,7 +336,11 @@ export class ProjectsCrudService {
     project.status = ProjectStatus.Archived;
     project.archivedAt = new Date();
 
-    const saved = await this.projectsRepository.save(project);
+    const saved = await saveWithArchivedActivities(
+      this.projectsRepository,
+      project,
+      ActivityEntityType.Project,
+    );
     void this.recordEvent(context, id, 'Projeto arquivado');
 
     return saved;

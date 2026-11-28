@@ -6,7 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, In, MoreThan, Repository } from 'typeorm';
+import { Brackets, In, IsNull, MoreThan, Repository } from 'typeorm';
 import { AgencyActivity, AgencyActivityLink } from '../entities';
 import {
   ActivityEntityType,
@@ -25,6 +25,7 @@ import {
   UpdateActivityDto,
 } from '../dto';
 import { ActivityNotificationPublisher } from './activity-notification.publisher';
+import { archiveActivityNotifications } from './activity-archive';
 import { EmailService } from '../../email/email.service';
 
 type RequestContext = {
@@ -648,22 +649,28 @@ export class ActivitiesService implements OnModuleInit {
   }
 
   async archive(context: RequestContext, id: string) {
-    const activity = await this.activitiesRepository.findOne({
-      where: {
-        id,
-        tenantId: context.tenantId,
-        workspaceId: context.workspaceId,
+    const saved = await this.activitiesRepository.manager.transaction(
+      async (manager) => {
+        const repository = manager.getRepository(AgencyActivity);
+        const { tenantId, workspaceId } = context;
+        const activity = await repository.findOne({
+          where: { id, tenantId, workspaceId, archivedAt: IsNull() },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!activity) throw new NotFoundException('Activity not found');
+
+        activity.archivedAt = new Date();
+        activity.status = ActivityStatus.Archived;
+        const result = await repository.save(activity);
+        await archiveActivityNotifications(
+          manager,
+          { tenantId, workspaceId },
+          [id],
+          activity.archivedAt,
+        );
+        return result;
       },
-    });
-
-    if (!activity || activity.archivedAt) {
-      throw new NotFoundException('Activity not found');
-    }
-
-    activity.archivedAt = new Date();
-    activity.status = ActivityStatus.Archived;
-
-    const saved = await this.activitiesRepository.save(activity);
+    );
     this.clearReminderTimers(saved.id);
 
     return saved;
@@ -1023,10 +1030,10 @@ export class ActivitiesService implements OnModuleInit {
     try {
       const activities = await this.activitiesRepository.find({
         where: [
-          { startAt: MoreThan(new Date()) } as any,
-          { dueAt: MoreThan(new Date()) } as any,
+          { startAt: MoreThan(new Date()), archivedAt: IsNull() },
+          { dueAt: MoreThan(new Date()), archivedAt: IsNull() },
         ],
-        order: { startAt: 'ASC', dueAt: 'ASC' } as any,
+        order: { startAt: 'ASC', dueAt: 'ASC' },
       });
 
       for (const activity of activities) {
@@ -1078,6 +1085,16 @@ export class ActivitiesService implements OnModuleInit {
     reminderAt: Date,
   ) {
     this.clearReminderTimers(activity.id);
+
+    const current = await this.activitiesRepository.findOne({
+      where: {
+        id: activity.id,
+        tenantId: activity.tenantId,
+        workspaceId: activity.workspaceId,
+        archivedAt: IsNull(),
+      },
+    });
+    if (!current || current.status === ActivityStatus.Archived) return;
 
     const links = await this.linksRepository.find({
       where: {

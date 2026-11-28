@@ -2,8 +2,10 @@ import { emailFrontendUrl } from '../../email/email-frontend-url';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Repository } from 'typeorm';
+import { DataSource, In, IsNull, Not, Repository } from 'typeorm';
 import { SettingsCryptoService } from '../../../common/crypto/settings-crypto.service';
+import { AgencyActivity } from '../../activities/entities';
+import { ActivityStatus } from '../../activities/enums';
 import {
   AgencyUserNotificationPreferencesEntity,
   AgencyWorkspaceEmailSettingsEntity,
@@ -24,6 +26,7 @@ import {
   NotificationAudience,
   NotificationDeliveryChannel,
   NotificationDeliveryStatus,
+  NotificationProductKey,
   NotificationRecipientSurface,
 } from '../enums';
 import { SelfNotificationPolicy } from '../policies/self-notification.policy';
@@ -305,6 +308,36 @@ export class NotificationEventProcessorService {
 
     const result: NotificationPersistenceResult =
       await this.dataSource.transaction(async (manager) => {
+        if (
+          event.productKey === NotificationProductKey.AGENCY &&
+          event.moduleKey === 'activities' &&
+          event.resourceType === 'activity' &&
+          event.resourceId &&
+          event.workspaceId
+        ) {
+          // A concurrent archive either waits for persistence and archives its
+          // recipients, or commits first and makes this event ineligible.
+          const activity = await manager
+            .getRepository(AgencyActivity)
+            .findOne({
+              select: { id: true },
+              where: {
+                id: event.resourceId,
+                tenantId: event.tenantId,
+                workspaceId: event.workspaceId,
+                archivedAt: IsNull(),
+                status: Not(ActivityStatus.Archived),
+              },
+              lock: { mode: 'pessimistic_read' },
+            });
+          if (!activity) {
+            return {
+              status: 'skipped',
+              reason: 'inactive_activity',
+              recipientCount: 0,
+            };
+          }
+        }
         const notificationRepo = manager.getRepository(NotificationEntity);
 
         const existing = await notificationRepo.findOne({
@@ -520,6 +553,8 @@ export class NotificationEventProcessorService {
             .map((delivery) => delivery.notificationRecipientId),
         };
       });
+
+    if (result.status === 'skipped') return result;
 
     if (result.status === 'created') {
       await Promise.allSettled(

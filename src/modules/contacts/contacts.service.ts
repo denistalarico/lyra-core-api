@@ -8,6 +8,8 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, In, Repository } from 'typeorm';
 import type { RequestContext } from '../../common/context/request-context.interface';
+import { ActivityEntityType } from '../activities/enums';
+import { saveWithArchivedActivities } from '../activities/services/activity-archive';
 import { AddContactListMemberDto } from './dto/add-contact-list-member.dto';
 import { CreateContactBusinessModeDto } from './dto/create-contact-business-mode.dto';
 import { CreateContactCustomFieldDto } from './dto/create-contact-custom-field.dto';
@@ -508,7 +510,13 @@ export class ContactsService {
     if (dto.ownerUserId !== undefined) contact.ownerUserId = dto.ownerUserId;
     if (dto.notes !== undefined) contact.notes = this.nullableString(dto.notes);
 
-    return this.contactsRepository.save(contact);
+    return dto.status === 'archived'
+      ? saveWithArchivedActivities(
+          this.contactsRepository,
+          contact,
+          ActivityEntityType.Contact,
+        )
+      : this.contactsRepository.save(contact);
   }
 
   async deleteContact(ctx: RequestContext, contactId: string) {
@@ -516,7 +524,11 @@ export class ContactsService {
 
     contact.status = 'archived';
 
-    return this.contactsRepository.save(contact);
+    return saveWithArchivedActivities(
+      this.contactsRepository,
+      contact,
+      ActivityEntityType.Contact,
+    );
   }
 
   async createMethod(

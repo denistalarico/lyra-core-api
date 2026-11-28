@@ -17,6 +17,22 @@ import { NotificationEventProcessorService } from './notification-event-processo
 import { NotificationRealtimeService } from './notification-realtime.service';
 
 describe('NotificationEventProcessorService realtime', () => {
+  it('discards a reminder queued before its activity was archived', async () => {
+    const { service, realtime, repos } = makeService({
+      moduleKey: 'activities',
+    });
+    await expect(
+      service.process({
+        ...makeEvent(),
+        eventType: 'activity.reminder',
+        moduleKey: 'activities',
+        resourceType: 'activity',
+      }),
+    ).resolves.toMatchObject({ status: 'skipped', reason: 'inactive_activity' });
+    expect(repos.notification.save).not.toHaveBeenCalled();
+    expect(realtime.emitCreatedForRecipient).not.toHaveBeenCalled();
+  });
+
   it('emits realtime after notification recipients and deliveries are created', async () => {
     const { service, realtime, repos } = makeService();
 
@@ -159,6 +175,7 @@ function makeService(
     }>;
     preferenceRows?: Array<Record<string, unknown>>;
     pushOutcomes?: Map<string, string>;
+    moduleKey?: string;
   } = {},
 ) {
   const repos = makeRepositories(options.existingNotification ?? null);
@@ -166,6 +183,9 @@ function makeService(
     transaction: jest.fn(async (callback) =>
       callback({
         getRepository: (entity: { name: string }) => {
+          if (entity.name === 'AgencyActivity') {
+            return { findOne: async () => null };
+          }
           if (entity.name === 'NotificationEntity') return repos.notification;
           if (entity.name === 'NotificationRecipientEntity')
             return repos.recipient;
@@ -178,7 +198,10 @@ function makeService(
     getRepository: jest.fn(() => repos.delivery),
   } as unknown as DataSource;
   const catalog = {
-    requireDefinition: jest.fn(() => makeDefinition()),
+    requireDefinition: jest.fn(() => ({
+      ...makeDefinition(),
+      moduleKey: options.moduleKey ?? 'tasks',
+    })),
   };
   const recipientResolver = {
     resolve: jest.fn(

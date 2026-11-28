@@ -95,7 +95,7 @@ export class NotificationRealtimeService {
         },
       });
 
-      if (!recipient?.notification) {
+      if (!recipient?.notification || recipient.archivedAt) {
         return;
       }
 

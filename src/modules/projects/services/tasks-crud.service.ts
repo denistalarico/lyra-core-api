@@ -12,6 +12,8 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, IsNull, Repository } from 'typeorm';
+import { ActivityEntityType } from '../../activities/enums';
+import { saveWithArchivedActivities } from '../../activities/services/activity-archive';
 import {
   AgencyPersonalTaskStage,
   AgencyProject,
@@ -545,7 +547,19 @@ export class TasksCrudService {
       }
     }
 
-    let saved = await this.tasksRepository.save(task);
+    if (dto.status === TaskStatus.Archived) {
+      this.assertCanDeleteTask(context, task);
+      task.archivedAt = new Date();
+    }
+    let saved =
+      dto.status === TaskStatus.Archived
+        ? await saveWithArchivedActivities(
+            this.tasksRepository,
+            task,
+            ActivityEntityType.Task,
+            ActivityEntityType.Subtask,
+          )
+        : await this.tasksRepository.save(task);
 
     if (
       dto.status !== undefined &&
@@ -609,7 +623,12 @@ export class TasksCrudService {
     task.status = TaskStatus.Archived;
     task.archivedAt = new Date();
 
-    const saved = await this.tasksRepository.save(task);
+    const saved = await saveWithArchivedActivities(
+      this.tasksRepository,
+      task,
+      ActivityEntityType.Task,
+      ActivityEntityType.Subtask,
+    );
 
     if (task.projectId) {
       void this.recordProjectEvent(
