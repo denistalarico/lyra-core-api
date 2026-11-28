@@ -161,9 +161,13 @@ export class LeadFlowClientSettingsService {
           'settings.workspace_id = client.workspace_id',
           'settings.agency_client_id = client.id',
           "settings.context_type = 'client'",
-          ctx.managedContext?.operatingMode === 'client'
-            ? 'settings.company_context_id = :companyContextId'
-            : 'settings.company_context_id IS NULL',
+          // Since CC2G every client settings row belongs to one company. In
+          // agency mode a client counts as configured when ANY of its
+          // companies has a row; `IS NULL` only matched pre-CC2G legacy rows,
+          // so no client ever reached the switcher.
+          ...(ctx.managedContext?.operatingMode === 'client'
+            ? ['settings.company_context_id = :companyContextId']
+            : []),
         ].join(' AND '),
       )
       .where('client.tenant_id = :tenantId', { tenantId: ctx.tenantId })
@@ -1115,15 +1119,26 @@ export class LeadFlowClientSettingsService {
         workspaceId,
         contextType: LeadFlowSettingsContextType.Client,
         agencyClientId: In(agencyClientIds),
-        companyContextId: companyContextId ?? IsNull(),
+        ...(companyContextId ? { companyContextId } : {}),
       },
+      order: { updatedAt: 'DESC' },
     });
 
-    return new Map(
-      settings
-        .filter((item) => item.agencyClientId)
-        .map((item) => [item.agencyClientId as string, item]),
-    );
+    // Agency mode may see one row per company: keep the most representative
+    // per client — a live (non-archived) row first, then the most recent.
+    const byClientId = new Map<string, LeadFlowClientSettingsEntity>();
+    for (const item of settings) {
+      if (!item.agencyClientId) continue;
+      const current = byClientId.get(item.agencyClientId);
+      if (
+        !current ||
+        (current.status === LeadFlowSettingsStatus.Archived &&
+          item.status !== LeadFlowSettingsStatus.Archived)
+      ) {
+        byClientId.set(item.agencyClientId, item);
+      }
+    }
+    return byClientId;
   }
 
   private async applySettingsUpdate(
