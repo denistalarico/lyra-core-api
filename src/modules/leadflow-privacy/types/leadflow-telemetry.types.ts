@@ -1,3 +1,9 @@
+import type {
+  PrivacyActorCapacity,
+  PrivacyDecisionState,
+  PrivacyOperation,
+} from '../../platform-privacy/privacy-core';
+
 /**
  * The consent scope, as a contributing domain sees it.
  *
@@ -47,6 +53,17 @@ export type LeadFlowTelemetryStatusResponse = {
     noticeVersion: number | null;
     noticeContentHash: string | null;
     requiresRenewal: boolean;
+    /**
+     * PRIV-01 canonical state (`PrivacyDecisionState`): distinguishes
+     * `declined` from `revoked` and exposes `requires_renewal`. `state` above
+     * keeps the stored value for backward compatibility.
+     */
+    decisionState: PrivacyDecisionState;
+  };
+  /** PRIV-01 — what the current user may do in this company, per the shared matrix. */
+  authority: {
+    capacity: PrivacyActorCapacity | null;
+    operations: Record<PrivacyOperation, boolean>;
   };
   collection: {
     platformGateEnabled: boolean;

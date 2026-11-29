@@ -28,6 +28,7 @@ const workspaceId = 'b9c311c3-96e9-4bc4-b2a4-f02763063b1b';
 const otherWorkspaceId = 'd1e2f3a4-5b6c-4d7e-8f90-a1b2c3d4e5f6';
 const userId = 'c821ac23-bf9f-46aa-87b9-fe1b34351941';
 const clientId = '2f0f1f4a-8f77-4a2f-9a6a-0f6f0b1c2d3e';
+const companyContextId = '7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
 
 const legacyNoticeId = '83f31024-cce4-4397-87ea-3527a9e9aa73';
 const neutralNoticeId = '4c9d7c1e-2b6a-4f3d-9c5e-7a8b9c0d1e2f';
@@ -148,7 +149,15 @@ function consentStore(initialRows: ConsentRow[]) {
         .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime());
       return Promise.resolve(matches[0] ?? null);
     }),
-    find: jest.fn().mockResolvedValue([]),
+    // PRIV-01: the service derives state from the full history (`find`),
+    // so the store must honour `where` and the newest-first order.
+    find: jest.fn(({ where }: { where: Record<string, unknown> }) =>
+      Promise.resolve(
+        rows
+          .filter((row) => matchesWhere(row, where))
+          .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime()),
+      ),
+    ),
     count: jest.fn().mockResolvedValue(0),
     create: jest.fn((value: ConsentRow) => ({ ...value })),
     save: jest.fn((value: ConsentRow) => {
@@ -236,6 +245,7 @@ function createFixture(
           return plainRepositoryMock();
         },
         delete: jest.fn().mockResolvedValue({ affected: 0 }),
+        query: jest.fn().mockResolvedValue([]),
       }),
     ),
   };
@@ -267,6 +277,8 @@ function contextFor(
         ? ('client' as const)
         : ('agency' as const),
       clientId: operating.clientId ?? null,
+      // PRIV-01: client mode resolves the canonical company scope.
+      companyContextId: operating.clientId ? companyContextId : null,
       managedTenantId: null,
     },
   };
@@ -662,19 +674,25 @@ describe('S1.4.8 — legacy vs. neutral telemetry consent', () => {
     });
 
     /**
-     * I6.2: `provisional` clears the gate exactly like `approved`.
-     *
-     * These mirror the `'5/6'` and `'7'` approved-notice tests above, with the
-     * one substitution the whole slice is about — `neutralLegalReviewStatus:
-     * 'provisional'` — to prove `isNoticeClearedForConsent` really is used at
-     * both call sites rather than only in one.
+     * I6.2, narrowed by PRIV-01 §9: `provisional` clears the gate only in an
+     * isolated non-production environment that opts in explicitly
+     * (`PRIVACY_ALLOW_PROVISIONAL_NOTICES=true`, `NODE_ENV` ≠ production).
+     * `isNoticeLegallyEligible` is the single rule for opt-in AND collection.
      */
-    it('I6.2/a: a provisional notice accepts a NEW opt-in, exactly like approved', async () => {
-      const fixture = createFixture([], {
-        neutralLegalReviewStatus: 'provisional',
-      });
+    const withProvisionalAllowed = async (run: () => Promise<void>) => {
+      const previous = process.env.PRIVACY_ALLOW_PROVISIONAL_NOTICES;
+      process.env.PRIVACY_ALLOW_PROVISIONAL_NOTICES = 'true';
+      try {
+        await run();
+      } finally {
+        if (previous === undefined)
+          delete process.env.PRIVACY_ALLOW_PROVISIONAL_NOTICES;
+        else process.env.PRIVACY_ALLOW_PROVISIONAL_NOTICES = previous;
+      }
+    };
 
-      await fixture.service.optIn(
+    const provisionalOptIn = (fixture: ReturnType<typeof createFixture>) =>
+      fixture.service.optIn(
         contextFor('social'),
         {
           noticeId: neutralNoticeId,
@@ -684,13 +702,57 @@ describe('S1.4.8 — legacy vs. neutral telemetry consent', () => {
         PLATFORM_PURPOSE,
       );
 
-      expect(fixture.consents.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          purposeKey: PLATFORM_PRODUCT_TELEMETRY_PURPOSE,
-          status: 'opted_in',
-        }),
+    it('PRIV-01/18: a provisional notice is refused without the isolated-test opt-in', async () => {
+      const fixture = createFixture([], {
+        neutralLegalReviewStatus: 'provisional',
+      });
+      await expect(provisionalOptIn(fixture)).rejects.toBeInstanceOf(
+        ConflictException,
       );
+      expect(fixture.consents.save).not.toHaveBeenCalled();
     });
+
+    it('PRIV-01/18: in production a provisional notice is refused even with the opt-in flag', async () => {
+      const previousNodeEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      try {
+        await withProvisionalAllowed(async () => {
+          const fixture = createFixture([], {
+            neutralLegalReviewStatus: 'provisional',
+          });
+          await expect(provisionalOptIn(fixture)).rejects.toBeInstanceOf(
+            ConflictException,
+          );
+          expect(fixture.consents.save).not.toHaveBeenCalled();
+        });
+      } finally {
+        process.env.NODE_ENV = previousNodeEnv;
+      }
+    });
+
+    it('I6.2/a: a provisional notice accepts a NEW opt-in in an isolated test environment', () =>
+      withProvisionalAllowed(async () => {
+        const fixture = createFixture([], {
+          neutralLegalReviewStatus: 'provisional',
+        });
+
+        await fixture.service.optIn(
+          contextFor('social'),
+          {
+            noticeId: neutralNoticeId,
+            contentHash: neutralHash,
+            purposeKey: PLATFORM_PRODUCT_TELEMETRY_PURPOSE,
+          },
+          PLATFORM_PURPOSE,
+        );
+
+        expect(fixture.consents.save).toHaveBeenCalledWith(
+          expect.objectContaining({
+            purposeKey: PLATFORM_PRODUCT_TELEMETRY_PURPOSE,
+            status: 'opted_in',
+          }),
+        );
+      }));
 
     it('I6.2/b: a provisional notice allows opt-out, same as any other', async () => {
       const fixture = createFixture([neutralConsentRow()], {
@@ -713,34 +775,38 @@ describe('S1.4.8 — legacy vs. neutral telemetry consent', () => {
      * assertion that would fail if `collectSnapshot` still hard-required
      * `'approved'` while `optIn` had been loosened.
      */
-    it('I6.2/c: with the gate on, a provisional consent lets collectSnapshot actually collect', async () => {
-      const previousGate = process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED;
-      process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED = 'true';
+    it('I6.2/c: with the gate on, a provisional consent lets collectSnapshot actually collect (isolated test only)', () =>
+      withProvisionalAllowed(async () => {
+        const previousGate = process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED;
+        process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED = 'true';
 
-      const fixture = createFixture([neutralConsentRow()], {
-        neutralLegalReviewStatus: 'provisional',
-      });
+        const fixture = createFixture([neutralConsentRow()], {
+          neutralLegalReviewStatus: 'provisional',
+        });
 
-      const status = await fixture.service.getStatus(
-        contextFor('social'),
-        PLATFORM_PURPOSE,
-      );
-      expect(status.collection.eligible).toBe(true);
-
-      await expect(
-        fixture.service.collectSnapshot(
+        const status = await fixture.service.getStatus(
           contextFor('social'),
-          { from: '2026-08-01T00:00:00.000Z', to: '2026-08-10T00:00:00.000Z' },
           PLATFORM_PURPOSE,
-        ),
-      ).resolves.toBeDefined();
+        );
+        expect(status.collection.eligible).toBe(true);
 
-      if (previousGate === undefined) {
-        delete process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED;
-      } else {
-        process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED = previousGate;
-      }
-    });
+        await expect(
+          fixture.service.collectSnapshot(
+            contextFor('social'),
+            {
+              from: '2026-08-01T00:00:00.000Z',
+              to: '2026-08-10T00:00:00.000Z',
+            },
+            PLATFORM_PURPOSE,
+          ),
+        ).resolves.toBeDefined();
+
+        if (previousGate === undefined) {
+          delete process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED;
+        } else {
+          process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED = previousGate;
+        }
+      }));
 
     /** §10: with the gate OFF, a provisional opt-in still collects nothing. */
     it('I6.2/d: gate off + provisional consent opted in → collectSnapshot still refuses', async () => {
@@ -765,15 +831,11 @@ describe('S1.4.8 — legacy vs. neutral telemetry consent', () => {
       ).rejects.toBeInstanceOf(ConflictException);
     });
 
-    it('11: the legacy purpose is NOT subject to the new gate — its notice is pending by design', async () => {
-      // Migration 1788200000000 seeds the legacy notice as 'pending', and
-      // LeadFlow has been accepting it in that state. Applying the gate
-      // globally would retroactively break that flow, so the LeadFlow purpose
-      // declares the gate off and this test pins that.
-      expect(LEADFLOW_TELEMETRY_PURPOSE.requiresApprovedNoticeToOptIn).toBe(
-        false,
-      );
-
+    it('11 (PRIV-01): the legacy purpose no longer accepts new acceptances — superseded by the neutral one', async () => {
+      // Before PRIV-01 the legacy purpose skipped the legal gate and accepted
+      // its `pending` notice. PRIV-01 closes it: no product-specific
+      // acceptance, no pending text accepted — history stays readable and
+      // withdrawable.
       const fixture = createFixture([], {
         legacyLegalReviewStatus: 'pending',
       });
@@ -788,14 +850,19 @@ describe('S1.4.8 — legacy vs. neutral telemetry consent', () => {
           },
           LEADFLOW_TELEMETRY_PURPOSE,
         ),
-      ).resolves.toBeDefined();
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(fixture.consents.save).not.toHaveBeenCalled();
+    });
 
-      expect(fixture.consents.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          purposeKey: LEADFLOW_PRODUCT_TELEMETRY_PURPOSE,
-          status: 'opted_in',
-        }),
+    it('11b (PRIV-01): a legacy acceptance can still be withdrawn', async () => {
+      const fixture = createFixture([legacyConsentRow()]);
+      const status = await fixture.service.optOut(
+        contextFor('leadflow'),
+        { reasonCode: 'preference_changed' },
+        LEADFLOW_TELEMETRY_PURPOSE,
       );
+      expect(status.consent.state).toBe('opted_out');
+      expect(status.consent.decisionState).toBe('revoked');
     });
   });
 

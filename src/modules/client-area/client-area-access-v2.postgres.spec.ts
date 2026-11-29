@@ -8,6 +8,7 @@ import { AuditChangeService } from './services/audit-change.service';
 import { AuditChangeEventEntity } from './entities/audit-change-event.entity';
 import type { ClientAreaContext } from './client-area.types';
 import { randomUUID } from 'node:crypto';
+import { PrivacyFoundations1806000000000 } from '../../database/migrations/1806000000000-priv-01-privacy-foundations';
 import { DataSource, type DataSourceOptions } from 'typeorm';
 import {
   agencyEntities,
@@ -101,6 +102,9 @@ describePostgresIntegration()('CA7 PostgreSQL (lyra_agency_test only)', () => {
       await migration.down(runner);
       await migration.up(runner);
       await migration.up(runner);
+      // PRIV-01: append-only for every decision row, notice immutability,
+      // actor_capacity and jurisdiction.
+      await new PrivacyFoundations1806000000000().up(runner);
     } finally {
       await runner.release();
     }
@@ -258,17 +262,20 @@ describePostgresIntegration()('CA7 PostgreSQL (lyra_agency_test only)', () => {
       access.put(actor, randomUUID(), company, memberId, {}),
     ).rejects.toMatchObject({ status: 404 });
   });
-  it('accepts, revokes and reopens consent on version change with immutable company decisions', async () => {
-    await db.query(
-      `UPDATE leadflow_telemetry_consent_notices SET legal_review_status='approved' WHERE purpose_key='client_area_essential_processing'`,
-    );
-    const [notice] = await db.query<
-      Array<{ id: string; content_hash: string; legal_review_status: string }>
-    >(
-      `SELECT id,content_hash FROM leadflow_telemetry_consent_notices WHERE purpose_key='client_area_essential_processing'`,
-    );
+  it('accepts the canonical essential notice, refuses revoking it and reopens on version change with immutable company decisions', async () => {
+    // PRIV-01: the Client Area gate reads `platform_essential_processing`.
+    // A test-only approved version is appended (notices are immutable).
+    const insertNotice = (hash: string) =>
+      db.query<Array<{ id: string; content_hash: string }>>(
+        `INSERT INTO leadflow_telemetry_consent_notices (purpose_key,version,locale,title,body,content_hash,categories,retention_days,k_anonymity_threshold,legal_review_status,status,effective_at)
+         SELECT 'platform_essential_processing',COALESCE(max(version),0)+1,'pt-BR','PRIV-01 TEST NOTICE','TEST ONLY',$1,'[]',365,5,'approved','active',now()
+           FROM leadflow_telemetry_consent_notices WHERE purpose_key='platform_essential_processing'
+         RETURNING id,content_hash`,
+        [hash],
+      );
+    const [notice] = await insertNotice(randomUUID().replace(/-/g, '').repeat(2));
     const dto = {
-      purposeKey: 'client_area_essential_processing',
+      purposeKey: 'platform_essential_processing',
       decision: 'accept' as const,
       noticeId: notice.id,
       contentHash: notice.content_hash,
@@ -292,17 +299,24 @@ describePostgresIntegration()('CA7 PostgreSQL (lyra_agency_test only)', () => {
         [company],
       ),
     ).rejects.toThrow('append-only');
-    await consentService.decide(context(), { ...dto, decision: 'revoke' });
-    expect((await consentService.state(scope)).status).toBe('revoked');
-    await consentService.decide(context(), dto);
-    await db.query(
-      `INSERT INTO leadflow_telemetry_consent_notices (purpose_key,version,locale,title,body,content_hash,categories,retention_days,k_anonymity_threshold,legal_review_status,status,effective_at) VALUES ('client_area_essential_processing',2,'pt-BR','New notice','New body',$1,'[]',365,5,'approved','active',now())`,
-      ['b'.repeat(64)],
+    // PRIV-D07: the essential acknowledgement is not a revocable switch.
+    await expect(
+      consentService.decide(context(), { ...dto, decision: 'revoke' }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect((await consentService.state(scope)).status).toBe('accepted');
+    const [renewed] = await insertNotice(
+      randomUUID().replace(/-/g, '').repeat(2),
     );
     expect((await consentService.state(scope)).status).toBe('required');
     await expect(consentService.decide(context(), dto)).rejects.toMatchObject({
       status: 409,
     });
+    await consentService.decide(context(), {
+      ...dto,
+      noticeId: renewed.id,
+      contentHash: renewed.content_hash,
+    });
+    expect((await consentService.state(scope)).status).toBe('accepted');
   });
   it('transfers ownership atomically, retaining one Owner and revoking the former Owner powers immediately', async () => {
     await access.transfer(context(), client, company, memberId);

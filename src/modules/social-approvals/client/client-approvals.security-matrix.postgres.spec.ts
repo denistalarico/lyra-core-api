@@ -506,9 +506,9 @@ run('AP3 Client Approvals security matrix (PostgreSQL, real guards)', () => {
     await db.query(
       `INSERT INTO leadflow_telemetry_consent_notices
          (id,purpose_key,version,title,body,content_hash,retention_days,legal_review_status,effective_at)
-       SELECT $1,'client_area_essential_processing',COALESCE(MAX(version),0)+1,
+       SELECT $1,'platform_essential_processing',COALESCE(MAX(version),0)+1,
               'Aviso AP3','Aviso dos testes de aprovação',repeat('a',64),30,'approved',now()
-         FROM leadflow_telemetry_consent_notices WHERE purpose_key='client_area_essential_processing'`,
+         FROM leadflow_telemetry_consent_notices WHERE purpose_key='platform_essential_processing'`,
       [noticeId],
     );
     await db.query(

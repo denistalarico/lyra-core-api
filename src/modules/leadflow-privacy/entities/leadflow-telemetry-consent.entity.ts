@@ -41,6 +41,19 @@ export class LeadFlowTelemetryConsentEntity {
   })
   actorSurface!: 'agency' | 'client_area' | 'system';
 
+  /**
+   * PRIV-01 — the capacity the actor acted in (`PrivacyActorCapacity`):
+   * own context vs. on behalf of a managed client, Owner vs. Admin. NULL on
+   * rows written before PRIV-01 = unknown, never backfilled.
+   */
+  @Column({
+    name: 'actor_capacity',
+    type: 'varchar',
+    length: 40,
+    nullable: true,
+  })
+  actorCapacity!: string | null;
+
   @Column({ name: 'notice_id', type: 'uuid', nullable: true })
   noticeId!: string | null;
 

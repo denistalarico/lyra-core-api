@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { AgencyDataSource } from '../../../database/agency-typeorm.datasource';
 import { describePostgresIntegration } from '../../../testing/postgres-integration';
+import { assertSafePostgresTarget } from '../../../testing/postgres-integration-guard';
 import {
   LeadFlowProductTelemetryDailyEntity,
   LeadFlowTelemetryAuditEventEntity,
@@ -103,6 +104,9 @@ run('Contribution chain against PostgreSQL', () => {
       productKey: 'leadflow' as const,
       operatingMode: clientId ? ('client' as const) : ('agency' as const),
       clientId,
+      // PRIV-01: client-mode decisions are recorded per company context.
+      // One stable, deterministic company per client is enough here.
+      companyContextId: clientId,
       managedTenantId: null,
     },
   });
@@ -302,9 +306,19 @@ run('Contribution chain against PostgreSQL', () => {
           )`,
         [tenantId],
       );
+      // PRIV-01: decision rows are append-only for every scope, so the
+      // fixture removes its own rows with the same guarded bypass as
+      // `deleteFixtureTenant`.
+      assertSafePostgresTarget();
+      await AgencyDataSource.transaction(async (manager) => {
+        await manager.query(`SET LOCAL session_replication_role = 'replica'`);
+        await manager.query(
+          'DELETE FROM leadflow_telemetry_consents WHERE tenant_id = $1',
+          [tenantId],
+        );
+      });
       for (const table of [
         'leadflow_telemetry_identity_links',
-        'leadflow_telemetry_consents',
         'leadflow_telemetry_audit_events',
         'leadflow_client_settings',
         'social_ad_metrics_daily',

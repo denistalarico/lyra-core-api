@@ -29,6 +29,7 @@ import {
 } from '../guards/client-area.guards';
 import {
   ClientAreaConsentDecisionDto,
+  ClientAreaConsentErasureDto,
   PutClientAreaModuleAccessDto,
 } from '../dto/client-area-access.dto';
 import { ClientAreaMemberAccessService } from '../services/client-area-member-access.service';
@@ -117,6 +118,15 @@ export class ClientAreaAccessController {
     @Body() dto: ClientAreaConsentDecisionDto,
   ) {
     return this.consent.decide(ctx, dto);
+  }
+  /** PRIV-01 / PRIV-D07 — Owner erases the company's previous contributions. */
+  @Post('consent/erasure')
+  @HttpCode(200)
+  erase(
+    @ClientAreaContextData() ctx: ClientAreaContext,
+    @Body() dto: ClientAreaConsentErasureDto,
+  ) {
+    return this.consent.requestErasure(ctx, dto);
   }
   @Get('settings/members') members(
     @ClientAreaContextData() ctx: ClientAreaContext,

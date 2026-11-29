@@ -133,6 +133,31 @@ export const CLIENT_AREA_ESSENTIAL_NOTICE_TITLE =
   'Tratamento essencial de dados';
 export const CLIENT_AREA_ESSENTIAL_NOTICE_BODY = `${CLIENT_AREA_ESSENTIAL_NOTICE_V1_BODY}\n\n${PROVIDER_RESTRICTED_ESSENTIAL_CLAUSE}`;
 
+/**
+ * PRIV-01 — the single essential-processing notice shared by LeadFlow and
+ * Social on every surface (PRIV-D02/D03). Seeded `pending`: it is an
+ * engineering placeholder, NOT legal text, and must never be accepted in
+ * production until a legally approved version is published (PRIV-03/04).
+ * `client_area_essential_processing` is kept untouched as legacy history.
+ */
+export const PLATFORM_ESSENTIAL_PURPOSE_KEY = 'platform_essential_processing';
+export const PLATFORM_ESSENTIAL_NOTICE_VERSION = 1;
+export const PLATFORM_ESSENTIAL_NOTICE_TITLE =
+  'Tratamento essencial de dados da Plataforma Lyra';
+export const PLATFORM_ESSENTIAL_NOTICE_BODY = `AVISO PROVISÓRIO — texto de tratamento essencial da Plataforma Lyra (LeadFlow e Social), pendente de aprovação jurídica. Não liberar a clientes reais.
+
+Responsável: VISUAL WEB DIGITAL BRASIL LTDA (Talarico Labs), operadora da Plataforma Lyra.
+
+Este aviso abrange conjuntamente o LeadFlow e o Social. Somente são tratados os dados necessários às funcionalidades efetivamente habilitadas para a empresa e às finalidades legitimamente aplicáveis. A ciência deste aviso não concede acesso a produtos, não ativa funcionalidades e não autoriza coleta indiscriminada.
+
+${PROVIDER_RESTRICTED_ESSENTIAL_CLAUSE}
+
+A contribuição estatística opcional e qualquer uso para aprendizado de modelos são finalidades separadas, opcionais e independentes deste aviso.`;
+
+export function platformEssentialNoticeContentHash(): string {
+  return contentHashOf(PLATFORM_ESSENTIAL_NOTICE_BODY);
+}
+
 export const PLATFORM_TELEMETRY_NOTICE_CTA =
   'Li e concordo · Contribuir anonimamente para melhorar o Lyra';
 

@@ -191,18 +191,21 @@ describe('CA7 company module gate matrix', () => {
 });
 
 describe('CA7 consent and safe audit', () => {
+  // PRIV-01: the Client Area gate reads the canonical essential purpose.
   const notice = {
     id: 'notice',
-    purposeKey: 'client_area_essential_processing',
+    purposeKey: 'platform_essential_processing',
     version: 1,
     contentHash: 'a'.repeat(64),
     legalReviewStatus: 'approved',
+    effectiveAt: new Date('2026-11-01T00:00:00.000Z'),
   };
   const consent = {
     status: 'opted_in',
     noticeId: 'notice',
     noticeVersion: 1,
     noticeContentHash: 'a'.repeat(64),
+    occurredAt: new Date('2026-11-02T00:00:00.000Z'),
   };
   const owner = {
     ...scope,
@@ -220,10 +223,21 @@ describe('CA7 consent and safe audit', () => {
   function service(
     overrides: { notice?: object; consent?: object | null; role?: string } = {},
   ) {
-    const insert = jest.fn();
+    const insert = jest.fn((value: unknown) => Promise.resolve(value));
+    const latestConsent =
+      overrides.consent === undefined ? consent : overrides.consent;
     const manager = {
       query: jest.fn(),
       getRepository: (entity: unknown) => ({
+        find: jest
+          .fn()
+          .mockResolvedValue(
+            entity === LeadFlowTelemetryConsentEntity && latestConsent
+              ? [latestConsent]
+              : [],
+          ),
+        create: (value: unknown) => value,
+        save: insert,
         findOne: jest
           .fn()
           .mockResolvedValue(
@@ -266,13 +280,15 @@ describe('CA7 consent and safe audit', () => {
         }).value.state(scope)
       ).status,
     ).toBe('required');
+    // PRIV-01: essential acknowledgement is not a revocable preference; a
+    // historical opt-out row simply leaves the gate closed ("required").
     expect(
       (
         await service({
           consent: { ...consent, status: 'opted_out' },
         }).value.state(scope)
       ).status,
-    ).toBe('revoked');
+    ).toBe('required');
   });
   it('does not open products or accept a legal placeholder', async () => {
     const { value } = service({
@@ -293,8 +309,23 @@ describe('CA7 consent and safe audit', () => {
     await expect(
       service().value.decide(owner, { ...dto, noticeId: 'old' }),
     ).rejects.toBeInstanceOf(ConflictException);
+    // PRIV-D07: essential can be neither declined nor revoked by a switch.
     await expect(
       service().value.decide(owner, { ...dto, decision: 'decline' }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      service().value.decide(owner, { ...dto, decision: 'revoke' }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    // Legacy purposes never receive a new acceptance.
+    await expect(
+      service().value.decide(owner, {
+        ...dto,
+        purposeKey: 'client_area_essential_processing',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    // Unknown purpose.
+    await expect(
+      service().value.decide(owner, { ...dto, purposeKey: 'unknown' }),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
   it('redacts all diff values except service-allowlisted fields', () => {

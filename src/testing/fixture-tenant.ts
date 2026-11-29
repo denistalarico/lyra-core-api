@@ -149,7 +149,12 @@ export async function deleteFixtureTenant(
 
   await dataSource.transaction(async (manager) => {
     for (const table of ordered) {
-      if (table === 'crm_opportunity_events') {
+      if (
+        table === 'crm_opportunity_events' ||
+        // PRIV-01: every privacy decision row is append-only now (not only
+        // Client Area rows), so fixture cleanup needs the same bypass.
+        table === 'leadflow_telemetry_consents'
+      ) {
         // This table deliberately rejects UPDATE and DELETE. Integration
         // fixtures still need to remove their own tenant-scoped history, but
         // bypassing that trigger is acceptable only after proving that both

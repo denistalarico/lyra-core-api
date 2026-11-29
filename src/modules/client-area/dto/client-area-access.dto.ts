@@ -10,6 +10,7 @@ import {
   Matches,
   Max,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import {
   CLIENT_AREA_MODULE_KEYS,
@@ -25,8 +26,22 @@ export class ClientAreaConsentDecisionDto {
     | 'accept'
     | 'decline'
     | 'revoke';
-  @IsUUID() noticeId!: string;
-  @IsString() @Matches(/^[a-f0-9]{64}$/) contentHash!: string;
+  // PRIV-01: required to accept (the notice actually read); a decline or a
+  // revocation never depends on a notice being available.
+  @ValidateIf((dto: ClientAreaConsentDecisionDto) => dto.decision === 'accept')
+  @IsUUID()
+  noticeId?: string;
+  @ValidateIf((dto: ClientAreaConsentDecisionDto) => dto.decision === 'accept')
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/)
+  contentHash?: string;
+}
+export class ClientAreaConsentErasureDto {
+  @IsIn(CLIENT_AREA_CONSENT_PURPOSES) purposeKey!: string;
+  @IsIn(['user_request', 'scope_closure', 'other']) reasonCode!:
+    | 'user_request'
+    | 'scope_closure'
+    | 'other';
 }
 export class ListAuditChangesDto {
   @IsOptional() @IsUUID() companyContextId?: string;

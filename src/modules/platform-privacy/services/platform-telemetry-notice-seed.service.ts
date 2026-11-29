@@ -27,6 +27,11 @@ import {
   CLIENT_AREA_ESSENTIAL_NOTICE_VERSION,
   CLIENT_AREA_ESSENTIAL_PURPOSE_KEY,
   clientAreaEssentialNoticeContentHash,
+  PLATFORM_ESSENTIAL_NOTICE_BODY,
+  PLATFORM_ESSENTIAL_NOTICE_TITLE,
+  PLATFORM_ESSENTIAL_NOTICE_VERSION,
+  PLATFORM_ESSENTIAL_PURPOSE_KEY,
+  platformEssentialNoticeContentHash,
   PLATFORM_PRODUCT_TELEMETRY_PURPOSE,
   PLATFORM_TELEMETRY_NOTICE_CATEGORIES,
   PLATFORM_TELEMETRY_NOTICE_K_ANONYMITY,
@@ -89,6 +94,13 @@ export class PlatformTelemetryNoticeSeedService implements OnApplicationBootstra
       if (essential.action === 'created') {
         this.logger.log(
           `Seeded ${CLIENT_AREA_ESSENTIAL_PURPOSE_KEY} v${CLIENT_AREA_ESSENTIAL_NOTICE_VERSION}.`,
+        );
+      }
+
+      const platformEssential = await this.seedPlatformEssentialNotice();
+      if (platformEssential.action === 'created') {
+        this.logger.log(
+          `Seeded ${PLATFORM_ESSENTIAL_PURPOSE_KEY} v${PLATFORM_ESSENTIAL_NOTICE_VERSION}.`,
         );
       }
     } catch (error) {
@@ -162,6 +174,24 @@ export class PlatformTelemetryNoticeSeedService implements OnApplicationBootstra
       title: CLIENT_AREA_ESSENTIAL_NOTICE_TITLE,
       body: CLIENT_AREA_ESSENTIAL_NOTICE_BODY,
       contentHash: clientAreaEssentialNoticeContentHash(),
+      categories: [],
+      retentionDays: 365,
+      kAnonymityThreshold: 5,
+      legalReviewStatus: 'pending',
+    });
+  }
+
+  /**
+   * PRIV-01 — the canonical essential notice (LeadFlow + Social), `pending`.
+   * Never `approved` from code: approval is a legal act recorded in data.
+   */
+  async seedPlatformEssentialNotice(): Promise<PlatformTelemetryNoticeSeedResult> {
+    return this.seedVersion({
+      purposeKey: PLATFORM_ESSENTIAL_PURPOSE_KEY,
+      version: PLATFORM_ESSENTIAL_NOTICE_VERSION,
+      title: PLATFORM_ESSENTIAL_NOTICE_TITLE,
+      body: PLATFORM_ESSENTIAL_NOTICE_BODY,
+      contentHash: platformEssentialNoticeContentHash(),
       categories: [],
       retentionDays: 365,
       kAnonymityThreshold: 5,

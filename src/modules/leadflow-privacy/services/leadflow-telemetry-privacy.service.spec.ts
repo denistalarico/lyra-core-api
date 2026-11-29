@@ -17,9 +17,15 @@ const contentHash = 'a'.repeat(64);
 const pseudonym = '58135121-52ef-4c45-82cb-6c41b1ea8a3f';
 
 function repositoryMock() {
+  const findOne = jest.fn();
   return {
-    findOne: jest.fn(),
-    find: jest.fn().mockResolvedValue([]),
+    findOne,
+    // PRIV-01: consent state is derived from the history (`find`); these
+    // tests keep stubbing "the latest row" through `findOne`.
+    find: jest.fn(async (options: unknown) => {
+      const latest: unknown = await findOne(options);
+      return latest ? [latest] : [];
+    }),
     count: jest.fn().mockResolvedValue(0),
     create: jest.fn((value: Record<string, unknown>) => ({ ...value })),
     save: jest.fn((value: Record<string, unknown>) => Promise.resolve(value)),
@@ -261,6 +267,7 @@ describe('LeadFlowTelemetryPrivacyService', () => {
         throw new Error('unexpected_repository');
       }),
       delete: jest.fn().mockResolvedValue({ affected: 2 }),
+      query: jest.fn().mockResolvedValue([]),
     };
     fixture.dataSource.transaction.mockImplementation(
       async (operation: (value: typeof manager) => Promise<void>) =>

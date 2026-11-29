@@ -3,7 +3,6 @@ import {
   ConflictException,
   Injectable,
   Logger,
-  NotFoundException,
   Optional,
 } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
@@ -39,6 +38,27 @@ import type {
   TelemetryContributionScope,
 } from '../types/leadflow-telemetry.types';
 import {
+  appendPrivacyDecision,
+  buildPrivacyOverview,
+  ERASABLE_CONTRIBUTION_PURPOSES,
+  listPrivacyHistory,
+  toPrivacyHistoryEvent,
+  type PrivacyOverview,
+  derivePrivacyState,
+  findCurrentPrivacyNotice,
+  getPrivacyPurpose,
+  isNoticeLegallyEligible,
+  loadPrivacyHistory,
+  lockPrivacyScope,
+  planPrivacyDecision,
+  privacyDecisionError,
+  privacyScopeFromRequestContext,
+  resolvePrivacyAuthority,
+  type PrivacyAuthority,
+  type PrivacyCompanyScope,
+  type PrivacyOperation,
+} from '../../platform-privacy/privacy-core';
+import {
   isEligibleContributionRow,
   isEligibleContributionSource,
   TelemetryContributionRegistry,
@@ -50,6 +70,8 @@ type TelemetryScope = {
   workspaceId: string;
   contextType: LeadFlowSettingsContextType;
   agencyClientId: string | null;
+  /** The canonical company scope decisions are recorded under (PRIV-01). */
+  company: PrivacyCompanyScope;
 };
 
 type AutomationRunCountRow = {
@@ -61,27 +83,9 @@ type AutomationRunCountRow = {
 const PURPOSE_DESCRIPTION =
   'Melhorar confiabilidade e desempenho do LeadFlow usando somente contagens operacionais estruturadas e agregadas.';
 
-/**
- * Whether a notice's legal status is cleared enough to accept a NEW opt-in and
- * to actually collect (Lyra Social I6.2).
- *
- * `'approved'` is formal legal sign-off and never changes meaning here.
- * `'provisional'` is a deliberate second value the schema now allows
- * (migration 1791300000000): a text live enough for a user to give or
- * withdraw explicit consent — so the product can be exercised end to end —
- * while remaining honestly unreviewed. I6.2's decision treats the two
- * identically for both gates: the platform gate
- * (`LEADFLOW_PRODUCT_TELEMETRY_ENABLED`), which stays off until legal signs
- * off, is what actually keeps production from collecting before formal
- * approval — not this column. A single function is what keeps `optIn` and
- * `collectSnapshot` from silently drifting into two different rules for the
- * same question.
- */
-function isNoticeClearedForConsent(
-  status: 'pending' | 'provisional' | 'approved' | 'rejected',
-): boolean {
-  return status === 'provisional' || status === 'approved';
-}
+// PRIV-01: the legal-review rule is `isNoticeLegallyEligible` (privacy-core),
+// shared with the Client Area. It replaced the local `isNoticeClearedForConsent`
+// (which treated `provisional` as cleared everywhere, production included).
 
 /**
  * The purpose a call operates on (Lyra Social S1.4.8).
@@ -102,19 +106,10 @@ export type TelemetryPurpose = {
   key: string;
   description: string;
   /**
-   * When true, a new opt-in is refused unless the notice is cleared for
-   * consent — `legal_review_status` of `'provisional'` or `'approved'`, per
-   * `isNoticeClearedForConsent` (S1.4.8 pointed correction, widened by I6.2).
-   *
-   * This is opt-in per purpose rather than a blanket rule because the legacy
-   * LeadFlow notice is seeded as `'pending'` by migration 1788200000000 and
-   * has been accepted in that state — turning the gate on globally would
-   * retroactively break the LeadFlow opt-in that works today. The neutral
-   * purpose has no such history, so it starts gated.
-   *
-   * Collection is unaffected by this flag: `collectSnapshot` already refuses
-   * to collect for ANY purpose whose notice is not cleared, and that
-   * fail-closed behaviour predates this change.
+   * @deprecated PRIV-01 — ignored. Every purpose now follows the single
+   * legal-eligibility rule (`isNoticeLegallyEligible`), and the legacy LeadFlow
+   * purpose no longer accepts new acceptances at all (superseded by
+   * `platform_product_improvement_v1`). Kept so existing callers compile.
    */
   requiresApprovedNoticeToOptIn?: boolean;
 };
@@ -122,7 +117,6 @@ export type TelemetryPurpose = {
 export const LEADFLOW_TELEMETRY_PURPOSE: TelemetryPurpose = {
   key: LEADFLOW_PRODUCT_TELEMETRY_PURPOSE,
   description: PURPOSE_DESCRIPTION,
-  // Unchanged legacy behaviour — see the field docs above.
   requiresApprovedNoticeToOptIn: false,
 };
 const DEFAULT_RETENTION_DAYS = 90;
@@ -164,9 +158,9 @@ export class LeadFlowTelemetryPrivacyService {
     purpose: TelemetryPurpose = LEADFLOW_TELEMETRY_PURPOSE,
   ): Promise<LeadFlowTelemetryStatusResponse> {
     const scope = this.resolveScope(ctx);
-    const [notice, consent, identity, recentAudit] = await Promise.all([
+    const [notice, history, identity, recentAudit] = await Promise.all([
       this.getCurrentNotice(purpose.key),
-      this.findLatestConsent(this.consents, scope, purpose.key),
+      loadPrivacyHistory(this.consents, scope.company, purpose.key),
       this.identities.findOne({ where: this.identityWhere(scope) }),
       this.auditEvents.find({
         where: this.scopeWhere(scope),
@@ -174,22 +168,20 @@ export class LeadFlowTelemetryPrivacyService {
         take: 10,
       }),
     ]);
+    const consent = history[0] ?? null;
     const contributedDailyFacts = identity
       ? await this.dailyFacts.count({
           where: { scopePseudonym: identity.scopePseudonym },
         })
       : 0;
-    const requiresRenewal =
-      consent?.status === 'opted_in' &&
-      (!notice ||
-        consent.noticeId !== notice.id ||
-        consent.noticeContentHash !== notice.contentHash);
+    const decisionState = derivePrivacyState(history, notice);
+    const requiresRenewal = decisionState === 'requires_renewal';
     const eligible =
       this.isCollectionEnabled() &&
-      consent?.status === 'opted_in' &&
-      !requiresRenewal &&
+      decisionState === 'accepted' &&
       !!notice &&
-      isNoticeClearedForConsent(notice.legalReviewStatus);
+      isNoticeLegallyEligible(notice.legalReviewStatus);
+    const authority = this.authorityFor(ctx, scope);
 
     return {
       purpose: {
@@ -217,6 +209,11 @@ export class LeadFlowTelemetryPrivacyService {
         noticeVersion: consent?.noticeVersion ?? null,
         noticeContentHash: consent?.noticeContentHash ?? null,
         requiresRenewal,
+        decisionState,
+      },
+      authority: {
+        capacity: authority.capacity,
+        operations: authority.operations,
       },
       collection: {
         platformGateEnabled: this.isCollectionEnabled(),
@@ -245,157 +242,49 @@ export class LeadFlowTelemetryPrivacyService {
     };
   }
 
+  /**
+   * Records an acceptance through the shared PRIV-01 planner: authority
+   * matrix, current notice id + hash, single legal-eligibility rule, and the
+   * no-silent-reactivation rule (an Agency never re-accepts over a withdrawal
+   * the company recorded in the Client Area; an Admin never re-accepts over
+   * any withdrawal).
+   */
   async optIn(
     ctx: RequestContext,
     dto: OptInLeadFlowTelemetryDto,
     purpose: TelemetryPurpose = LEADFLOW_TELEMETRY_PURPOSE,
   ): Promise<LeadFlowTelemetryStatusResponse> {
     const scope = this.resolveScope(ctx);
-    const notice = await this.notices.findOne({ where: { id: dto.noticeId } });
-    // The notice must belong to the purpose being consented to. This is what
-    // stops a caller from opting in to the neutral purpose by pointing at the
-    // legacy LeadFlow notice (or vice versa).
-    if (
-      !notice ||
-      notice.status !== 'active' ||
-      notice.purposeKey !== purpose.key
-    ) {
-      throw new NotFoundException(
-        'O texto de consentimento selecionado não está ativo.',
-      );
+    // The DTO's purpose must be the purpose of the route being called. This
+    // is what stops a caller from opting in to the neutral purpose through a
+    // LeadFlow route (or vice versa).
+    if (dto.purposeKey !== purpose.key) {
+      throw privacyDecisionError('privacy_notice_changed');
     }
-    if (
-      dto.purposeKey !== notice.purposeKey ||
-      dto.contentHash !== notice.contentHash
-    ) {
-      throw new ConflictException(
-        'O texto de consentimento mudou. Recarregue a página e revise a versão atual.',
-      );
-    }
-    // Legal-review gate (S1.4.8 pointed correction, widened by I6.2). A notice
-    // that has not been cleared for use must not accumulate NEW acceptances —
-    // hiding the button is not enough, since the endpoint is reachable
-    // directly. Only opt-in is gated: opt-out and erasure stay available so a
-    // legal status can never trap someone in a consent they want to withdraw.
-    if (
-      purpose.requiresApprovedNoticeToOptIn &&
-      !isNoticeClearedForConsent(notice.legalReviewStatus)
-    ) {
-      throw new ConflictException(
-        'Este texto de consentimento ainda não está liberado para uso. Nenhuma nova autorização pode ser registrada até a conclusão da revisão.',
-      );
-    }
-
-    await this.dataSource.transaction(async (manager) => {
-      const consentRepository = manager.getRepository(
-        LeadFlowTelemetryConsentEntity,
-      );
-      const current = await this.findLatestConsent(
-        consentRepository,
-        scope,
-        purpose.key,
-      );
-      if (
-        current?.status === 'opted_in' &&
-        current.noticeId === notice.id &&
-        current.noticeContentHash === notice.contentHash
-      ) {
-        return;
-      }
-      const now = new Date();
-      await consentRepository.save(
-        consentRepository.create({
-          ...scope,
-          noticeId: notice.id,
-          purposeKey: notice.purposeKey,
-          status: 'opted_in',
-          actorUserId: ctx.userId ?? null,
-          reasonCode: null,
-          noticeVersion: notice.version,
-          noticeContentHash: notice.contentHash,
-          occurredAt: now,
-        }),
-      );
-      const identityRepository = manager.getRepository(
-        LeadFlowTelemetryIdentityLinkEntity,
-      );
-      const identity = await identityRepository.findOne({
-        where: this.identityWhere(scope),
-      });
-      if (identity) {
-        identity.optedOutAt = null;
-        await identityRepository.save(identity);
-      }
-      await this.appendAudit(
-        manager.getRepository(LeadFlowTelemetryAuditEventEntity),
-        scope,
-        ctx.userId,
-        'consent_opted_in',
-        notice,
-        now,
-        {
-          purposeKey: notice.purposeKey,
-          legalReviewStatus: notice.legalReviewStatus,
-        },
-      );
+    await this.recordDecision(ctx, scope, purpose.key, {
+      operation: 'accept',
+      noticeId: dto.noticeId,
+      contentHash: dto.contentHash,
     });
 
     return this.getStatus(ctx, purpose);
   }
 
+  /**
+   * The historical opt-out route. Kept for compatibility, but now records an
+   * unambiguous decision: a REVOCATION when there is an acceptance to
+   * withdraw, an initial REFUSAL (`declined`) when there never was one.
+   * Both require Owner-level authority (PRIV-D06).
+   */
   async optOut(
     ctx: RequestContext,
     dto: OptOutLeadFlowTelemetryDto,
     purpose: TelemetryPurpose = LEADFLOW_TELEMETRY_PURPOSE,
   ): Promise<LeadFlowTelemetryStatusResponse> {
     const scope = this.resolveScope(ctx);
-    await this.dataSource.transaction(async (manager) => {
-      const consentRepository = manager.getRepository(
-        LeadFlowTelemetryConsentEntity,
-      );
-      const current = await this.findLatestConsent(
-        consentRepository,
-        scope,
-        purpose.key,
-      );
-      if (current?.status === 'opted_out') return;
-      const now = new Date();
-      // Append-only: the opt-out is a NEW row carrying the same purpose.
-      // The prior acceptance stays on disk as history (D-4: nenhuma linha
-      // gravada é reescrita).
-      await consentRepository.save(
-        consentRepository.create({
-          ...scope,
-          noticeId: current?.noticeId ?? null,
-          purposeKey: purpose.key,
-          status: 'opted_out',
-          actorUserId: ctx.userId ?? null,
-          reasonCode: dto.reasonCode,
-          noticeVersion: current?.noticeVersion ?? null,
-          noticeContentHash: current?.noticeContentHash ?? null,
-          occurredAt: now,
-        }),
-      );
-      const identityRepository = manager.getRepository(
-        LeadFlowTelemetryIdentityLinkEntity,
-      );
-      const identity = await identityRepository.findOne({
-        where: this.identityWhere(scope),
-      });
-      if (identity) {
-        identity.optedOutAt = now;
-        await identityRepository.save(identity);
-      }
-      await this.appendAudit(
-        manager.getRepository(LeadFlowTelemetryAuditEventEntity),
-        scope,
-        ctx.userId,
-        'consent_opted_out',
-        null,
-        now,
-        { reasonCode: dto.reasonCode },
-        current,
-      );
+    await this.recordDecision(ctx, scope, purpose.key, {
+      operation: 'withdraw',
+      reasonCode: dto.reasonCode,
     });
 
     return this.getStatus(ctx, purpose);
@@ -407,13 +296,18 @@ export class LeadFlowTelemetryPrivacyService {
     purpose: TelemetryPurpose = LEADFLOW_TELEMETRY_PURPOSE,
   ): Promise<LeadFlowTelemetryStatusResponse> {
     const scope = this.resolveScope(ctx);
+    this.assertOperation(ctx, scope, 'request_erasure');
+    if (!ERASABLE_CONTRIBUTION_PURPOSES.includes(purpose.key)) {
+      throw privacyDecisionError('privacy_operation_not_applicable');
+    }
     await this.dataSource.transaction(async (manager) => {
+      await lockPrivacyScope(manager, scope.company);
       const consentRepository = manager.getRepository(
         LeadFlowTelemetryConsentEntity,
       );
-      const current = await this.findLatestConsent(
+      const [current] = await loadPrivacyHistory(
         consentRepository,
-        scope,
+        scope.company,
         purpose.key,
       );
       const identityRepository = manager.getRepository(
@@ -435,18 +329,21 @@ export class LeadFlowTelemetryPrivacyService {
         await identityRepository.remove(identity);
       }
       const now = new Date();
-      await consentRepository.save(
-        consentRepository.create({
-          ...scope,
-          noticeId: current?.noticeId ?? null,
-          purposeKey: purpose.key,
+      // `erased` is written only here, after the facts were actually deleted
+      // in this same transaction — never for a mere request.
+      await appendPrivacyDecision(
+        consentRepository,
+        scope.company,
+        this.decisionActor(ctx, scope),
+        purpose.key,
+        {
           status: 'erased',
-          actorUserId: ctx.userId ?? null,
           reasonCode: dto.reasonCode,
+          noticeId: current?.noticeId ?? null,
           noticeVersion: current?.noticeVersion ?? null,
           noticeContentHash: current?.noticeContentHash ?? null,
-          occurredAt: now,
-        }),
+        },
+        now,
       );
       await this.appendAudit(
         manager.getRepository(LeadFlowTelemetryAuditEventEntity),
@@ -455,12 +352,169 @@ export class LeadFlowTelemetryPrivacyService {
         'telemetry_erasure_completed',
         null,
         now,
-        { deletedFacts, reasonCode: dto.reasonCode },
+        {
+          deletedFacts,
+          reasonCode: dto.reasonCode,
+          ...this.auditScopeDetails(ctx, scope),
+        },
         current,
       );
     });
 
     return this.getStatus(ctx, purpose);
+  }
+
+  /**
+   * PRIV-01 — the shared privacy overview for the company the request
+   * operates (own context or a managed company): canonical purposes,
+   * current notices, unambiguous states, essential gate (not enforced here)
+   * and the operations this user may perform. Same builder as the Client
+   * Area, over the same rows.
+   */
+  async getOverview(ctx: RequestContext): Promise<PrivacyOverview> {
+    const scope = this.resolveScope(ctx);
+    return buildPrivacyOverview({
+      notices: this.notices,
+      consents: this.consents,
+      scope: scope.company,
+      authority: this.authorityFor(ctx, scope),
+      actorSurface: 'agency',
+    });
+  }
+
+  /** Append-only decision history of the company, every purpose. */
+  async getHistory(ctx: RequestContext, page: number, limit: number) {
+    const scope = this.resolveScope(ctx);
+    const [rows, total] = await listPrivacyHistory(
+      this.consents,
+      scope.company,
+      page,
+      limit,
+    );
+    return { events: rows.map(toPrivacyHistoryEvent), total, page, limit };
+  }
+
+  /**
+   * PRIV-01 shared Agency entry point for ANY purpose (essential included):
+   * used by the unified `/platform/privacy/decisions` route.
+   */
+  async decidePurpose(
+    ctx: RequestContext,
+    purposeKey: string,
+    request:
+      | { operation: 'accept'; noticeId: string; contentHash: string }
+      | { operation: 'decline' | 'revoke'; reasonCode?: string | null },
+  ): Promise<void> {
+    await this.recordDecision(ctx, this.resolveScope(ctx), purposeKey, request);
+  }
+
+  /**
+   * One transaction per decision: lock the company, read its history for the
+   * purpose, let the shared planner decide, append (never update), mirror the
+   * collection lock on the identity link (contribution purposes only) and
+   * audit.
+   */
+  private async recordDecision(
+    ctx: RequestContext,
+    scope: TelemetryScope,
+    purposeKey: string,
+    request:
+      | { operation: 'accept'; noticeId: string; contentHash: string }
+      | {
+          operation: 'decline' | 'revoke' | 'withdraw';
+          reasonCode?: string | null;
+        },
+  ): Promise<void> {
+    const purpose = { key: purposeKey };
+    const authority = this.authorityFor(ctx, scope);
+    await this.dataSource.transaction(async (manager) => {
+      await lockPrivacyScope(manager, scope.company);
+      const consentRepository = manager.getRepository(
+        LeadFlowTelemetryConsentEntity,
+      );
+      const [notice, history] = await Promise.all([
+        this.getCurrentNotice(purpose.key),
+        loadPrivacyHistory(consentRepository, scope.company, purpose.key),
+      ]);
+      const definition = getPrivacyPurpose(purpose.key);
+      let operation: 'accept' | 'decline' | 'revoke' =
+        request.operation === 'withdraw' ? 'decline' : request.operation;
+      if (request.operation === 'withdraw') {
+        const state = derivePrivacyState(history, notice);
+        operation =
+          state === 'accepted' || state === 'requires_renewal'
+            ? 'revoke'
+            : 'decline';
+      }
+      const plan = planPrivacyDecision({
+        request: {
+          purposeKey: purpose.key,
+          operation,
+          noticeId: request.operation === 'accept' ? request.noticeId : null,
+          contentHash:
+            request.operation === 'accept' ? request.contentHash : null,
+          reasonCode:
+            request.operation === 'accept'
+              ? null
+              : (request.reasonCode ?? null),
+        },
+        purpose: definition,
+        authority,
+        actorSurface: 'agency',
+        history,
+        currentNotice: notice,
+      });
+      if (plan.kind === 'noop') return;
+
+      const now = new Date();
+      await appendPrivacyDecision(
+        consentRepository,
+        scope.company,
+        this.decisionActor(ctx, scope),
+        purpose.key,
+        plan,
+        now,
+      );
+      const contribution = ERASABLE_CONTRIBUTION_PURPOSES.includes(purpose.key);
+      if (contribution) {
+        const identityRepository = manager.getRepository(
+          LeadFlowTelemetryIdentityLinkEntity,
+        );
+        const identity = await identityRepository.findOne({
+          where: this.identityWhere(scope),
+        });
+        if (identity) {
+          identity.optedOutAt = plan.status === 'opted_in' ? null : now;
+          await identityRepository.save(identity);
+        }
+      }
+      const action =
+        definition?.kind === 'essential'
+          ? 'essential_accepted'
+          : plan.status === 'opted_in'
+            ? 'consent_opted_in'
+            : operation === 'decline'
+              ? 'consent_declined'
+              : 'consent_opted_out';
+      await this.appendAudit(
+        manager.getRepository(LeadFlowTelemetryAuditEventEntity),
+        scope,
+        ctx.userId,
+        action,
+        plan.status === 'opted_in' ? notice : null,
+        now,
+        {
+          purposeKey: purpose.key,
+          previousState: plan.previousState,
+          reasonCode: plan.reasonCode,
+          ...(plan.status === 'opted_in' && notice
+            ? { legalReviewStatus: notice.legalReviewStatus }
+            : {}),
+          ...this.auditScopeDetails(ctx, scope),
+        },
+        history[0] ?? null,
+      );
+    });
   }
 
   async collectSnapshot(
@@ -473,25 +527,25 @@ export class LeadFlowTelemetryPrivacyService {
         'A coleta de telemetria está desabilitada no gate da plataforma.',
       );
     }
+    // Only purposes that describe this contribution may back it. In
+    // particular `platform_model_learning_v1` can never collect (PRIV-D05).
+    if (!ERASABLE_CONTRIBUTION_PURPOSES.includes(purpose.key)) {
+      throw privacyDecisionError('privacy_purpose_unavailable');
+    }
     const scope = this.resolveScope(ctx);
     const period = this.parseCollectionPeriod(dto);
     const notice = await this.getCurrentNotice(purpose.key);
-    const consent = await this.findLatestConsent(
+    const history = await loadPrivacyHistory(
       this.consents,
-      scope,
+      scope.company,
       purpose.key,
     );
-    if (
-      !notice ||
-      consent?.status !== 'opted_in' ||
-      consent.noticeId !== notice.id ||
-      consent.noticeContentHash !== notice.contentHash
-    ) {
+    if (!notice || derivePrivacyState(history, notice) !== 'accepted') {
       throw new ConflictException(
         'É necessário aceitar explicitamente a versão atual do consentimento antes da coleta.',
       );
     }
-    if (!isNoticeClearedForConsent(notice.legalReviewStatus)) {
+    if (!isNoticeLegallyEligible(notice.legalReviewStatus)) {
       throw new ConflictException(
         'A coleta permanece bloqueada até que o texto vigente seja liberado para uso.',
       );
@@ -517,7 +571,7 @@ export class LeadFlowTelemetryPrivacyService {
     });
     if (!identity) {
       identity = this.identities.create({
-        ...scope,
+        ...this.telemetryColumns(scope),
         scopePseudonym: randomUUID(),
         lastCollectedAt: null,
         optedOutAt: null,
@@ -603,7 +657,7 @@ export class LeadFlowTelemetryPrivacyService {
     );
     await this.auditEvents.save(
       this.auditEvents.create({
-        ...scope,
+        ...this.telemetryColumns(scope),
         action: 'telemetry_snapshot_collected',
         actorUserId: ctx.userId ?? null,
         noticeVersion: notice.version,
@@ -829,40 +883,7 @@ export class LeadFlowTelemetryPrivacyService {
   }
 
   private async getCurrentNotice(purposeKey: string) {
-    return this.notices.findOne({
-      where: {
-        purposeKey,
-        locale: 'pt-BR',
-        status: 'active',
-      },
-      order: { version: 'DESC', effectiveAt: 'DESC' },
-    });
-  }
-
-  /**
-   * Latest consent for this scope AND this purpose.
-   *
-   * The `purposeKey` filter is load-bearing, not defensive: the consent table
-   * has no product column, so without it the newest row for the scope wins
-   * regardless of which notice it documents. A scope holding only a legacy
-   * `leadflow_product_improvement_v1` acceptance would then be reported as
-   * consented for `platform_product_improvement_v1` — the silent promotion
-   * D-4 and architecture §8.1 forbid. Each purpose keeps an independent
-   * append-only history over the same rows.
-   */
-  private async findLatestConsent(
-    repository: Repository<LeadFlowTelemetryConsentEntity>,
-    scope: TelemetryScope,
-    purposeKey: string,
-  ) {
-    return repository.findOne({
-      where: {
-        ...this.scopeWhere(scope),
-        purposeKey,
-        companyContextId: IsNull(),
-      },
-      order: { occurredAt: 'DESC', createdAt: 'DESC' },
-    });
+    return findCurrentPrivacyNotice(this.notices, purposeKey);
   }
 
   /**
@@ -883,9 +904,9 @@ export class LeadFlowTelemetryPrivacyService {
     noticeVersion: number | null;
   } | null> {
     const scope = this.resolveScope(ctx);
-    const consent = await this.findLatestConsent(
+    const [consent] = await loadPrivacyHistory(
       this.consents,
-      scope,
+      scope.company,
       purposeKey,
     );
 
@@ -911,7 +932,7 @@ export class LeadFlowTelemetryPrivacyService {
   ) {
     await repository.save(
       repository.create({
-        ...scope,
+        ...this.telemetryColumns(scope),
         action,
         actorUserId: actorUserId ?? null,
         noticeVersion: notice?.version ?? consent?.noticeVersion ?? null,
@@ -962,27 +983,73 @@ export class LeadFlowTelemetryPrivacyService {
     );
   }
 
+  /**
+   * PRIV-01: the decision scope is the canonical company scope
+   * (`resolveCompanyAwareScope`) — in client mode a company context is
+   * required (CC2G `company_context_required`), so the Agency and the Client
+   * Area read and write the same rows for the same company. Identity links,
+   * daily facts and telemetry audit stay keyed by the pre-existing
+   * `(tenant, workspace, context_type, agency_client_id)` grain (no company
+   * column there); aligning the collection grain is PRIV-02.
+   */
   private resolveScope(ctx: RequestContext): TelemetryScope {
-    if (!ctx.tenantId) {
-      throw new BadRequestException('Tenant context is required.');
-    }
-    if (!ctx.workspaceId) {
-      throw new BadRequestException('Workspace context is required.');
-    }
-    const agencyClientId =
-      ctx.managedContext?.operatingMode === 'client'
-        ? ctx.managedContext.clientId
-        : null;
-    if (ctx.managedContext?.operatingMode === 'client' && !agencyClientId) {
-      throw new BadRequestException('Managed client context is required.');
-    }
+    const company = privacyScopeFromRequestContext(ctx);
     return {
-      tenantId: ctx.tenantId,
-      workspaceId: ctx.workspaceId,
-      contextType: agencyClientId
+      tenantId: company.tenantId,
+      workspaceId: company.workspaceId,
+      contextType: company.agencyClientId
         ? LeadFlowSettingsContextType.Client
         : LeadFlowSettingsContextType.Agency,
-      agencyClientId,
+      agencyClientId: company.agencyClientId,
+      company,
+    };
+  }
+
+  private authorityFor(
+    ctx: RequestContext,
+    scope: TelemetryScope,
+  ): PrivacyAuthority {
+    return resolvePrivacyAuthority({
+      surface: 'agency',
+      userId: ctx.userId ?? '',
+      role: ctx.role,
+      representation: scope.company.agencyClientId
+        ? 'managed_client'
+        : 'own_context',
+    });
+  }
+
+  private assertOperation(
+    ctx: RequestContext,
+    scope: TelemetryScope,
+    operation: PrivacyOperation,
+  ) {
+    if (!this.authorityFor(ctx, scope).operations[operation]) {
+      throw privacyDecisionError('privacy_operation_forbidden');
+    }
+  }
+
+  private decisionActor(ctx: RequestContext, scope: TelemetryScope) {
+    return {
+      userId: ctx.userId ?? null,
+      surface: 'agency' as const,
+      capacity: this.authorityFor(ctx, scope).capacity,
+    };
+  }
+
+  private auditScopeDetails(ctx: RequestContext, scope: TelemetryScope) {
+    return {
+      companyContextId: scope.company.companyContextId,
+      actorCapacity: this.authorityFor(ctx, scope).capacity,
+    };
+  }
+
+  private telemetryColumns(scope: TelemetryScope) {
+    return {
+      tenantId: scope.tenantId,
+      workspaceId: scope.workspaceId,
+      contextType: scope.contextType,
+      agencyClientId: scope.agencyClientId,
     };
   }
 

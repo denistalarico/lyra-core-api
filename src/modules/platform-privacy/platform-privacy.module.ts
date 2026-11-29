@@ -16,6 +16,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { LeadFlowPrivacyModule } from '../leadflow-privacy';
 import { LeadFlowTelemetryConsentNoticeEntity } from '../leadflow-privacy/entities';
 import { PermissionsModule } from '../permissions';
+import { PlatformPrivacyCenterController } from './platform-privacy-center.controller';
 import { PlatformPrivacyController } from './platform-privacy.controller';
 import { PlatformTelemetryNoticeSeedService } from './services/platform-telemetry-notice-seed.service';
 
@@ -25,7 +26,7 @@ import { PlatformTelemetryNoticeSeedService } from './services/platform-telemetr
     LeadFlowPrivacyModule,
     TypeOrmModule.forFeature([LeadFlowTelemetryConsentNoticeEntity], 'agency'),
   ],
-  controllers: [PlatformPrivacyController],
+  controllers: [PlatformPrivacyController, PlatformPrivacyCenterController],
   providers: [PlatformTelemetryNoticeSeedService],
   exports: [PlatformTelemetryNoticeSeedService],
 })

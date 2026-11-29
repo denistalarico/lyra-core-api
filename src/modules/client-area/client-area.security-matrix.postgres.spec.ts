@@ -315,7 +315,7 @@ run('CA1 Client Area security matrix (PostgreSQL, real guards)', () => {
       await db.query<
         Array<{ id: string; version: number; content_hash: string }>
       >(
-        `INSERT INTO leadflow_telemetry_consent_notices (purpose_key,version,locale,title,body,content_hash,categories,retention_days,k_anonymity_threshold,legal_review_status,status,effective_at) SELECT 'client_area_essential_processing',COALESCE(max(version),0)+1,'pt-BR','CA7 TEST NOTICE','TEST ONLY',$1,'[]',365,5,'approved','active',now() FROM leadflow_telemetry_consent_notices WHERE purpose_key='client_area_essential_processing' RETURNING id,version,content_hash`,
+        `INSERT INTO leadflow_telemetry_consent_notices (purpose_key,version,locale,title,body,content_hash,categories,retention_days,k_anonymity_threshold,legal_review_status,status,effective_at) SELECT 'platform_essential_processing',COALESCE(max(version),0)+1,'pt-BR','CA7 TEST NOTICE','TEST ONLY',$1,'[]',365,5,'approved','active',now() FROM leadflow_telemetry_consent_notices WHERE purpose_key='platform_essential_processing' RETURNING id,version,content_hash`,
         ['f'.repeat(64)],
       );
     activeNoticeVersion = noticeVersion;
@@ -326,7 +326,7 @@ run('CA1 Client Area security matrix (PostgreSQL, real guards)', () => {
       [T2, W2, Z, C],
     ])
       await db.query(
-        `INSERT INTO leadflow_telemetry_consents (tenant_id,workspace_id,agency_client_id,company_context_id,context_type,notice_id,purpose_key,status,actor_surface,notice_version,notice_content_hash,occurred_at) VALUES ($1,$2,$3,$4,'client',$5,'client_area_essential_processing','opted_in','client_area',$6,$7,now())`,
+        `INSERT INTO leadflow_telemetry_consents (tenant_id,workspace_id,agency_client_id,company_context_id,context_type,notice_id,purpose_key,status,actor_surface,notice_version,notice_content_hash,occurred_at) VALUES ($1,$2,$3,$4,'client',$5,'platform_essential_processing','opted_in','client_area',$6,$7,now())`,
         [
           tenantId,
           workspaceId,
