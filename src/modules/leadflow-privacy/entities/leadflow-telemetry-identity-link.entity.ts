@@ -8,11 +8,23 @@ import {
 } from 'typeorm';
 import { LeadFlowSettingsContextType } from '../../leadflow-settings/enums/leadflow-settings-context-type.enum';
 
-@Index('IDX_lf_telemetry_identity_scope', [
+/**
+ * PRIV-02: one link per canonical company scope (`CompanyAwareScope`), the
+ * same grain as the privacy decision. Unique per company and per own context
+ * (partial indexes in migration 1806100000000); a managed-client row without a
+ * company is refused by a CHECK constraint.
+ *
+ * Restricted table: it is the only place that can re-link a pseudonym to a
+ * company. Read only by the privacy core (collection, retention, erasure) and
+ * by the benchmark to count distinct control groups inside SQL — never
+ * serialized in an API response.
+ */
+@Index('IDX_lf_telemetry_identity_company_scope', [
   'tenantId',
   'workspaceId',
   'contextType',
   'agencyClientId',
+  'companyContextId',
 ])
 @Index('UQ_lf_telemetry_identity_pseudonym', ['scopePseudonym'], {
   unique: true,
@@ -33,6 +45,9 @@ export class LeadFlowTelemetryIdentityLinkEntity {
 
   @Column({ name: 'agency_client_id', type: 'uuid', nullable: true })
   agencyClientId!: string | null;
+
+  @Column({ name: 'company_context_id', type: 'uuid', nullable: true })
+  companyContextId!: string | null;
 
   @Column({ name: 'scope_pseudonym', type: 'uuid' })
   scopePseudonym!: string;

@@ -1,17 +1,18 @@
 import { ConflictException, HttpException, Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { LeadFlowProductTelemetryDailyEntity } from '../../leadflow-privacy/entities/leadflow-product-telemetry-daily.entity';
 import { LeadFlowTelemetryConsentEntity } from '../../leadflow-privacy/entities/leadflow-telemetry-consent.entity';
 import { LeadFlowTelemetryConsentNoticeEntity } from '../../leadflow-privacy/entities/leadflow-telemetry-consent-notice.entity';
-import { LeadFlowTelemetryIdentityLinkEntity } from '../../leadflow-privacy/entities/leadflow-telemetry-identity-link.entity';
-import { LeadFlowSettingsContextType } from '../../leadflow-settings/enums/leadflow-settings-context-type.enum';
 import {
   ALL_PRIVACY_PURPOSE_KEYS,
   appendPrivacyDecision,
   buildPrivacyOverview,
   buildPurposeView,
+  contributionRetentionDays,
   ERASABLE_CONTRIBUTION_PURPOSES,
+  eraseScopeContributions,
+  loadContributionSummary,
+  mirrorContributionLock,
   findCurrentPrivacyNotice,
   getPrivacyPurpose,
   listPrivacyHistory,
@@ -143,13 +144,22 @@ export class ClientAreaConsentService {
 
   async get(context: ClientAreaContext) {
     const scope = toCompanyAwareScope(context);
-    const privacy = await buildPrivacyOverview({
-      notices: this.notices(),
-      consents: this.consents(),
-      scope,
-      authority: this.authority(context),
-      actorSurface: 'client_area',
-    });
+    const [overview, contribution] = await Promise.all([
+      buildPrivacyOverview({
+        notices: this.notices(),
+        consents: this.consents(),
+        scope,
+        authority: this.authority(context),
+        actorSurface: 'client_area',
+      }),
+      // PRIV-02: same contribution read model as the Agency, same company.
+      loadContributionSummary(
+        this.db.manager,
+        scope,
+        contributionRetentionDays(),
+      ),
+    ]);
+    const privacy = { ...overview, contribution };
     const toLegacyPurpose = (view: PrivacyPurposeView) => ({
       purposeKey: view.purposeKey,
       essential: view.kind === 'essential',
@@ -226,10 +236,10 @@ export class ClientAreaConsentService {
           plan,
         );
         if (ERASABLE_CONTRIBUTION_PURPOSES.includes(input.purposeKey))
-          await this.mirrorCollectionLock(
+          await mirrorContributionLock(
             manager,
             scope,
-            plan.status === 'opted_out',
+            plan.status !== 'opted_in',
           );
         return recordChange(
           {
@@ -258,6 +268,9 @@ export class ClientAreaConsentService {
    * PRIV-D07 — the company Owner erases its previous contributions. Same
    * synchronous mechanism as the Agency route: facts are deleted in this
    * transaction, so `erased` is a completed erasure, not a request.
+   * PRIV-02: through the shared `eraseScopeContributions`, scoped to THIS
+   * company only (it used to locate the pseudonym by client, so erasing one
+   * company deleted the contributions of its sibling companies).
    */
   async requestErasure(
     context: ClientAreaContext,
@@ -269,29 +282,15 @@ export class ClientAreaConsentService {
     if (!ERASABLE_CONTRIBUTION_PURPOSES.includes(input.purposeKey))
       throw privacyDecisionError('privacy_operation_not_applicable');
     const scope = toCompanyAwareScope(context);
-    const deletedFacts = await this.db.transaction(async (manager) => {
+    const now = new Date();
+    const erased = await this.db.transaction(async (manager) => {
       await this.lockAndRecheckOwner(manager, context, scope);
       const [current] = await loadPrivacyHistory(
         this.consents(manager),
         scope,
         input.purposeKey,
       );
-      const identities = manager.getRepository(
-        LeadFlowTelemetryIdentityLinkEntity,
-      );
-      const identity = await identities.findOne({
-        where: this.identityWhere(scope),
-        lock: { mode: 'pessimistic_write' },
-      });
-      let deleted = 0;
-      if (identity) {
-        const result = await manager.delete(
-          LeadFlowProductTelemetryDailyEntity,
-          { scopePseudonym: identity.scopePseudonym },
-        );
-        deleted = result.affected ?? 0;
-        await identities.remove(identity);
-      }
+      const result = await eraseScopeContributions(manager, scope);
       await appendPrivacyDecision(
         this.consents(manager),
         scope,
@@ -304,9 +303,11 @@ export class ClientAreaConsentService {
           noticeVersion: current?.noticeVersion ?? null,
           noticeContentHash: current?.noticeContentHash ?? null,
         },
+        now,
       );
-      return deleted;
+      return result;
     });
+    const deletedFacts = erased.deletedFacts;
     await this.audit.record({
       ...scope,
       actorSurface: 'client_area',
@@ -320,7 +321,16 @@ export class ClientAreaConsentService {
         ['status', 'deletedFacts'],
       ),
     });
-    return this.get(context);
+    return {
+      ...(await this.get(context)),
+      erasure: {
+        purposeKey: input.purposeKey,
+        status: 'completed' as const,
+        deletedFacts: erased.deletedFacts,
+        deletedIdentityLinks: erased.deletedIdentityLinks,
+        completedAt: now.toISOString(),
+      },
+    };
   }
 
   private actor(context: ClientAreaContext, authority: PrivacyAuthority) {
@@ -354,32 +364,5 @@ export class ClientAreaConsentService {
         lock: { mode: 'pessimistic_read' },
       });
     if (!owner) throw privacyDecisionError('privacy_operation_forbidden');
-  }
-
-  /** Same identity-link mirror as the Agency path (collection lock). */
-  private async mirrorCollectionLock(
-    manager: DataSource['manager'],
-    scope: ConsentScope,
-    optedOut: boolean,
-  ) {
-    const identities = manager.getRepository(
-      LeadFlowTelemetryIdentityLinkEntity,
-    );
-    const identity = await identities.findOne({
-      where: this.identityWhere(scope),
-    });
-    if (identity) {
-      identity.optedOutAt = optedOut ? new Date() : null;
-      await identities.save(identity);
-    }
-  }
-
-  private identityWhere(scope: ConsentScope) {
-    return {
-      tenantId: scope.tenantId,
-      workspaceId: scope.workspaceId,
-      contextType: LeadFlowSettingsContextType.Client,
-      agencyClientId: scope.agencyClientId,
-    };
   }
 }

@@ -1,16 +1,17 @@
 import type { DataSource } from 'typeorm';
-import type { BenchmarkCohort } from '../../../common/intelligence';
+import {
+  BENCHMARK_DISCLOSURE_POLICY,
+  type BenchmarkCohort,
+} from '../../../common/intelligence';
 import { BenchmarkService } from './benchmark.service';
 
 /**
- * The benchmark's refusals, which are most of its behaviour.
+ * PRIV-02 — the benchmark's disclosure controls.
  *
- * Every path that returns `available: false` is tested for the same two
- * properties: no percentiles, and a reason that says which rule fired. A
- * response that returned a distribution alongside a false flag would be read by
- * a UI as data, and the flag would be a comment.
+ * Every refusal is tested for the same two properties: no percentiles, and no
+ * hint about the members below the floor (sample size `insufficient`).
  */
-describe('BenchmarkService', () => {
+describe('BenchmarkService (PRIV-02 disclosure policy)', () => {
   const originalEnv = { ...process.env };
 
   const cohort = (
@@ -19,489 +20,402 @@ describe('BenchmarkService', () => {
     businessModeKey: 'agency_services',
     provider: 'meta',
     destination: 'whatsapp',
-    currency: 'BRL',
+    currency: null,
     ...overrides,
   });
 
-  /** Rows shaped like the contributor-distribution query returns them. */
-  type ContributorRow = { value: string; covered_days: string };
-
-  const dataSourceReturning = (rows: ContributorRow[]) => {
-    const query = jest.fn().mockResolvedValue(rows);
-
-    return { dataSource: { query } as unknown as DataSource, query };
+  type Distribution = {
+    values: Array<{ value: string; coveredDays: number }>;
+    control_groups: number;
+    largest_group: number;
   };
 
-  /** The SQL and parameters of the nth call, typed rather than `any`. */
-  const callArgs = (query: jest.Mock, index = 0) =>
-    query.mock.calls[index] as [string, unknown[]];
+  /** `count` companies spread round-robin over `groups` control groups. */
+  const distribution = (
+    count: number,
+    groups = 4,
+    valueOf: (index: number) => number = (index) => 1000 + index * 10,
+    coveredDays = 31,
+  ): Distribution => {
+    const sizes = Array.from(
+      { length: groups },
+      (_, group) =>
+        Math.floor(count / groups) + (group < count % groups ? 1 : 0),
+    ).filter((size) => size > 0);
+    return {
+      values: Array.from({ length: count }, (_, index) => ({
+        value: String(valueOf(index)),
+        coveredDays,
+      })),
+      control_groups: sizes.length,
+      largest_group: Math.max(0, ...sizes),
+    };
+  };
 
-  const service = (rows: ContributorRow[] = []) =>
-    new BenchmarkService(dataSourceReturning(rows).dataSource);
+  const fixture = (rows: Distribution = distribution(0)) => {
+    const query = jest.fn().mockResolvedValue([rows]);
+    return {
+      query,
+      service: new BenchmarkService({ query } as unknown as DataSource),
+    };
+  };
 
-  const contributors = (count: number, value = 1000) =>
-    Array.from({ length: count }, (_, index) => ({
-      value: String(value + index),
-      covered_days: '30',
-    }));
-
-  const now = new Date('2026-09-05T12:00:00Z');
+  const now = new Date('2026-11-29T12:00:00Z');
+  const ask = (
+    service: BenchmarkService,
+    overrides: Partial<Parameters<BenchmarkService['getBenchmark']>[0]> = {},
+  ) =>
+    service.getBenchmark({
+      metricKey: 'paid_impressions',
+      cohort: cohort(),
+      windowKey: 'closed_calendar_month_v1',
+      now,
+      ...overrides,
+    });
 
   beforeEach(() => {
     process.env = { ...originalEnv };
-    process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED = 'true';
-    delete process.env.LEADFLOW_PRODUCT_TELEMETRY_K_ANONYMITY;
+    process.env.INTELLIGENCE_BENCHMARK_EXPOSURE_ENABLED = 'true';
+    delete process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED;
   });
 
   afterAll(() => {
     process.env = originalEnv;
   });
 
-  describe('gate', () => {
-    /**
-     * The production state today. Fail-closed, and it must not read data to
-     * decide that — with the gate off no contribution is being collected, so a
-     * distribution would describe a frozen past under a current window's label.
-     */
-    it('refuses when the platform gate is off, without querying', async () => {
-      process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED = 'false';
-      const { dataSource, query } = dataSourceReturning(contributors(10));
-      const result = await new BenchmarkService(dataSource).getBenchmark({
-        metricKey: 'paid_impressions',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
+  describe('gates', () => {
+    it('refuses without querying when exposure is off', async () => {
+      delete process.env.INTELLIGENCE_BENCHMARK_EXPOSURE_ENABLED;
+      const { service, query } = fixture(distribution(40));
 
-      expect(result.available).toBe(false);
-      expect(result.reason).toBe('gate_disabled');
-      expect(result.percentiles).toBeNull();
-      expect(result.dataQuality.gateEnabled).toBe(false);
+      const result = await ask(service);
+
+      expect(result).toMatchObject({
+        available: false,
+        reason: 'gate_disabled',
+        percentiles: null,
+        sampleSize: 'insufficient',
+      });
       expect(query).not.toHaveBeenCalled();
     });
 
-    it('treats an unset gate as off', async () => {
-      delete process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED;
+    it('does not expose because collection is on (independent gates)', async () => {
+      delete process.env.INTELLIGENCE_BENCHMARK_EXPOSURE_ENABLED;
+      process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED = 'true';
+      const { service, query } = fixture(distribution(40));
 
-      const result = await service(contributors(10)).getBenchmark({
-        metricKey: 'paid_impressions',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
+      const result = await ask(service);
 
       expect(result.reason).toBe('gate_disabled');
-    });
-  });
-
-  describe('k-anonymity', () => {
-    it('refuses below the threshold and reveals no distribution', async () => {
-      const result = await service(contributors(4)).getBenchmark({
-        metricKey: 'paid_impressions',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
-
-      expect(result.available).toBe(false);
-      expect(result.reason).toBe('insufficient_anonymous_sample');
-      expect(result.percentiles).toBeNull();
-      expect(result.sampleSize).toBe(4);
+      expect(query).not.toHaveBeenCalled();
     });
 
-    /** Exactly k is enough — the threshold is a floor, not a strict bound. */
-    it('publishes at exactly k', async () => {
-      const result = await service(contributors(5)).getBenchmark({
-        metricKey: 'paid_impressions',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
+    it('exposes closed periods with collection off', async () => {
+      const { service } = fixture(distribution(12));
+
+      const result = await ask(service);
 
       expect(result.available).toBe(true);
-      expect(result.sampleSize).toBe(5);
-      expect(result.percentiles).not.toBeNull();
-    });
-
-    it('honours a raised threshold from configuration', async () => {
-      process.env.LEADFLOW_PRODUCT_TELEMETRY_K_ANONYMITY = '10';
-
-      const result = await service(contributors(5)).getBenchmark({
-        metricKey: 'paid_impressions',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
-
-      expect(result.available).toBe(false);
-      expect(result.reason).toBe('insufficient_anonymous_sample');
-    });
-
-    /** A threshold below the floor cannot be configured downward. */
-    it('never falls below the hard minimum of five', async () => {
-      process.env.LEADFLOW_PRODUCT_TELEMETRY_K_ANONYMITY = '1';
-
-      const result = await service(contributors(3)).getBenchmark({
-        metricKey: 'paid_impressions',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
-
-      expect(result.available).toBe(false);
-    });
-
-    /**
-     * The sample counts contexts, not rows.
-     *
-     * The SQL groups by `scope_pseudonym`, so one row here is one contributor
-     * regardless of how many facts produced it. A single enormous advertiser
-     * arrives as one row and cannot satisfy k alone.
-     */
-    it('counts contributing contexts, so one huge contributor is still one', async () => {
-      const result = await service([
-        { value: '999999999999', covered_days: '30' },
-      ]).getBenchmark({
-        metricKey: 'paid_impressions',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
-
-      expect(result.sampleSize).toBe(1);
-      expect(result.available).toBe(false);
-      expect(result.reason).toBe('insufficient_anonymous_sample');
     });
   });
 
-  describe('cohort eligibility', () => {
-    it('refuses a tenant-custom business mode', async () => {
-      const result = await service(contributors(10)).getBenchmark({
-        metricKey: 'paid_impressions',
-        cohort: cohort({ businessModeKey: 'meu_modo', currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
+  describe('sample size', () => {
+    it('suppresses below ten companies, with no count disclosed', async () => {
+      const { service } = fixture(distribution(9, 9));
 
-      expect(result.available).toBe(false);
-      expect(result.reason).toBe('ineligible_cohort');
-      expect(result.dataQuality.businessModeEligible).toBe(false);
-      expect(result.percentiles).toBeNull();
+      const result = await ask(service);
+
+      expect(result).toMatchObject({
+        available: false,
+        reason: 'insufficient_anonymous_sample',
+        sampleSize: 'insufficient',
+        percentiles: null,
+      });
+      expect(result.quality.sampleSize).toBe('insufficient');
+      expect(result.quality.meanCoverage).toBe(0);
+      expect(JSON.stringify(result)).not.toMatch(/"sampleSize":\s*9/);
     });
 
-    /**
-     * Ineligibility is decided before the gate, so the message is about the
-     * cohort rather than about deployment configuration — otherwise a caller
-     * asking an impossible question would be told to enable a feature that
-     * would not help.
-     */
-    it('reports an ineligible cohort even with the gate off', async () => {
-      process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED = 'false';
+    it('publishes at ten companies from enough groups', async () => {
+      const { service } = fixture(distribution(10, 4));
 
-      const result = await service().getBenchmark({
-        metricKey: 'paid_impressions',
-        cohort: cohort({ businessModeKey: 'custom', currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
+      const result = await ask(service);
 
-      expect(result.reason).toBe('ineligible_cohort');
-    });
-  });
-
-  describe('currency', () => {
-    /** No FX: a monetary benchmark without a currency axis is refused. */
-    it('requires a currency for monetary metrics', async () => {
-      const result = await service(contributors(10)).getBenchmark({
-        metricKey: 'paid_spend_minor_units',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
-
-      expect(result.available).toBe(false);
-      expect(result.reason).toBe('currency_required');
-      expect(result.dataQuality.currencyCompatible).toBe(false);
+      expect(result.available).toBe(true);
+      expect(result.sampleSize).toBe('10-19');
     });
 
-    it('separates cohorts by currency in the query key', async () => {
-      const { dataSource, query } = dataSourceReturning(contributors(6));
-      const benchmark = new BenchmarkService(dataSource);
+    it.each([
+      [19, '10-19'],
+      [20, '20-49'],
+      [49, '20-49'],
+      [50, '50-99'],
+      [120, '100+'],
+    ])('publishes %i companies as the band %s', async (count, band) => {
+      const { service } = fixture(distribution(count, 10));
 
-      await benchmark.getBenchmark({
-        metricKey: 'paid_spend_minor_units',
-        cohort: cohort({ currency: 'BRL' }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
-      await benchmark.getBenchmark({
-        metricKey: 'paid_spend_minor_units',
-        cohort: cohort({ currency: 'USD' }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
-
-      const [, firstParams] = callArgs(query, 0);
-      const [, secondParams] = callArgs(query, 1);
-
-      expect(firstParams[1]).toContain('c=BRL');
-      expect(secondParams[1]).toContain('c=USD');
-      expect(firstParams[1]).not.toEqual(secondParams[1]);
+      expect((await ask(service)).sampleSize).toBe(band);
     });
 
-    it('reports spend in minor units', async () => {
-      const result = await service(contributors(6)).getBenchmark({
-        metricKey: 'paid_spend_minor_units',
-        cohort: cohort({ currency: 'BRL' }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
+    it('hides the membership change of one company (same band)', async () => {
+      const before = await ask(fixture(distribution(14, 5)).service);
+      const after = await ask(fixture(distribution(13, 5)).service);
 
-      expect(result.unit).toBe('currency_minor_units');
-      expect(result.dataQuality.limitations.join(' ')).toMatch(/No FX/i);
+      expect(before.sampleSize).toBe(after.sampleSize);
+    });
+
+    it('is not configurable below the policy floor', async () => {
+      process.env.LEADFLOW_PRODUCT_TELEMETRY_K_ANONYMITY = '5';
+      const { service } = fixture(distribution(7, 7));
+
+      expect((await ask(service)).available).toBe(false);
+      expect(BENCHMARK_DISCLOSURE_POLICY.minContributors).toBe(10);
     });
   });
 
-  describe('percentiles and quality', () => {
-    it('computes p25, median and p75 over contributor values', async () => {
-      const result = await service([
-        { value: '10', covered_days: '30' },
-        { value: '20', covered_days: '30' },
-        { value: '30', covered_days: '30' },
-        { value: '40', covered_days: '30' },
-        { value: '50', covered_days: '30' },
-      ]).getBenchmark({
-        metricKey: 'paid_clicks',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
+  describe('group diversity and concentration', () => {
+    it('refuses a cohort formed by fewer than three organizations', async () => {
+      // 30 companies, but all from two agencies.
+      const { service } = fixture(distribution(30, 2));
 
-      expect(result.percentiles).toEqual({ p25: 20, median: 30, p75: 40 });
+      const result = await ask(service);
+
+      expect(result).toMatchObject({
+        available: false,
+        reason: 'insufficient_group_diversity',
+        percentiles: null,
+        sampleSize: 'insufficient',
+      });
     });
 
-    /** No silent winsorization: the extreme value stays in the sample. */
-    it('does not remove outliers', async () => {
-      const result = await service([
-        { value: '10', covered_days: '30' },
-        { value: '20', covered_days: '30' },
-        { value: '30', covered_days: '30' },
-        { value: '40', covered_days: '30' },
-        { value: '100000000', covered_days: '30' },
-      ]).getBenchmark({
-        metricKey: 'paid_clicks',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
+    it('refuses when one organization holds more than half of the companies', async () => {
+      const { service } = fixture({
+        ...distribution(12, 3),
+        control_groups: 3,
+        largest_group: 7,
       });
 
-      expect(result.percentiles?.median).toBe(30);
-      expect(result.sampleSize).toBe(5);
+      const result = await ask(service);
+
+      expect(result).toMatchObject({
+        available: false,
+        reason: 'group_concentration',
+        percentiles: null,
+      });
+    });
+
+    it('publishes at exactly half', async () => {
+      const { service } = fixture({
+        ...distribution(12, 3),
+        control_groups: 3,
+        largest_group: 6,
+      });
+
+      expect((await ask(service)).available).toBe(true);
     });
 
     /**
-     * Quality is operational, never a statistical claim (§22).
+     * One tenant splitting itself into many workspaces/companies is still one
+     * control group: the SQL groups by the identity link's tenant.
      */
-    it('never presents itself as a statistical confidence interval', async () => {
-      const result = await service(contributors(6)).getBenchmark({
-        metricKey: 'paid_clicks',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
+    it('counts control groups by tenant inside SQL', async () => {
+      const { service, query } = fixture(distribution(12));
 
-      expect(['low', 'moderate', 'good']).toContain(result.quality.tier);
-      expect(result.quality.notes.join(' ')).toMatch(
-        /not a statistical confidence/i,
+      await ask(service);
+
+      const [sql] = query.mock.calls[0] as [string];
+      expect(sql).toMatch(/link\.tenant_id\s+AS control_group/);
+      expect(sql).toMatch(/GROUP BY fact\.scope_pseudonym, link\.tenant_id/);
+      expect(sql).toMatch(/COUNT\(\*\) FROM per_group/);
+      expect(sql).toMatch(/MAX\(members\) FROM per_group/);
+    });
+  });
+
+  describe('published values', () => {
+    it('rounds percentiles to two significant figures', async () => {
+      const { service } = fixture(
+        distribution(10, 4, (index) => 123_456 + index * 1_111),
       );
 
-      // Affirmative statistical claims only. The disclaimer above necessarily
-      // contains the words "confidence interval" to deny them, so a blanket
-      // search for the phrase would fail on the very text that makes the
-      // response honest — the thing to forbid is a *number* presented as
-      // significance.
-      const serialized = JSON.stringify(result);
+      const result = await ask(service);
 
-      expect(serialized).not.toMatch(/\b9[05]%/);
-      expect(serialized).not.toMatch(/p-value|pValue/i);
-      expect(serialized).not.toMatch(
-        /margin of error|standard error|significan/i,
-      );
-    });
-
-    it('reports mean coverage and lowers the tier for thin coverage', async () => {
-      const result = await service(
-        Array.from({ length: 12 }, () => ({ value: '100', covered_days: '9' })),
-      ).getBenchmark({
-        metricKey: 'paid_clicks',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
-
-      expect(result.quality.meanCoverage).toBeCloseTo(0.3, 5);
-      expect(result.quality.tier).toBe('low');
-      expect(result.quality.notes.join(' ')).toMatch(/under half the window/i);
-    });
-  });
-
-  describe('privacy', () => {
-    /**
-     * The response carries no identity of any kind.
-     *
-     * Asserted over the serialized response rather than field by field, because
-     * the risk is a field nobody thought to check — the read model is only safe
-     * if *nothing* identifying can appear.
-     */
-    it('never exposes contributor identifiers', async () => {
-      const result = await service(contributors(8)).getBenchmark({
-        metricKey: 'paid_clicks',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
-
-      const serialized = JSON.stringify(result);
-
-      for (const forbidden of [
-        'tenantId',
-        'tenant_id',
-        'workspaceId',
-        'agencyClientId',
-        'scopePseudonym',
-        'scope_pseudonym',
-        'pseudonym',
-        'accountId',
-        'campaignId',
-        'adsetId',
-        'adId',
-        'conversationId',
-        'contactId',
-        'userId',
-      ]) {
-        expect(serialized).not.toContain(forbidden);
+      for (const value of Object.values(result.percentiles!)) {
+        expect(Number(value.toPrecision(2))).toBe(value);
       }
     });
 
-    /**
-     * The query is parameterised by a serialized cohort key and nothing a
-     * caller supplies freely — no tenant predicate exists to add.
-     */
-    it('never filters by tenant', async () => {
-      const { dataSource, query } = dataSourceReturning(contributors(6));
-
-      await new BenchmarkService(dataSource).getBenchmark({
-        metricKey: 'paid_clicks',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
+    it('never publishes a member value exactly, nor min, max, mean or sum', async () => {
+      const values = [101, 207, 333, 419, 523, 611, 787, 853, 977, 1049];
+      const { service } = fixture({
+        values: values.map((value) => ({
+          value: String(value),
+          coveredDays: 31,
+        })),
+        control_groups: 4,
+        largest_group: 3,
       });
 
-      const [sql] = callArgs(query);
+      const result = await ask(service);
+      const published = Object.values(result.percentiles!);
 
-      expect(sql).not.toMatch(/tenant_id/);
-      expect(sql).not.toMatch(/workspace_id/);
-      expect(sql).not.toMatch(/agency_client_id/);
-      expect(sql).toMatch(/leadflow_product_telemetry_daily/);
+      for (const value of published) expect(values).not.toContain(value);
+      expect(Object.keys(result.percentiles!).sort()).toEqual([
+        'median',
+        'p25',
+        'p75',
+      ]);
+      expect(JSON.stringify(result)).not.toMatch(/"(min|max|mean|sum)"/);
     });
 
-    /**
-     * The read path touches only the anonymous fact table — never operational
-     * tables across tenants.
-     */
-    it('reads no operational table', async () => {
-      const { dataSource, query } = dataSourceReturning(contributors(6));
+    it('does not move the published median when one extreme member changes', async () => {
+      const base = (top: number) =>
+        fixture(
+          distribution(12, 4, (index) =>
+            index === 11 ? top : 1000 + index * 10,
+          ),
+        ).service;
 
-      await new BenchmarkService(dataSource).getBenchmark({
-        metricKey: 'paid_clicks',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
+      const low = await ask(base(2_000));
+      const high = await ask(base(9_000_000));
+
+      expect(low.percentiles).toEqual(high.percentiles);
+    });
+  });
+
+  describe('cohort', () => {
+    it('refuses a tenant-custom business mode before any query', async () => {
+      const { service, query } = fixture(distribution(40));
+
+      const result = await ask(service, {
+        cohort: cohort({ businessModeKey: 'minha_clinica' }),
       });
 
-      const [sql] = callArgs(query);
+      expect(result.reason).toBe('ineligible_cohort');
+      expect(query).not.toHaveBeenCalled();
+    });
 
+    it('requires a currency for spend', async () => {
+      const { service } = fixture(distribution(40));
+
+      const result = await ask(service, {
+        metricKey: 'paid_spend_minor_units',
+      });
+
+      expect(result.reason).toBe('currency_required');
+    });
+
+    it('refuses a count split by currency (rarer cohort, no contribution)', async () => {
+      const { service, query } = fixture(distribution(40));
+
+      const result = await ask(service, {
+        cohort: cohort({ currency: 'BRL' }),
+      });
+
+      expect(result.reason).toBe('ineligible_cohort');
+      expect(query).not.toHaveBeenCalled();
+    });
+
+    it('queries the fully specified cohort key only', async () => {
+      const { service, query } = fixture(distribution(12));
+
+      await ask(service, {
+        metricKey: 'paid_spend_minor_units',
+        cohort: cohort({ currency: 'BRL' }),
+      });
+
+      const [, params] = query.mock.calls[0] as [string, unknown[]];
+      expect(params[1]).toBe('v1|bm=agency_services|p=meta|d=whatsapp|c=BRL');
+    });
+  });
+
+  describe('window and coverage', () => {
+    it('queries the closed month and applies the coverage floor', async () => {
+      const { service, query } = fixture(distribution(12));
+
+      const result = await ask(service);
+
+      const [, params] = query.mock.calls[0] as [string, unknown[]];
+      expect(params.slice(2)).toEqual([
+        '2026-10-01',
+        '2026-10-31',
+        BENCHMARK_DISCLOSURE_POLICY.minCoverageDays,
+      ]);
+      expect(result.provenance.window).toMatchObject({
+        key: 'closed_calendar_month_v1',
+        since: '2026-10-01',
+        until: '2026-10-31',
+      });
+    });
+
+    it('gives the same answer every day of the month (no day-over-day differencing)', async () => {
+      const rows = distribution(15);
+      const answers = await Promise.all(
+        [8, 15, 22, 28].map((day) =>
+          ask(fixture(rows).service, {
+            now: new Date(Date.UTC(2026, 10, day)),
+          }),
+        ),
+      );
+
+      for (const answer of answers) expect(answer).toEqual(answers[0]);
+    });
+  });
+
+  describe('privacy of the read path', () => {
+    it('selects no identifier and reads no operational table', async () => {
+      const { service, query } = fixture(distribution(12));
+
+      await ask(service);
+
+      const [sql] = query.mock.calls[0] as [string];
+      const finalSelect = sql.slice(sql.lastIndexOf('SELECT\n'));
+      expect(finalSelect).not.toMatch(
+        /scope_pseudonym|tenant_id|control_group,/,
+      );
       for (const table of [
         'social_ad_metrics_daily',
-        'social_ad_entities',
-        'inbox_conversations',
-        'inbox_attribution_observations',
-        'crm_opportunities',
-        'leadflow_telemetry_identity_links',
+        'leadflow_automation_runs',
+        'inbox_',
+        'contacts',
         'leadflow_telemetry_consents',
       ]) {
         expect(sql).not.toContain(table);
       }
     });
-  });
 
-  describe('provenance', () => {
-    it('declares versions, source and temporal semantics', async () => {
-      const result = await service(contributors(6)).getBenchmark({
-        metricKey: 'paid_clicks',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
+    it('requires the identity link to exist (erased companies never count)', async () => {
+      const { service, query } = fixture(distribution(12));
 
-      expect(result.provenance).toMatchObject({
-        metricKey: 'paid_clicks',
-        metricSource: 'social_ad_metrics_daily.clicks',
-        definitionVersion: 'i6.paid_clicks.v1',
-        aggregationVersion: 'i6.aggregation.v1',
-        contributionSource: 'leadflow_product_telemetry_daily',
-        cohortEncodingVersion: 'v1',
-        businessModeTemporalSemantics: 'prospective_contribution_snapshot',
-      });
-      expect(result.provenance.window.until).toBe('2026-09-04');
+      await ask(service);
+
+      const [sql] = query.mock.calls[0] as [string];
+      expect(sql).toMatch(
+        /INNER JOIN leadflow_telemetry_identity_links link\s+ON link\.scope_pseudonym = fact\.scope_pseudonym/,
+      );
     });
 
-    /** Provenance is present on refusals too, so a UI can explain them. */
-    it('is present even when unavailable', async () => {
-      const result = await service(contributors(2)).getBenchmark({
-        metricKey: 'paid_clicks',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
+    it('declares the disclosure policy in provenance, also when unavailable', async () => {
+      const available = await ask(fixture(distribution(12)).service);
+      const unavailable = await ask(fixture(distribution(3, 3)).service);
 
-      expect(result.provenance.aggregationVersion).toBe('i6.aggregation.v1');
-      expect(result.dataQuality.consentRequired).toBe(true);
-    });
-  });
-
-  describe('window', () => {
-    it('queries only completed days', async () => {
-      const { dataSource, query } = dataSourceReturning(contributors(6));
-
-      await new BenchmarkService(dataSource).getBenchmark({
-        metricKey: 'paid_clicks',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
-
-      const [, params] = callArgs(query);
-
-      expect(params[2]).toBe('2026-08-06');
-      expect(params[3]).toBe('2026-09-04');
+      for (const result of [available, unavailable]) {
+        expect(result.provenance).toMatchObject({
+          disclosurePolicyVersion: 'priv02.disclosure.v1',
+          aggregationVersion: 'priv02.aggregation.v2',
+          contributionSource: 'leadflow_product_telemetry_daily',
+        });
+      }
     });
 
-    /** The §19 coverage floor reaches the query rather than being advisory. */
-    it('applies the minimum contributor coverage', async () => {
-      const { dataSource, query } = dataSourceReturning(contributors(6));
+    it('never presents itself as a confidence interval', async () => {
+      const result = await ask(fixture(distribution(12)).service);
 
-      await new BenchmarkService(dataSource).getBenchmark({
-        metricKey: 'paid_clicks',
-        cohort: cohort({ currency: null }),
-        windowKey: 'trailing_30_completed_days_v1',
-        now,
-      });
-
-      const [sql, params] = callArgs(query);
-
-      expect(sql).toMatch(/HAVING COUNT\(\*\) >= \$5/);
-      expect(params[4]).toBe(7);
+      expect(result.quality.notes).toContain(
+        'Operational quality indicator, not a statistical confidence interval.',
+      );
+      expect(JSON.stringify(result)).not.toMatch(
+        /confidence_interval|p_value/i,
+      );
     });
   });
 });

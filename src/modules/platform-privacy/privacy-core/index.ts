@@ -6,3 +6,4 @@ export * from './privacy-state';
 export * from './privacy-decision';
 export * from './privacy-decision.store';
 export * from './privacy-overview';
+export * from './privacy-contribution';

@@ -1,10 +1,10 @@
 import { ConflictException } from '@nestjs/common';
 import { LeadFlowSettingsContextType } from '../../leadflow-settings/enums/leadflow-settings-context-type.enum';
-import { LEADFLOW_PRODUCT_TELEMETRY_PURPOSE } from '../dto/telemetry-consent.dto';
 import {
   LeadFlowProductTelemetryDailyEntity,
   LeadFlowTelemetryAuditEventEntity,
   LeadFlowTelemetryConsentEntity,
+  LeadFlowTelemetryConsentNoticeEntity,
   LeadFlowTelemetryIdentityLinkEntity,
 } from '../entities';
 import { LeadFlowTelemetryPrivacyService } from './leadflow-telemetry-privacy.service';
@@ -53,6 +53,21 @@ function createFixture() {
     dailyFacts as never,
     auditEvents as never,
   );
+  // PRIV-02: collection persists in a transaction over the same repositories.
+  const repositories = new Map<unknown, unknown>([
+    [LeadFlowTelemetryConsentNoticeEntity, notices],
+    [LeadFlowTelemetryConsentEntity, consents],
+    [LeadFlowTelemetryIdentityLinkEntity, identities],
+    [LeadFlowProductTelemetryDailyEntity, dailyFacts],
+    [LeadFlowTelemetryAuditEventEntity, auditEvents],
+  ]);
+  dataSource.transaction.mockImplementation(
+    (work: (manager: unknown) => unknown) =>
+      work({
+        query: jest.fn().mockResolvedValue([]),
+        getRepository: (entity: unknown) => repositories.get(entity),
+      }),
+  );
   return {
     service,
     dataSource,
@@ -66,7 +81,7 @@ function createFixture() {
 
 const notice = {
   id: noticeId,
-  purposeKey: LEADFLOW_PRODUCT_TELEMETRY_PURPOSE,
+  purposeKey: 'platform_product_improvement_v1',
   version: 1,
   locale: 'pt-BR',
   title: 'Telemetria agregada',
@@ -133,7 +148,8 @@ describe('LeadFlowTelemetryPrivacyService', () => {
     expect(result.collection.eligible).toBe(true);
     expect(result.consent.requiresRenewal).toBe(false);
     expect(result.notice?.legalReviewStatus).toBe('approved');
-    expect(result.guarantees.minimumAggregateScopes).toBe(5);
+    // PRIV-02: the disclosure floor actually enforced by the benchmark.
+    expect(result.guarantees.minimumAggregateScopes).toBe(10);
   });
 
   it('fails closed when collection has no current explicit opt-in', async () => {
@@ -218,22 +234,45 @@ describe('LeadFlowTelemetryPrivacyService', () => {
     });
   });
 
-  it('suppresses product aggregate groups below the configured k floor', async () => {
+  it('enforces retention with the collection gate off (PRIV-02)', async () => {
+    delete process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED;
     const fixture = createFixture();
+    fixture.dailyFacts.delete.mockResolvedValue({ affected: 3 });
     fixture.dataSource.query.mockResolvedValue([]);
 
-    await fixture.service.getProductAggregates(
-      new Date('2026-07-01T00:00:00.000Z'),
-      new Date('2026-08-01T00:00:00.000Z'),
+    await fixture.service.enforceRetention(
+      new Date('2026-11-29T12:00:00.000Z'),
     );
 
+    // Facts older than 90 days are removed…
+    expect(fixture.dailyFacts.delete).toHaveBeenCalledTimes(1);
+    const [where] = fixture.dailyFacts.delete.mock.calls[0] as [
+      { observedOn: { _value: string } },
+    ];
+    expect(where.observedOn._value).toBe('2026-08-31');
+    // …and identity links without facts that are locked or inactive.
     const [query, params] = fixture.dataSource.query.mock.calls[0] as [
       string,
       unknown[],
     ];
-    expect(query).toContain('HAVING COUNT(DISTINCT scope_pseudonym) >= $3');
-    expect(query).not.toContain('tenant_id');
-    expect(params[2]).toBeGreaterThanOrEqual(5);
+    expect(query).toContain('DELETE FROM leadflow_telemetry_identity_links');
+    expect(query).toContain('NOT EXISTS');
+    expect(params[0]).toEqual(new Date('2026-08-31T12:00:00.000Z'));
+    // Never operational tables, never decisions.
+    expect(query).not.toContain('leadflow_telemetry_consents');
+    expect(query).not.toContain('inbox');
+  });
+
+  it('enforces retention after the notice lost eligibility or the gate was suspended', async () => {
+    process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED = 'false';
+    const fixture = createFixture();
+    fixture.dataSource.query.mockResolvedValue([]);
+    fixture.notices.findOne.mockResolvedValue(null);
+
+    await fixture.service.enforceRetention(new Date('2026-11-29T00:00:00Z'));
+
+    expect(fixture.dailyFacts.delete).toHaveBeenCalled();
+    expect(fixture.notices.findOne).not.toHaveBeenCalled();
   });
 
   it('performs erasure transactionally and records how many pseudonymous facts were removed', async () => {
@@ -242,6 +281,7 @@ describe('LeadFlowTelemetryPrivacyService', () => {
     const identityRepository = repositoryMock();
     const auditRepository = repositoryMock();
     const identity = {
+      id: '9b9b9b9b-1111-4222-8333-944444444444',
       tenantId,
       workspaceId,
       contextType: LeadFlowSettingsContextType.Agency,
@@ -250,7 +290,7 @@ describe('LeadFlowTelemetryPrivacyService', () => {
     };
     consentRepository.findOne.mockResolvedValue({
       noticeId,
-      purposeKey: LEADFLOW_PRODUCT_TELEMETRY_PURPOSE,
+      purposeKey: 'platform_product_improvement_v1',
       status: 'opted_in',
       noticeVersion: 1,
       noticeContentHash: contentHash,
@@ -281,21 +321,39 @@ describe('LeadFlowTelemetryPrivacyService', () => {
       fixture.service.eraseContribution(ctx, {
         reasonCode: 'user_request',
       }),
-    ).resolves.toEqual({ status: 'erased' });
+    ).resolves.toMatchObject({
+      status: 'erased',
+      erasure: {
+        status: 'completed',
+        deletedFacts: 2,
+        deletedIdentityLinks: 1,
+      },
+    });
 
     expect(manager.delete).toHaveBeenCalledWith(
       LeadFlowProductTelemetryDailyEntity,
       { scopePseudonym: pseudonym },
     );
-    expect(identityRepository.remove).toHaveBeenCalledWith(identity);
+    expect(identityRepository.delete).toHaveBeenCalledWith({
+      id: identity.id,
+    });
+    // PRIV-02: the identity is located by the full company scope.
+    const [lookup] = identityRepository.findOne.mock.calls[0] as [
+      { where: Record<string, unknown> },
+    ];
+    expect(lookup.where).toMatchObject({
+      tenantId,
+      workspaceId,
+      contextType: LeadFlowSettingsContextType.Agency,
+    });
+    expect(Object.keys(lookup.where)).toContain('companyContextId');
     expect(consentRepository.save).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'erased' }),
     );
-    expect(auditRepository.save).toHaveBeenCalledWith(
-      expect.objectContaining({
-        action: 'telemetry_erasure_completed',
-        details: expect.objectContaining({ deletedFacts: 2 }),
-      }),
-    );
+    const [audit] = auditRepository.save.mock.calls[0] as [
+      { action: string; details: Record<string, unknown> },
+    ];
+    expect(audit.action).toBe('telemetry_erasure_completed');
+    expect(audit.details).toMatchObject({ deletedFacts: 2 });
   });
 });

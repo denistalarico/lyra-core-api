@@ -73,6 +73,9 @@ describePostgresIntegration()('CA7 PostgreSQL (lyra_agency_test only)', () => {
       'client_area_member_events',
       'leadflow_telemetry_consents',
       'leadflow_telemetry_consent_notices',
+      // PRIV-02: the consent overview reads the company's contribution summary.
+      'leadflow_telemetry_identity_links',
+      'leadflow_product_telemetry_daily',
       'agency_clients',
       'agency_client_company_contexts',
       'contacts',

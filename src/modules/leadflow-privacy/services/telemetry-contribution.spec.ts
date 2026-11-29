@@ -1,6 +1,21 @@
 import { ConflictException } from '@nestjs/common';
 import { LeadFlowSettingsContextType } from '../../leadflow-settings/enums/leadflow-settings-context-type.enum';
-import { LEADFLOW_PRODUCT_TELEMETRY_PURPOSE } from '../dto/telemetry-consent.dto';
+import {
+  LEADFLOW_PRODUCT_TELEMETRY_PURPOSE,
+  PLATFORM_PRODUCT_TELEMETRY_PURPOSE,
+} from '../dto/telemetry-consent.dto';
+import {
+  LeadFlowProductTelemetryDailyEntity,
+  LeadFlowTelemetryAuditEventEntity,
+  LeadFlowTelemetryConsentEntity,
+  LeadFlowTelemetryConsentNoticeEntity,
+  LeadFlowTelemetryIdentityLinkEntity,
+} from '../entities';
+import {
+  CONTRIBUTION_PURPOSE,
+  getPrivacyPurpose,
+  PLATFORM_MODEL_LEARNING_PURPOSE,
+} from '../../platform-privacy/privacy-core';
 import { LeadFlowTelemetryPrivacyService } from './leadflow-telemetry-privacy.service';
 import {
   TelemetryContributionRegistry,
@@ -42,15 +57,25 @@ function repositoryMock() {
   };
 }
 
+const ALL_CATEGORIES = [
+  'automation_live_terminal_runs',
+  'automation_live_failed_runs',
+  'paid_spend_minor_units',
+  'paid_impressions',
+  'paid_clicks',
+  'paid_link_clicks',
+  'paid_provider_leads',
+];
+
 const approvedNotice = {
   id: noticeId,
-  purposeKey: LEADFLOW_PRODUCT_TELEMETRY_PURPOSE,
+  purposeKey: PLATFORM_PRODUCT_TELEMETRY_PURPOSE,
   version: 1,
   locale: 'pt-BR',
   title: 'Telemetria agregada',
   body: 'Texto técnico.',
   contentHash,
-  categories: [],
+  categories: ALL_CATEGORIES,
   retentionDays: 90,
   kAnonymityThreshold: 5,
   legalReviewStatus: 'approved' as const,
@@ -60,6 +85,7 @@ const approvedNotice = {
 };
 
 const validConsent = {
+  id: '7c7b0b6a-0c8e-4d3b-9a7e-2f1b5c6d7e8f',
   tenantId,
   workspaceId,
   contextType: LeadFlowSettingsContextType.Agency,
@@ -116,6 +142,22 @@ function createFixture(sources: TelemetryContributionSource[] = []) {
   const dailyFacts = repositoryMock();
   const auditEvents = repositoryMock();
   const registry = new TelemetryContributionRegistry();
+  // PRIV-02: persistence runs in a transaction (privacy lock + re-check).
+  const repositories = new Map<unknown, unknown>([
+    [LeadFlowTelemetryConsentNoticeEntity, notices],
+    [LeadFlowTelemetryConsentEntity, consents],
+    [LeadFlowTelemetryIdentityLinkEntity, identities],
+    [LeadFlowProductTelemetryDailyEntity, dailyFacts],
+    [LeadFlowTelemetryAuditEventEntity, auditEvents],
+  ]);
+  const manager = {
+    query: jest.fn().mockResolvedValue([]),
+    getRepository: jest.fn((entity: unknown) => repositories.get(entity)),
+    delete: jest.fn().mockResolvedValue({ affected: 0 }),
+  };
+  dataSource.transaction.mockImplementation(
+    (work: (value: typeof manager) => unknown) => work(manager),
+  );
 
   for (const source of sources) registry.register(source);
 
@@ -146,6 +188,7 @@ function createFixture(sources: TelemetryContributionSource[] = []) {
     service,
     registry,
     dataSource,
+    manager,
     notices,
     consents,
     identities,
@@ -257,10 +300,7 @@ describe('telemetry contribution wiring', () => {
       );
 
       await expect(
-        fixture.service.collectSnapshot(ctx, period, {
-          key: 'platform_product_improvement_v1',
-          description: 'Neutral purpose.',
-        }),
+        fixture.service.collectSnapshot(ctx, period),
       ).rejects.toBeInstanceOf(ConflictException);
 
       expect(source.calls).not.toHaveBeenCalled();
@@ -387,7 +427,12 @@ describe('telemetry contribution wiring', () => {
       await fixture.service.collectSnapshot(ctx, period);
 
       expect(source.calls).toHaveBeenCalledWith({
-        scope: { tenantId, workspaceId, agencyClientId: null },
+        scope: {
+          tenantId,
+          workspaceId,
+          agencyClientId: null,
+          companyContextId: null,
+        },
         since: '2026-09-01',
         until: '2026-09-02',
       });
@@ -434,30 +479,23 @@ describe('telemetry contribution wiring', () => {
      * caller's request.
      */
     it('survives a failing contribution source', async () => {
-      const healthy = spySource('other_domain', [
-        {
-          observedOn: '2026-09-01',
-          metricKey: 'paid_clicks',
-          dimensionKey: 'v1|bm=agency_services|p=meta|d=whatsapp',
-          metricValue: '7',
-        },
-      ]);
       const broken: TelemetryContributionSource = {
         contributionSourceKey: 'social_paid_media',
         dataOrigins: ['meta_ads'],
         buildContributions: jest.fn().mockRejectedValue(new Error('boom')),
       };
-      const fixture = consented([broken, healthy]);
+      const fixture = consented([broken]);
+      fixture.dataSource.query.mockResolvedValue([
+        { observed_on: '2026-09-01', status: 'succeeded', total: '3' },
+      ]);
 
       const result = await fixture.service.collectSnapshot(ctx, period);
 
-      expect(result.contributionsBySource).toEqual(
-        expect.arrayContaining([
-          { sourceKey: 'social_paid_media', factsWritten: 0 },
-          { sourceKey: 'other_domain', factsWritten: 1 },
-        ]),
-      );
-      expect(fixture.dailyFacts.upsert).toHaveBeenCalled();
+      expect(result.contributionsBySource).toEqual([
+        { sourceKey: 'social_paid_media', factsWritten: 0 },
+      ]);
+      // LeadFlow's own rows are still written.
+      expect(result.factsWritten).toBe(2);
     });
 
     describe('Google API data stays out of the collective contribution', () => {
@@ -479,14 +517,15 @@ describe('telemetry contribution wiring', () => {
         ['a mixed Meta + YouTube source', ['meta_ads', 'youtube']],
         ['an undeclared origin', []],
       ])('never asks %s', async (_label, origins) => {
-        const source = spySource('restricted', undefined, origins);
+        // The registered Social key itself, declaring a restricted origin.
+        const source = spySource('social_paid_media', undefined, origins);
         const fixture = consented([source]);
 
         const result = await fixture.service.collectSnapshot(ctx, period);
 
         expect(source.calls).not.toHaveBeenCalled();
         expect(result.contributionsBySource).toEqual([
-          { sourceKey: 'restricted', factsWritten: 0 },
+          { sourceKey: 'social_paid_media', factsWritten: 0 },
         ]);
         expect(writtenKeys(fixture).some((key) => key.includes('p='))).toBe(
           false,
@@ -573,6 +612,7 @@ describe('telemetry contribution wiring', () => {
 
       expect(Object.keys(input.scope).sort()).toEqual([
         'agencyClientId',
+        'companyContextId',
         'tenantId',
         'workspaceId',
       ]);
@@ -598,12 +638,340 @@ describe('telemetry contribution wiring', () => {
       );
 
       const [input] = source.calls.mock.calls[0] as [
-        { scope: { agencyClientId: string | null } },
+        {
+          scope: {
+            agencyClientId: string | null;
+            companyContextId: string | null;
+          };
+        },
       ];
 
       expect(input.scope.agencyClientId).toBe(
         'ac7bfc7f-5f38-4b3c-9a63-9e2b3f0a1d55',
       );
+      // PRIV-02: and exactly the authorized company of that client.
+      expect(input.scope.companyContextId).toBe(
+        'bd1f6e0a-2c3d-4e5f-8a9b-0c1d2e3f4a5b',
+      );
+    });
+
+    it('refuses a managed client without a company and reads nothing', async () => {
+      const source = spySource();
+      const fixture = consented([source]);
+
+      await expect(
+        fixture.service.collectSnapshot(
+          {
+            ...ctx,
+            managedContext: {
+              productKey: 'leadflow' as const,
+              operatingMode: 'client' as const,
+              clientId: 'ac7bfc7f-5f38-4b3c-9a63-9e2b3f0a1d55',
+              managedTenantId: null,
+            },
+          },
+          period,
+        ),
+      ).rejects.toThrow();
+
+      expect(source.calls).not.toHaveBeenCalled();
+      expect(fixture.dataSource.query).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('PRIV-02 categories and minimization', () => {
+    const consentedWith = (
+      sources: TelemetryContributionSource[],
+      categories: string[] = ALL_CATEGORIES,
+    ) => {
+      enable();
+      const fixture = createFixture(sources);
+      fixture.notices.findOne.mockResolvedValue({
+        ...approvedNotice,
+        categories,
+      });
+      fixture.consents.findOne.mockResolvedValue(validConsent);
+      return fixture;
+    };
+    const written = (fixture: ReturnType<typeof createFixture>) =>
+      (
+        fixture.dailyFacts.upsert.mock.calls as Array<
+          [Array<Record<string, unknown>>]
+        >
+      ).flatMap(([facts]) => facts);
+
+    it('does not even read a source whose metrics the notice does not list', async () => {
+      const source = spySource();
+      const fixture = consentedWith(
+        [source],
+        ['automation_live_terminal_runs'],
+      );
+
+      await fixture.service.collectSnapshot(ctx, period);
+
+      expect(
+        written(fixture).some((fact) => fact.metricKey === 'paid_impressions'),
+      ).toBe(false);
+    });
+
+    it('persists only metrics listed in the accepted notice', async () => {
+      const source = spySource('social_paid_media', [
+        {
+          observedOn: '2026-09-01',
+          metricKey: 'paid_impressions',
+          dimensionKey: 'v1|bm=agency_services|p=meta|d=whatsapp',
+          metricValue: '10',
+        },
+        {
+          observedOn: '2026-09-01',
+          metricKey: 'paid_clicks',
+          dimensionKey: 'v1|bm=agency_services|p=meta|d=whatsapp',
+          metricValue: '3',
+        },
+      ]);
+      const fixture = consentedWith([source], ['paid_impressions']);
+
+      const result = await fixture.service.collectSnapshot(ctx, period);
+
+      expect(written(fixture).map((fact) => fact.metricKey)).toEqual([
+        'paid_impressions',
+      ]);
+      expect(result.rejectedBySource.social_paid_media).toEqual({
+        metric_not_in_notice: 1,
+      });
+    });
+
+    it.each([
+      [
+        'an unknown metric',
+        { metricKey: 'conversation_count' },
+        'metric_not_allowed',
+      ],
+      [
+        'a LeadFlow metric from the Social source',
+        { metricKey: 'automation_live_failed_runs' },
+        'metric_not_allowed',
+      ],
+      [
+        'a custom business mode',
+        { dimensionKey: 'v1|bm=minha_clinica|p=meta|d=whatsapp' },
+        'dimension_not_allowed',
+      ],
+      [
+        'an unknown dimension axis',
+        { dimensionKey: 'v1|bm=agency_services|p=meta|d=whatsapp|x=1' },
+        'dimension_not_allowed',
+      ],
+      [
+        'a count split by currency',
+        { dimensionKey: 'v1|bm=agency_services|p=meta|d=whatsapp|c=BRL' },
+        'dimension_not_allowed',
+      ],
+      ['a negative value', { metricValue: '-1' }, 'value_invalid'],
+      ['a fractional value', { metricValue: '1.5' }, 'value_invalid'],
+      [
+        'a day outside the window',
+        { observedOn: '2026-08-01' },
+        'day_outside_window',
+      ],
+    ])('rejects %s', async (_label, override, reason) => {
+      const source = spySource('social_paid_media', [
+        {
+          observedOn: '2026-09-01',
+          metricKey: 'paid_impressions',
+          dimensionKey: 'v1|bm=agency_services|p=meta|d=whatsapp',
+          metricValue: '10',
+          ...override,
+        },
+      ]);
+      const fixture = consentedWith([source]);
+
+      const result = await fixture.service.collectSnapshot(ctx, period);
+
+      expect(written(fixture)).toEqual([]);
+      expect(result.rejectedBySource.social_paid_media).toEqual({
+        [reason]: 1,
+      });
+    });
+
+    it('discards fields a source adds beyond the four known ones', async () => {
+      const leaky = {
+        observedOn: '2026-09-01',
+        metricKey: 'paid_impressions',
+        dimensionKey: 'v1|bm=agency_services|p=meta|d=whatsapp',
+        metricValue: '10',
+        contactId: 'contact-123',
+        message: 'olá, meu CPF é ...',
+        externalLeadId: 'lead-999',
+      } as TelemetryContribution;
+      const fixture = consentedWith([spySource('social_paid_media', [leaky])]);
+
+      await fixture.service.collectSnapshot(ctx, period);
+
+      const serialized = JSON.stringify(written(fixture));
+      expect(serialized).not.toContain('contact-123');
+      expect(serialized).not.toContain('CPF');
+      expect(serialized).not.toContain('lead-999');
+      expect(written(fixture)).toHaveLength(1);
+    });
+
+    it('never asks a source outside the closed registry', async () => {
+      const unregistered = spySource('social_conversations', undefined, [
+        'meta_ads',
+      ]);
+      const fixture = consentedWith([unregistered]);
+
+      const result = await fixture.service.collectSnapshot(ctx, period);
+
+      expect(unregistered.calls).not.toHaveBeenCalled();
+      expect(result.contributionsBySource).toEqual([
+        { sourceKey: 'social_conversations', factsWritten: 0 },
+      ]);
+    });
+  });
+
+  describe('PRIV-02 LeadFlow automation source grain', () => {
+    const run = async (managedContext: Record<string, unknown>) => {
+      enable();
+      const fixture = createFixture([]);
+      fixture.notices.findOne.mockResolvedValue(approvedNotice);
+      fixture.consents.findOne.mockResolvedValue(validConsent);
+      await fixture.service.collectSnapshot(
+        { ...ctx, managedContext: managedContext as never },
+        period,
+      );
+      return fixture.dataSource.query.mock.calls[0] as [string, unknown[]];
+    };
+
+    it('reads only the automations of the authorized company', async () => {
+      const [sql, params] = await run({
+        productKey: 'leadflow',
+        operatingMode: 'client',
+        clientId: 'ac7bfc7f-5f38-4b3c-9a63-9e2b3f0a1d55',
+        companyContextId: 'bd1f6e0a-2c3d-4e5f-8a9b-0c1d2e3f4a5b',
+        managedTenantId: null,
+      });
+
+      expect(sql).toContain('automation.agency_client_id = $5');
+      expect(sql).toContain('automation.company_context_id = $6');
+      expect(params[5]).toBe('bd1f6e0a-2c3d-4e5f-8a9b-0c1d2e3f4a5b');
+      // No fallback to the client as a whole.
+      expect(sql).not.toContain('company_context_id IS NULL OR');
+    });
+
+    it('reads only own-context automations for the agency itself', async () => {
+      const [sql] = await run({
+        productKey: 'leadflow',
+        operatingMode: 'agency',
+        clientId: null,
+        managedTenantId: null,
+      });
+
+      expect(sql).toContain(
+        'automation.agency_client_id IS NULL AND automation.company_context_id IS NULL',
+      );
+    });
+
+    it('selects only counts, never content or people', async () => {
+      const [sql] = await run({
+        productKey: 'leadflow',
+        operatingMode: 'agency',
+        clientId: null,
+        managedTenantId: null,
+      });
+
+      for (const forbidden of [
+        'inbox_',
+        'contacts',
+        'payload',
+        'input',
+        'output',
+        'message',
+      ]) {
+        expect(sql).not.toContain(forbidden);
+      }
+    });
+  });
+
+  describe('PRIV-02 race with revocation and erasure', () => {
+    it('writes nothing when the authorization changed during collection', async () => {
+      enable();
+      const source = spySource();
+      const fixture = createFixture([source]);
+      fixture.notices.findOne.mockResolvedValue(approvedNotice);
+      // 1st read (before data access): accepted. 2nd read (under the lock):
+      // a revocation committed meanwhile.
+      fixture.consents.find
+        .mockResolvedValueOnce([validConsent])
+        .mockResolvedValueOnce([
+          {
+            ...validConsent,
+            id: '0f0e0d0c-0b0a-4909-8807-060504030201',
+            status: 'opted_out',
+            reasonCode: 'owner_revoked',
+          },
+          validConsent,
+        ]);
+
+      await expect(
+        fixture.service.collectSnapshot(ctx, period),
+      ).rejects.toBeInstanceOf(ConflictException);
+
+      expect(fixture.dailyFacts.upsert).not.toHaveBeenCalled();
+      expect(fixture.identities.save).not.toHaveBeenCalled();
+      // The re-check ran under the company's privacy lock.
+      expect(fixture.manager.query).toHaveBeenCalledWith(
+        'SELECT pg_advisory_xact_lock(hashtext($1))',
+        [expect.stringContaining('privacy_decision:')],
+      );
+    });
+
+    it('writes nothing when an erasure followed by a new acceptance happened meanwhile', async () => {
+      enable();
+      const fixture = createFixture([spySource()]);
+      fixture.notices.findOne.mockResolvedValue(approvedNotice);
+      fixture.consents.find
+        .mockResolvedValueOnce([validConsent])
+        .mockResolvedValueOnce([
+          { ...validConsent, id: '1a1b1c1d-1e1f-4a4b-8c8d-1e1f1a1b1c1d' },
+        ]);
+
+      await expect(
+        fixture.service.collectSnapshot(ctx, period),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(fixture.dailyFacts.upsert).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('PRIV-02 purposes', () => {
+    it('collects only under the platform contribution purpose', () => {
+      expect(CONTRIBUTION_PURPOSE).toBe(PLATFORM_PRODUCT_TELEMETRY_PURPOSE);
+      expect(CONTRIBUTION_PURPOSE).not.toBe(LEADFLOW_PRODUCT_TELEMETRY_PURPOSE);
+      expect(CONTRIBUTION_PURPOSE).not.toBe(PLATFORM_MODEL_LEARNING_PURPOSE);
+    });
+
+    it('keeps model learning unavailable', () => {
+      expect(getPrivacyPurpose(PLATFORM_MODEL_LEARNING_PURPOSE)).toMatchObject({
+        acceptsNewAcceptance: false,
+        unavailableReason: 'governance_not_implemented',
+      });
+    });
+
+    it('reads consent of the platform purpose only', async () => {
+      enable();
+      const fixture = createFixture([spySource()]);
+      fixture.notices.findOne.mockResolvedValue(approvedNotice);
+      fixture.consents.findOne.mockResolvedValue(validConsent);
+
+      await fixture.service.collectSnapshot(ctx, period);
+
+      for (const [options] of fixture.consents.find.mock.calls as Array<
+        [{ where: { purposeKey: string } }]
+      >) {
+        expect(options.where.purposeKey).toBe(
+          PLATFORM_PRODUCT_TELEMETRY_PURPOSE,
+        );
+      }
     });
   });
 

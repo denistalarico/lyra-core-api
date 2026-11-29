@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -25,6 +26,8 @@ import { InboxConversationParticipantEntity } from './entities/inbox-conversatio
 import { InboxMessageEntity } from './entities/inbox-message.entity';
 import { InboxMediaAssetEntity } from './entities/inbox-media-asset.entity';
 import { InboxMediaDerivativeEntity } from './entities/inbox-media-derivative.entity';
+import { InboxAgentDecisionEntity } from './entities/inbox-agent-decision.entity';
+import { InboxProcessingBatchEntity } from './entities/inbox-processing-batch.entity';
 import { SettingsCryptoService } from '../../common/crypto/settings-crypto.service';
 import { AssetAccessService } from '../../common/files/asset-access.service';
 import { authorizeInboxMessage } from './inbox-attachment-urls';
@@ -60,6 +63,8 @@ type MessageFlag = 'pinned' | 'favorite';
 
 @Injectable()
 export class InboxService {
+  private readonly logger = new Logger(InboxService.name);
+
   constructor(
     @InjectRepository(InboxChannelEntity, 'agency')
     private readonly channelsRepository: Repository<InboxChannelEntity>,
@@ -885,25 +890,83 @@ export class InboxService {
     return saved;
   }
 
+  /**
+   * Deletes a conversation and everything derived from it, in one
+   * transaction.
+   *
+   * PRIV-02: it used to delete messages, participants and events only —
+   * leaving the received media (rows AND private storage objects), their
+   * derivatives (audio transcriptions, OCR/vision text) and the AI agent
+   * decisions (`context_snapshot` holds conversation content) behind, with no
+   * FK to cascade them (13 orphan decisions were found in production on
+   * 2026-11-29). Governed actions, Meta operations and attribution
+   * observations cascade at the database level.
+   *
+   * Storage objects are removed after the commit, best effort: each asset's
+   * `object_key` is unique to it (random path under the conversation), so no
+   * other record can reference it. A failed object delete is logged and does
+   * not resurrect the database rows.
+   */
   async deleteConversation(ctx: RequestContext, id: string) {
     await this.getConversation(ctx, id);
+    const scope = this.scope(ctx);
 
-    await this.messagesRepository.delete({
-      ...this.scope(ctx),
-      conversationId: id,
-    });
-    await this.participantsRepository.delete({
-      ...this.scope(ctx),
-      conversationId: id,
-    });
-    await this.eventsRepository.delete({
-      ...this.scope(ctx),
-      conversationId: id,
-    });
-    await this.conversationsRepository.delete({
-      ...this.scope(ctx),
-      id,
-    });
+    const objectKeys = await this.conversationsRepository.manager.transaction(
+      async (manager) => {
+        const assets = await manager.getRepository(InboxMediaAssetEntity).find({
+          where: { ...scope, conversationId: id },
+          select: { id: true, objectKey: true },
+        });
+        if (assets.length) {
+          await manager.delete(InboxMediaDerivativeEntity, {
+            ...scope,
+            mediaAssetId: In(assets.map((asset) => asset.id)),
+          });
+          await manager.delete(InboxMediaAssetEntity, {
+            ...scope,
+            conversationId: id,
+          });
+        }
+        await manager.delete(InboxAgentDecisionEntity, {
+          ...scope,
+          conversationId: id,
+        });
+        await manager.delete(InboxProcessingBatchEntity, {
+          ...scope,
+          conversationId: id,
+        });
+        await manager.delete(InboxMessageEntity, {
+          ...scope,
+          conversationId: id,
+        });
+        await manager.delete(InboxConversationParticipantEntity, {
+          ...scope,
+          conversationId: id,
+        });
+        await manager.delete(InboxConversationEventEntity, {
+          ...scope,
+          conversationId: id,
+        });
+        await manager.delete(InboxConversationEntity, { ...scope, id });
+        return assets
+          .map((asset) => asset.objectKey)
+          .filter((key): key is string => Boolean(key));
+      },
+    );
+
+    let storageFailures = 0;
+    for (const path of objectKeys) {
+      try {
+        await this.filesService.deleteObject({ bucket: 'private', path });
+      } catch {
+        storageFailures += 1;
+      }
+    }
+    if (storageFailures) {
+      this.logger.warn(
+        `Conversation ${id}: ${storageFailures} media object(s) could not be removed from storage.`,
+      );
+    }
 
     return { deleted: true, id };
   }

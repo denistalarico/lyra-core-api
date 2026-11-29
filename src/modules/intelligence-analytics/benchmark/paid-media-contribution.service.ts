@@ -62,6 +62,14 @@ export class PaidMediaContributionService {
    */
   async buildContributions(input: {
     scope: IntelligenceScope;
+    /**
+     * PRIV-02: the company the authorization covers (null = own context).
+     * Rows are attributed through `social_ad_metrics_daily.connection_id` →
+     * `social_ad_account_connections.company_context_id` — a foreign key, not
+     * an approximation. A connection without a company under a managed client
+     * (`legacy_unassigned`) contributes nothing.
+     */
+    companyContextId: string | null;
     businessModeKey: string;
     since: string;
     until: string;
@@ -79,6 +87,14 @@ export class PaidMediaContributionService {
           SUM(metrics.link_clicks)::text   AS link_clicks,
           SUM(metrics.leads)::text         AS leads
         FROM social_ad_metrics_daily metrics
+        -- PRIV-02: the company grain. The connection is the only column that
+        -- attributes a metric row to a company; it is matched exactly.
+        INNER JOIN social_ad_account_connections connection
+          ON connection.id = metrics.connection_id
+         AND connection.tenant_id = metrics.tenant_id
+         AND connection.workspace_id = metrics.workspace_id
+         AND connection.agency_client_id IS NOT DISTINCT FROM metrics.agency_client_id
+         AND connection.company_context_id IS NOT DISTINCT FROM $6::uuid
         LEFT JOIN LATERAL (
           -- The destination as it was known on the day being contributed, not
           -- as it is now. Observations are append-on-change, so the newest row
@@ -93,6 +109,7 @@ export class PaidMediaContributionService {
           WHERE entity.tenant_id = metrics.tenant_id
             AND entity.workspace_id = metrics.workspace_id
             AND entity.agency_client_id IS NOT DISTINCT FROM metrics.agency_client_id
+            AND entity.connection_id = metrics.connection_id
             AND entity.external_id = metrics.entity_external_id
             AND entity.entity_level = 'adset'
             AND entity.provider = 'meta_ads'
@@ -112,6 +129,19 @@ export class PaidMediaContributionService {
           -- Intraday rows describe a day that is still happening. Contributing
           -- one would put a three-hour day into a distribution of full days.
           AND metrics.is_partial = false
+          -- PRIV-02: no double counting. The same ad account connected in
+          -- another context of this tenant (another company, another client,
+          -- the agency itself or a legacy row) makes its ownership ambiguous:
+          -- it is excluded everywhere rather than attributed by guess.
+          AND connection.external_account_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1
+            FROM social_ad_account_connections other
+            WHERE other.tenant_id = connection.tenant_id
+              AND other.provider = connection.provider
+              AND other.external_account_id = connection.external_account_id
+              AND other.id <> connection.id
+          )
         GROUP BY metrics.metric_date, metrics.currency, destination.destination_type
       `,
       [
@@ -120,6 +150,7 @@ export class PaidMediaContributionService {
         input.scope.agencyClientId,
         input.since,
         input.until,
+        input.companyContextId,
       ],
     );
 

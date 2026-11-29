@@ -1,118 +1,143 @@
 import { randomUUID } from 'crypto';
 import { AgencyDataSource } from '../../../database/agency-typeorm.datasource';
-import { deleteFixtureTenant } from '../../../testing/fixture-tenant';
+import { PrivacyContributionGrain1806100000000 } from '../../../database/migrations/1806100000000-priv-02-contribution-grain';
 import { describePostgresIntegration } from '../../../testing/postgres-integration';
 import { BenchmarkService } from './benchmark.service';
 
 const run = describePostgresIntegration();
 
 /**
- * The benchmark against real rows, with a real k-anonymous sample.
+ * PRIV-02 — the benchmark's disclosure controls against real rows.
  *
- * This suite exists because production cannot demonstrate the happy path and
- * must not be made to. There is one tenant, no platform consent, no identity
- * link and no fact row — three independent fail-closed gates — and fabricating
- * a fifth contributor there would mean manufacturing consent that nobody gave.
- * So the only place the *available* branch can be proven is here, against
- * `lyra_agency_test`, with contexts that exist solely inside this file.
+ * Every contributor here is a real identity link (the PRIV-02 FK refuses a
+ * fact without one) under a tenant that plays the role of its control group,
+ * so diversity, concentration, workspace inflation and erasure are proven on
+ * the SQL that production runs, inside `lyra_agency_test` only.
  *
- * What a mock cannot prove and this can: that `GROUP BY scope_pseudonym`
- * really makes a contributor the unit of the distribution rather than a row,
- * that the `HAVING` coverage floor really excludes a thin contributor, that
- * `bigint` sums survive the driver, and that two currencies really land in two
- * cohorts.
- *
- * ## Cleanup
- *
- * `leadflow_product_telemetry_daily` has no `tenant_id` — the pseudonym is the
- * only handle it has — so `deleteFixtureTenant` cannot reach it. This spec
- * deletes its own facts by the pseudonyms it generated, which is the same shape
- * `eraseContribution` uses in production.
+ * Window: `closed_calendar_month_v1` at 2026-11-29 → October 2026.
  */
-run('Benchmark against PostgreSQL', () => {
-  const tenantId = randomUUID();
-
-  /** Every pseudonym this spec creates, so it can remove its own facts. */
-  const pseudonyms = new Set<string>();
-
+run('Benchmark against PostgreSQL (PRIV-02)', () => {
+  const tenants = new Set<string>();
   const originalEnv = { ...process.env };
-  const now = new Date('2026-09-05T12:00:00Z');
+  const now = new Date('2026-11-29T12:00:00Z');
   const service = () => new BenchmarkService(AgencyDataSource);
 
   const COHORT = 'v1|bm=agency_services|p=meta|d=whatsapp';
-  const SPEND_COHORT_BRL = 'v1|bm=agency_services|p=meta|d=whatsapp|c=BRL';
-  const SPEND_COHORT_USD = 'v1|bm=agency_services|p=meta|d=whatsapp|c=USD';
+  const SPEND_BRL = `${COHORT}|c=BRL`;
+  const SPEND_USD = `${COHORT}|c=USD`;
 
-  /**
-   * One contributor's worth of daily facts.
-   *
-   * `days` controls coverage, which is what the quality floor tests vary. Days
-   * are laid down ending on the window's last completed day so they always fall
-   * inside it.
-   */
+  /** One company (identity link) of a control group (tenant). */
+  const company = async (tenantId: string) => {
+    tenants.add(tenantId);
+    const pseudonym = randomUUID();
+    await AgencyDataSource.query(
+      `INSERT INTO leadflow_telemetry_identity_links
+         (id, tenant_id, workspace_id, context_type, agency_client_id,
+          company_context_id, scope_pseudonym)
+       VALUES ($1, $2, $3, 'client', $4, $5, $6)`,
+      [
+        randomUUID(),
+        tenantId,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        pseudonym,
+      ],
+    );
+    return pseudonym;
+  };
+
   const contribute = async (input: {
-    metricKey: string;
-    dimensionKey: string;
+    pseudonym: string;
     dailyValue: number;
-    days: number;
-    pseudonym?: string;
+    days?: number;
+    dimensionKey?: string;
+    metricKey?: string;
+    /** First day, inside October 2026 by default. */
+    startDay?: string;
   }) => {
-    const pseudonym = input.pseudonym ?? randomUUID();
-    pseudonyms.add(pseudonym);
-
-    for (let offset = 0; offset < input.days; offset += 1) {
-      const day = new Date(Date.UTC(2026, 8, 4));
-      day.setUTCDate(day.getUTCDate() - offset);
-
+    const days = input.days ?? 31;
+    const start = new Date(`${input.startDay ?? '2026-10-01'}T00:00:00Z`);
+    for (let offset = 0; offset < days; offset += 1) {
+      const day = new Date(start);
+      day.setUTCDate(day.getUTCDate() + offset);
       await AgencyDataSource.query(
         `INSERT INTO leadflow_product_telemetry_daily
            (id, scope_pseudonym, observed_on, metric_key, dimension_key,
             metric_value, sample_size, source_period_from, source_period_to)
-         -- The period bounds are strictly ordered by CK_lf_product_telemetry_period,
-         -- so a zero-width period is rejected. A day-wide one is also what a real
-         -- collection writes.
          VALUES ($1, $2, $3::date, $4, $5, $6, 1,
                  $3::timestamptz, $3::timestamptz + interval '1 day')`,
         [
           randomUUID(),
-          pseudonym,
+          input.pseudonym,
           day.toISOString().slice(0, 10),
-          input.metricKey,
-          input.dimensionKey,
+          input.metricKey ?? 'paid_impressions',
+          input.dimensionKey ?? COHORT,
           String(input.dailyValue),
         ],
       );
     }
-
-    return pseudonym;
   };
 
-  const reset = async () => {
-    if (pseudonyms.size) {
-      await AgencyDataSource.query(
-        `DELETE FROM leadflow_product_telemetry_daily
-          WHERE scope_pseudonym = ANY($1::uuid[])`,
-        [[...pseudonyms]],
-      );
-      pseudonyms.clear();
+  /** `count` companies spread round-robin over `groups` tenants. */
+  const population = async (
+    count: number,
+    groups: number,
+    valueOf: (index: number) => number = (index) => (index + 1) * 100,
+  ) => {
+    const groupIds = Array.from({ length: groups }, () => randomUUID());
+    for (let index = 0; index < count; index += 1) {
+      const pseudonym = await company(groupIds[index % groups]);
+      await contribute({ pseudonym, dailyValue: valueOf(index) });
     }
+    return groupIds;
+  };
 
-    await deleteFixtureTenant(AgencyDataSource, tenantId, [
-      'leadflow_telemetry_consents',
-      'leadflow_telemetry_audit_events',
-      'leadflow_telemetry_identity_links',
-    ]);
+  const benchmark = (
+    metricKey:
+      | 'paid_impressions'
+      | 'paid_spend_minor_units' = 'paid_impressions',
+    currency: string | null = null,
+    at: Date = now,
+  ) =>
+    service().getBenchmark({
+      metricKey,
+      cohort: {
+        businessModeKey: 'agency_services',
+        provider: 'meta',
+        destination: 'whatsapp',
+        currency,
+      },
+      windowKey: 'closed_calendar_month_v1',
+      now: at,
+    });
+
+  const reset = async () => {
+    for (const tenantId of tenants) {
+      // FK ON DELETE CASCADE removes the facts with their link.
+      await AgencyDataSource.query(
+        `DELETE FROM leadflow_telemetry_identity_links WHERE tenant_id = $1`,
+        [tenantId],
+      );
+    }
+    tenants.clear();
   };
 
   beforeAll(async () => {
     if (!AgencyDataSource.isInitialized) await AgencyDataSource.initialize();
-    await reset();
+    const runner = AgencyDataSource.createQueryRunner();
+    try {
+      const migration = new PrivacyContributionGrain1806100000000();
+      await migration.up(runner);
+      await migration.up(runner); // idempotent
+    } finally {
+      await runner.release();
+    }
   });
 
   beforeEach(() => {
     process.env = { ...originalEnv };
-    process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED = 'true';
-    delete process.env.LEADFLOW_PRODUCT_TELEMETRY_K_ANONYMITY;
+    process.env.INTELLIGENCE_BENCHMARK_EXPOSURE_ENABLED = 'true';
   });
 
   afterEach(async () => {
@@ -125,331 +150,201 @@ run('Benchmark against PostgreSQL', () => {
     if (AgencyDataSource.isInitialized) await AgencyDataSource.destroy();
   });
 
-  const benchmark = (
-    metricKey: 'paid_impressions' | 'paid_spend_minor_units',
-    currency: string | null = null,
-  ) =>
-    service().getBenchmark({
-      metricKey,
-      cohort: {
-        businessModeKey: 'agency_services',
-        provider: 'meta',
-        destination: 'whatsapp',
-        currency,
-      },
-      windowKey: 'trailing_30_completed_days_v1',
-      now,
-    });
+  it('publishes rounded percentiles for 10 companies from 4 organizations', async () => {
+    // Window totals: 3100, 6200, …, 31000 (31 days × 100·n).
+    await population(10, 4);
 
-  /**
-   * The happy path, and the reason this file exists.
-   *
-   * Five contexts, each contributing 30 days. The distribution is over the five
-   * window totals — 3000, 6000, 9000, 12000, 15000 — so the percentiles are
-   * predictable and any change in weighting would move them visibly.
-   */
-  it('publishes percentiles at exactly k contributing contexts', async () => {
-    for (let index = 1; index <= 5; index += 1) {
-      await contribute({
-        metricKey: 'paid_impressions',
-        dimensionKey: COHORT,
-        dailyValue: index * 100,
-        days: 30,
-      });
-    }
-
-    const result = await benchmark('paid_impressions');
+    const result = await benchmark();
 
     expect(result.available).toBe(true);
-    expect(result.sampleSize).toBe(5);
+    expect(result.sampleSize).toBe('10-19');
+    // Exact: p25 10075, median 17050, p75 24025 → 2 significant figures.
     expect(result.percentiles).toEqual({
-      p25: 6000,
-      median: 9000,
-      p75: 12000,
+      p25: 10000,
+      median: 17000,
+      p75: 24000,
     });
-    expect(result.quality.meanCoverage).toBeCloseTo(1, 5);
   });
 
-  /** k−1 must reveal nothing, on real rows and not just in a mock. */
-  it('refuses at k-1', async () => {
-    for (let index = 1; index <= 4; index += 1) {
-      await contribute({
-        metricKey: 'paid_impressions',
-        dimensionKey: COHORT,
-        dailyValue: index * 100,
-        days: 30,
-      });
-    }
+  it('suppresses 9 companies without disclosing the count', async () => {
+    await population(9, 9);
 
-    const result = await benchmark('paid_impressions');
+    const result = await benchmark();
 
-    expect(result.available).toBe(false);
-    expect(result.reason).toBe('insufficient_anonymous_sample');
-    expect(result.percentiles).toBeNull();
-    expect(result.sampleSize).toBe(4);
+    expect(result).toMatchObject({
+      available: false,
+      reason: 'insufficient_anonymous_sample',
+      sampleSize: 'insufficient',
+      percentiles: null,
+    });
   });
 
-  /**
-   * §11 and §13, proven against the database rather than asserted.
-   *
-   * One contributor with 30 days of enormous values is still one contributor.
-   * If the grouping were by row, this single context would satisfy k on its own
-   * and its private numbers would be published as a "benchmark" — the precise
-   * failure the pseudonym grouping exists to prevent.
-   */
-  it('cannot let one huge contributor satisfy k alone', async () => {
-    await contribute({
-      metricKey: 'paid_impressions',
-      dimensionKey: COHORT,
-      dailyValue: 1_000_000,
-      days: 30,
-    });
+  it('cannot let one huge company satisfy the floor alone', async () => {
+    const pseudonym = await company(randomUUID());
+    await contribute({ pseudonym, dailyValue: 1_000_000 });
 
-    const result = await benchmark('paid_impressions');
+    const result = await benchmark();
 
-    expect(result.sampleSize).toBe(1);
     expect(result.available).toBe(false);
+    expect(result.sampleSize).toBe('insufficient');
+  });
+
+  it('refuses a cohort formed by two organizations, however many companies', async () => {
+    await population(30, 2);
+
+    const result = await benchmark();
+
+    expect(result.reason).toBe('insufficient_group_diversity');
     expect(result.percentiles).toBeNull();
   });
 
   /**
-   * Per-context weighting: many days do not buy extra weight.
-   *
-   * Five contributors of 30 days each and one of 8 days produce a six-member
-   * distribution, not a 158-member one. The median lands between the third and
-   * fourth *contributor*, which is only true if the inner aggregation happened.
+   * Workspace / company inflation: one tenant registering companies in many
+   * workspaces is still ONE control group.
    */
-  it('weights each context once regardless of its row count', async () => {
-    for (const value of [100, 200, 300, 400, 500]) {
-      await contribute({
-        metricKey: 'paid_impressions',
-        dimensionKey: COHORT,
-        dailyValue: value,
-        days: 30,
-      });
+  it('counts many workspaces of one tenant as one organization', async () => {
+    const inflating = randomUUID();
+    for (let index = 0; index < 12; index += 1) {
+      const pseudonym = await company(inflating);
+      await contribute({ pseudonym, dailyValue: 100 + index });
     }
-    await contribute({
-      metricKey: 'paid_impressions',
-      dimensionKey: COHORT,
-      dailyValue: 1,
-      days: 8,
-    });
-
-    const result = await benchmark('paid_impressions');
-
-    expect(result.sampleSize).toBe(6);
-    // Window totals: 8, 3000, 6000, 9000, 12000, 15000.
-    expect(result.percentiles?.median).toBe(7500);
-  });
-
-  /** The §19 coverage floor, on real rows. */
-  it('excludes a contributor below the minimum coverage', async () => {
-    for (let index = 1; index <= 5; index += 1) {
-      await contribute({
-        metricKey: 'paid_impressions',
-        dimensionKey: COHORT,
-        dailyValue: 100,
-        days: 30,
-      });
-    }
-    await contribute({
-      metricKey: 'paid_impressions',
-      dimensionKey: COHORT,
-      dailyValue: 999_999,
-      days: 3,
-    });
-
-    const result = await benchmark('paid_impressions');
-
-    expect(result.sampleSize).toBe(5);
-    expect(result.percentiles?.p75).toBe(3000);
-  });
-
-  /**
-   * Currency separation with no FX.
-   *
-   * Five BRL contributors and five USD ones share every other axis. Each
-   * currency must produce its own distribution; a single mixed one would be
-   * arithmetic over incomparable units.
-   */
-  it('keeps currencies in separate cohorts', async () => {
-    for (let index = 1; index <= 5; index += 1) {
-      await contribute({
-        metricKey: 'paid_spend_minor_units',
-        dimensionKey: SPEND_COHORT_BRL,
-        dailyValue: 1000,
-        days: 30,
-      });
-      await contribute({
-        metricKey: 'paid_spend_minor_units',
-        dimensionKey: SPEND_COHORT_USD,
-        dailyValue: 50,
-        days: 30,
-      });
+    for (const tenantId of [randomUUID(), randomUUID()]) {
+      const pseudonym = await company(tenantId);
+      await contribute({ pseudonym, dailyValue: 500 });
     }
 
-    const brl = await benchmark('paid_spend_minor_units', 'BRL');
-    const usd = await benchmark('paid_spend_minor_units', 'USD');
+    const result = await benchmark();
 
-    expect(brl.sampleSize).toBe(5);
-    expect(usd.sampleSize).toBe(5);
-    expect(brl.percentiles?.median).toBe(30_000);
-    expect(usd.percentiles?.median).toBe(1_500);
-    expect(brl.unit).toBe('currency_minor_units');
+    // 14 companies, 3 organizations, but one holds 12/14 > 50%.
+    expect(result.reason).toBe('group_concentration');
+    expect(result.percentiles).toBeNull();
   });
 
-  /** A different cohort's rows must not leak into this one. */
-  it('isolates one cohort from another', async () => {
-    for (let index = 1; index <= 5; index += 1) {
-      await contribute({
-        metricKey: 'paid_impressions',
-        dimensionKey: COHORT,
-        dailyValue: 100,
-        days: 30,
-      });
-      await contribute({
-        metricKey: 'paid_impressions',
-        dimensionKey: 'v1|bm=real_estate|p=meta|d=website',
-        dailyValue: 9_999,
-        days: 30,
-      });
-    }
-
-    const result = await benchmark('paid_impressions');
-
-    expect(result.sampleSize).toBe(5);
-    expect(result.percentiles?.median).toBe(3000);
-  });
-
-  /** Days outside the window are not counted, even for the same contributor. */
-  it('ignores rows outside the window', async () => {
-    for (let index = 1; index <= 5; index += 1) {
-      const pseudonym = await contribute({
-        metricKey: 'paid_impressions',
-        dimensionKey: COHORT,
-        dailyValue: 100,
-        days: 30,
-      });
-
-      // A day well before the window opens.
-      await AgencyDataSource.query(
-        `INSERT INTO leadflow_product_telemetry_daily
-           (id, scope_pseudonym, observed_on, metric_key, dimension_key,
-            metric_value, sample_size, source_period_from, source_period_to)
-         VALUES ($1, $2, '2026-01-01'::date, 'paid_impressions', $3,
-                 '999999', 1, '2026-01-01'::timestamptz,
-                 '2026-01-02'::timestamptz)`,
-        [randomUUID(), pseudonym, COHORT],
-      );
-    }
-
-    const result = await benchmark('paid_impressions');
-
-    expect(result.percentiles?.median).toBe(3000);
-  });
-
-  /**
-   * Erasure propagates without the benchmark knowing anything about consent.
-   *
-   * Deleting one contributor's facts — what `eraseContribution` does — drops the
-   * sample below k and the benchmark stops publishing. Nothing had to notify it.
-   */
-  it('stops including a contributor whose facts were erased', async () => {
-    const erased: string[] = [];
-
-    for (let index = 1; index <= 5; index += 1) {
-      erased.push(
+  it('publishes when no organization holds more than half', async () => {
+    const [a, b, c] = [randomUUID(), randomUUID(), randomUUID()];
+    for (const [tenantId, members] of [
+      [a, 6],
+      [b, 3],
+      [c, 3],
+    ] as const) {
+      for (let index = 0; index < members; index += 1) {
         await contribute({
-          metricKey: 'paid_impressions',
-          dimensionKey: COHORT,
-          dailyValue: 100,
-          days: 30,
-        }),
-      );
+          pseudonym: await company(tenantId),
+          dailyValue: 200,
+        });
+      }
     }
 
-    expect((await benchmark('paid_impressions')).available).toBe(true);
-
-    await AgencyDataSource.query(
-      `DELETE FROM leadflow_product_telemetry_daily WHERE scope_pseudonym = $1`,
-      [erased[0]],
-    );
-
-    const afterErasure = await benchmark('paid_impressions');
-
-    expect(afterErasure.available).toBe(false);
-    expect(afterErasure.sampleSize).toBe(4);
-    expect(afterErasure.percentiles).toBeNull();
+    expect((await benchmark()).available).toBe(true);
   });
 
-  /**
-   * A business mode change relabels nothing that was already written.
-   *
-   * The old cohort keeps the rows collected under it and the new cohort starts
-   * empty — the prospective-snapshot semantics, visible as data rather than
-   * asserted in prose.
-   */
-  it('does not retroactively relabel contributions after a mode change', async () => {
-    const pseudonym = randomUUID();
+  it('excludes a company below the coverage floor (and does not count it)', async () => {
+    await population(9, 4);
+    const thin = await company(randomUUID());
+    await contribute({ pseudonym: thin, dailyValue: 100, days: 6 });
 
-    await contribute({
-      metricKey: 'paid_impressions',
-      dimensionKey: COHORT,
-      dailyValue: 100,
-      days: 10,
-      pseudonym,
-    });
-    await contribute({
-      metricKey: 'paid_impressions',
-      dimensionKey: 'v1|bm=real_estate|p=meta|d=whatsapp',
-      dailyValue: 200,
-      days: 10,
-      pseudonym,
-    });
+    const result = await benchmark();
 
-    const [oldCohort] = await AgencyDataSource.query<Array<{ total: string }>>(
-      `SELECT SUM(metric_value)::text AS total
-         FROM leadflow_product_telemetry_daily
-        WHERE scope_pseudonym = $1 AND dimension_key = $2`,
-      [pseudonym, COHORT],
-    );
-
-    expect(oldCohort.total).toBe('1000');
+    expect(result.reason).toBe('insufficient_anonymous_sample');
   });
 
-  /** With the gate off nothing is published, whatever the data says. */
-  it('publishes nothing when the gate is off', async () => {
-    for (let index = 1; index <= 5; index += 1) {
+  it('keeps currencies in separate cohorts', async () => {
+    const groups = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    for (let index = 0; index < 10; index += 1) {
       await contribute({
-        metricKey: 'paid_impressions',
-        dimensionKey: COHORT,
+        pseudonym: await company(groups[index % 4]),
+        dailyValue: 664,
+        metricKey: 'paid_spend_minor_units',
+        dimensionKey: index < 5 ? SPEND_BRL : SPEND_USD,
+      });
+    }
+
+    expect((await benchmark('paid_spend_minor_units', 'BRL')).available).toBe(
+      false,
+    );
+    expect((await benchmark('paid_spend_minor_units', 'USD')).available).toBe(
+      false,
+    );
+  });
+
+  it('ignores facts outside the closed month', async () => {
+    const groups = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    for (let index = 0; index < 10; index += 1) {
+      await contribute({
+        pseudonym: await company(groups[index % 4]),
         dailyValue: 100,
-        days: 30,
+        startDay: '2026-11-01',
+        days: 20,
       });
     }
 
-    process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED = 'false';
-
-    const result = await benchmark('paid_impressions');
-
-    expect(result.available).toBe(false);
-    expect(result.reason).toBe('gate_disabled');
-    expect(result.percentiles).toBeNull();
+    expect((await benchmark()).available).toBe(false);
   });
 
-  /** `bigint` sums survive the driver rather than arriving as a rounded float. */
-  it('sums large values without precision loss', async () => {
-    for (let index = 1; index <= 5; index += 1) {
-      await contribute({
-        metricKey: 'paid_impressions',
-        dimensionKey: COHORT,
-        dailyValue: 1_000_000_000,
-        days: 30,
-      });
-    }
+  it('gives the same answer on every day of the publication month', async () => {
+    await population(12, 4);
 
-    const result = await benchmark('paid_impressions');
+    const answers = await Promise.all(
+      ['2026-11-08', '2026-11-17', '2026-11-30', '2026-12-06'].map((day) =>
+        benchmark('paid_impressions', null, new Date(`${day}T10:00:00Z`)),
+      ),
+    );
 
-    expect(result.percentiles?.median).toBe(30_000_000_000);
+    for (const answer of answers) expect(answer).toEqual(answers[0]);
+  });
+
+  it('stops counting a company the moment its identity link is erased', async () => {
+    const groups = await population(10, 4);
+    expect((await benchmark()).available).toBe(true);
+
+    // Erasure deletes the link; the FK cascades the facts away.
+    const [link] = await AgencyDataSource.query<
+      Array<{ scope_pseudonym: string }>
+    >(
+      `SELECT scope_pseudonym FROM leadflow_telemetry_identity_links
+        WHERE tenant_id = $1 LIMIT 1`,
+      [groups[0]],
+    );
+    await AgencyDataSource.query(
+      `DELETE FROM leadflow_telemetry_identity_links WHERE scope_pseudonym = $1`,
+      [link.scope_pseudonym],
+    );
+    const [{ remaining }] = await AgencyDataSource.query<
+      Array<{ remaining: string }>
+    >(
+      `SELECT COUNT(*)::text AS remaining FROM leadflow_product_telemetry_daily
+        WHERE scope_pseudonym = $1`,
+      [link.scope_pseudonym],
+    );
+
+    expect(remaining).toBe('0');
+    expect((await benchmark()).available).toBe(false);
+  });
+
+  it('refuses a fact without an identity link (no orphan can be counted)', async () => {
+    await expect(
+      contribute({ pseudonym: randomUUID(), dailyValue: 1, days: 1 }),
+    ).rejects.toThrow(/FK_lf_product_telemetry_daily_identity|foreign key/i);
+  });
+
+  it('publishes nothing when exposure is off', async () => {
+    await population(12, 4);
+    delete process.env.INTELLIGENCE_BENCHMARK_EXPOSURE_ENABLED;
+
+    const result = await benchmark();
+
+    expect(result).toMatchObject({ available: false, reason: 'gate_disabled' });
+  });
+
+  it('sums large values without precision loss before rounding', async () => {
+    await population(10, 4, () => 3_000_000_000);
+
+    const result = await benchmark();
+
+    expect(result.percentiles).toEqual({
+      p25: 93_000_000_000,
+      median: 93_000_000_000,
+      p75: 93_000_000_000,
+    });
   });
 });

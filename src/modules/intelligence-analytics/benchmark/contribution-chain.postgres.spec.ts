@@ -10,8 +10,10 @@ import {
   LeadFlowTelemetryIdentityLinkEntity,
 } from '../../leadflow-privacy/entities';
 import { LeadFlowTelemetryPrivacyService } from '../../leadflow-privacy/services/leadflow-telemetry-privacy.service';
+import { appendPrivacyDecision } from '../../platform-privacy/privacy-core';
 import { TelemetryContributionRegistry } from '../../leadflow-privacy';
 import { BusinessModeDimensionAdapter } from '../../leadflow-analytics/intelligence/business-mode-dimension.adapter';
+import { PrivacyContributionGrain1806100000000 } from '../../../database/migrations/1806100000000-priv-02-contribution-grain';
 import { BenchmarkService } from './benchmark.service';
 import { PaidMediaContributionAdapter } from './paid-media-contribution.adapter';
 import { PaidMediaContributionService } from './paid-media-contribution.service';
@@ -59,8 +61,18 @@ run('Contribution chain against PostgreSQL', () => {
   const PURPOSE = 'platform_product_improvement_v1';
 
   const COHORT = 'v1|bm=agency_services|p=meta|d=whatsapp';
+  /** PRIV-02: what the accepted notice authorizes (closed allowlist). */
+  const CATEGORIES = [
+    'automation_live_terminal_runs',
+    'automation_live_failed_runs',
+    'paid_spend_minor_units',
+    'paid_impressions',
+    'paid_clicks',
+    'paid_link_clicks',
+    'paid_provider_leads',
+  ];
 
-  /** A day comfortably inside the trailing-30 window and safely complete. */
+  /** A completed day, `offset` days ago (UTC). */
   const day = (offset: number) => {
     const date = new Date();
     date.setUTCDate(date.getUTCDate() - offset);
@@ -95,7 +107,11 @@ run('Contribution chain against PostgreSQL', () => {
     );
   };
 
-  const ctxFor = (tenantId: string, clientId: string | null = null) => ({
+  const ctxFor = (
+    tenantId: string,
+    clientId: string | null = null,
+    companyId: string | null = clientId,
+  ) => ({
     tenantId,
     workspaceId,
     userId: randomUUID(),
@@ -104,9 +120,9 @@ run('Contribution chain against PostgreSQL', () => {
       productKey: 'leadflow' as const,
       operatingMode: clientId ? ('client' as const) : ('agency' as const),
       clientId,
-      // PRIV-01: client-mode decisions are recorded per company context.
-      // One stable, deterministic company per client is enough here.
-      companyContextId: clientId,
+      // PRIV-01/02: client-mode decisions AND collection are per company.
+      // By default one company per client, whose id is the client's.
+      companyContextId: companyId,
       managedTenantId: null,
     },
   });
@@ -130,6 +146,14 @@ run('Contribution chain against PostgreSQL', () => {
      */
     tenantId?: string;
     clientId?: string | null;
+    /**
+     * PRIV-02: the company the connection belongs to. Defaults to the
+     * client's id (one company per client); `null` under a client is the
+     * `legacy_unassigned` shape.
+     */
+    companyContextId?: string | null;
+    /** Reuse an ad account id across contexts (double-counting test). */
+    externalAccountId?: string;
     currency?: string;
     spend?: string;
     impressions?: string;
@@ -144,6 +168,10 @@ run('Contribution chain against PostgreSQL', () => {
     const connectionId = randomUUID();
     const adsetExternalId = `adset_${connectionId.slice(0, 8)}`;
     const clientId = options.clientId ?? null;
+    const companyContextId =
+      options.companyContextId === undefined
+        ? clientId
+        : options.companyContextId;
 
     // A managed client must exist for real: `leadflow_client_settings` carries
     // an FK to it, so a fabricated id would make the client context untestable.
@@ -157,20 +185,25 @@ run('Contribution chain against PostgreSQL', () => {
         [clientId, tenantId, workspaceId],
       );
     }
+    if (clientId && companyContextId) {
+      await ensureCompany(tenantId, clientId, companyContextId);
+    }
 
     await AgencyDataSource.query(
       `INSERT INTO social_ad_account_connections
          (id, tenant_id, workspace_id, agency_client_id, provider,
-          external_account_id, timezone, currency, connection_status)
+          external_account_id, timezone, currency, connection_status,
+          company_context_id)
        VALUES ($1, $2, $3, $4, 'meta_ads', $5, 'America/Sao_Paulo', $6,
-               'connected')`,
+               'connected', $7)`,
       [
         connectionId,
         tenantId,
         workspaceId,
         clientId,
-        `act_${connectionId.slice(0, 8)}`,
+        options.externalAccountId ?? `act_${connectionId.slice(0, 8)}`,
         options.currency ?? 'BRL',
+        companyContextId,
       ],
     );
 
@@ -245,8 +278,9 @@ run('Contribution chain against PostgreSQL', () => {
       await AgencyDataSource.query(
         `INSERT INTO leadflow_client_settings
            (id, tenant_id, workspace_id, context_type, agency_client_id,
-            business_mode_key, status)
-         VALUES ($1, $2, $3, $4, $5, $6, 'draft')`,
+            business_mode_key, status, company_context_id)
+         VALUES ($1, $2, $3, $4, $5, $6, 'draft', $7)
+         ON CONFLICT DO NOTHING`,
         [
           randomUUID(),
           tenantId,
@@ -254,33 +288,64 @@ run('Contribution chain against PostgreSQL', () => {
           clientId ? 'client' : 'agency',
           clientId,
           options.businessModeKey ?? 'agency_services',
+          companyContextId,
         ],
       );
     }
 
-    return { tenantId, clientId, connectionId };
+    return { tenantId, clientId, connectionId, companyContextId };
+  };
+
+  /** A real company context of a managed client (FKs require it). */
+  const ensureCompany = async (
+    tenantId: string,
+    clientId: string,
+    companyId: string,
+  ) => {
+    const contactId = randomUUID();
+    await AgencyDataSource.query(
+      `INSERT INTO contacts (id, tenant_id, workspace_id, type, display_name)
+       VALUES ($1, $2, $3, 'organization', 'Empresa')`,
+      [contactId, tenantId, workspaceId],
+    );
+    await AgencyDataSource.query(
+      `INSERT INTO agency_client_company_contexts
+         (id, tenant_id, workspace_id, agency_client_id, company_contact_id,
+          status, is_primary)
+       VALUES ($1, $2, $3, $4, $5, 'active', false)
+       ON CONFLICT (id) DO NOTHING`,
+      [companyId, tenantId, workspaceId, clientId, contactId],
+    );
   };
 
   /** Records a real opt-in through the real service. */
-  const optIn = async (tenantId: string, clientId: string | null = null) => {
+  const optIn = async (
+    tenantId: string,
+    clientId: string | null = null,
+    companyId: string | null = clientId,
+  ) => {
     await collector().optIn(
-      ctxFor(tenantId, clientId),
+      ctxFor(tenantId, clientId, companyId),
       { noticeId, purposeKey: PURPOSE, contentHash: NOTICE_HASH },
       purpose,
     );
   };
 
-  const collect = (tenantId: string, clientId: string | null = null) =>
-    collector().collectSnapshot(
-      ctxFor(tenantId, clientId),
-      {
-        from: `${day(30)}T00:00:00.000Z`,
-        to: `${day(0)}T00:00:00.000Z`,
-      },
-      purpose,
-    );
+  const collect = (
+    tenantId: string,
+    clientId: string | null = null,
+    companyId: string | null = clientId,
+  ) =>
+    collector().collectSnapshot(ctxFor(tenantId, clientId, companyId), {
+      from: `${day(30)}T00:00:00.000Z`,
+      to: `${day(0)}T00:00:00.000Z`,
+    });
 
-  const facts = async (tenantId: string, clientId: string | null = null) => {
+  const facts = async (
+    tenantId: string,
+    clientId: string | null = null,
+    companyId: string | null = clientId,
+  ) => {
     const rows = await AgencyDataSource.query<
       Array<{ metric_key: string; dimension_key: string; metric_value: string }>
     >(
@@ -290,8 +355,9 @@ run('Contribution chain against PostgreSQL', () => {
            ON link.scope_pseudonym = fact.scope_pseudonym
         WHERE link.tenant_id = $1
           AND link.agency_client_id IS NOT DISTINCT FROM $2::uuid
+          AND link.company_context_id IS NOT DISTINCT FROM $3::uuid
         ORDER BY fact.observed_on ASC, fact.metric_key ASC`,
-      [tenantId, clientId],
+      [tenantId, clientId, companyId],
     );
     return rows;
   };
@@ -325,6 +391,9 @@ run('Contribution chain against PostgreSQL', () => {
         'social_ad_destination_observations',
         'social_ad_entities',
         'social_ad_account_connections',
+        'agency_client_company_contexts',
+        'agency_clients',
+        'contacts',
       ]) {
         await AgencyDataSource.query(
           `DELETE FROM ${table} WHERE tenant_id = $1`,
@@ -337,6 +406,12 @@ run('Contribution chain against PostgreSQL', () => {
 
   beforeAll(async () => {
     if (!AgencyDataSource.isInitialized) await AgencyDataSource.initialize();
+    const runner = AgencyDataSource.createQueryRunner();
+    try {
+      await new PrivacyContributionGrain1806100000000().up(runner);
+    } finally {
+      await runner.release();
+    }
 
     await AgencyDataSource.query(
       `INSERT INTO leadflow_telemetry_consent_notices
@@ -344,8 +419,8 @@ run('Contribution chain against PostgreSQL', () => {
           categories, retention_days, k_anonymity_threshold,
           legal_review_status, status, effective_at)
        VALUES ($1, $2, 999, 'pt-BR', 'Aviso de teste', 'Corpo de teste', $3,
-               '[]'::jsonb, 90, 5, 'approved', 'active', now())`,
-      [noticeId, PURPOSE, NOTICE_HASH],
+               $4::jsonb, 90, 10, 'approved', 'active', now())`,
+      [noticeId, PURPOSE, NOTICE_HASH, JSON.stringify(CATEGORIES)],
     );
   });
 
@@ -687,11 +762,18 @@ run('Contribution chain against PostgreSQL', () => {
    * produced by the pipeline, which is the point.
    */
   describe('the benchmark over contributed facts', () => {
+    // PRIV-02: closed calendar month. Contributions cover days 1..20 ago;
+    // the month of day(10) holds at least 10 of them (coverage floor 7).
+    const target = new Date(`${day(10)}T00:00:00Z`);
+    const publication = new Date(
+      Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 8, 12),
+    );
+
     const contributeContexts = async (count: number) => {
       for (let index = 0; index < count; index += 1) {
         const { tenantId } = await createContext({
           impressions: String(1000 + index * 100),
-          days: 10,
+          days: 20,
         });
         await optIn(tenantId);
         await collect(tenantId);
@@ -707,49 +789,290 @@ run('Contribution chain against PostgreSQL', () => {
           destination: 'whatsapp',
           currency: null,
         },
-        windowKey: 'trailing_30_completed_days_v1',
+        windowKey: 'closed_calendar_month_v1',
+        now: publication,
       });
 
-    it('publishes with five contributors', async () => {
-      await contributeContexts(5);
+    beforeEach(() => {
+      process.env.INTELLIGENCE_BENCHMARK_EXPOSURE_ENABLED = 'true';
+    });
+
+    it('publishes with ten contributing companies', async () => {
+      await contributeContexts(10);
 
       const result = await benchmark();
 
       expect(result.available).toBe(true);
-      if (!result.available) return;
-
-      expect(result.quality.sampleSize).toBe(5);
+      expect(result.sampleSize).toBe('10-19');
       expect(result.percentiles).not.toBeNull();
     });
 
-    it('withholds with four', async () => {
-      await contributeContexts(4);
+    it('withholds with nine', async () => {
+      await contributeContexts(9);
 
       const result = await benchmark();
 
       expect(result.available).toBe(false);
-      if (result.available) return;
-
       expect(result.reason).toBe('insufficient_anonymous_sample');
+      expect(result.sampleSize).toBe('insufficient');
     });
 
-    /**
-     * Erasing one contributor drops the sample below k, and the benchmark stops
-     * publishing — without anything notifying it. That is the property the
-     * pseudonym buys: deletion propagates because there is only one copy.
-     */
-    it('falls below k when a contributor erases', async () => {
-      await contributeContexts(5);
+    it('falls below the floor when a company erases', async () => {
+      await contributeContexts(10);
       expect((await benchmark()).available).toBe(true);
 
       const [first] = [...tenants];
-      await collector().eraseContribution(
-        ctxFor(first),
-        { reasonCode: 'user_request' },
-        purpose,
-      );
+      await collector().eraseContribution(ctxFor(first), {
+        reasonCode: 'user_request',
+      });
 
       expect((await benchmark()).available).toBe(false);
+    });
+  });
+
+  describe('PRIV-02 company grain', () => {
+    const metricsCount = async (tenantId: string) => {
+      const [{ count }] = await AgencyDataSource.query<[{ count: string }]>(
+        `SELECT COUNT(*)::text AS count FROM social_ad_metrics_daily WHERE tenant_id = $1`,
+        [tenantId],
+      );
+      return Number(count);
+    };
+    const impressionsOf = async (
+      tenantId: string,
+      clientId: string,
+      companyId: string,
+    ) =>
+      (await facts(tenantId, clientId, companyId))
+        .filter((row) => row.metric_key === 'paid_impressions')
+        .map((row) => row.metric_value);
+
+    /** Two companies (A, B) of one managed client X, each with its own account. */
+    const twoCompanies = async () => {
+      const { tenantId } = await createContext({});
+      const clientId = randomUUID();
+      const companyA = randomUUID();
+      const companyB = randomUUID();
+      await createContext({
+        tenantId,
+        clientId,
+        companyContextId: companyA,
+        impressions: '1111',
+      });
+      await createContext({
+        tenantId,
+        clientId,
+        companyContextId: companyB,
+        impressions: '2222',
+      });
+      return { tenantId, clientId, companyA, companyB };
+    };
+
+    it('collects only the authorized company, never its sibling', async () => {
+      const { tenantId, clientId, companyA, companyB } = await twoCompanies();
+      await optIn(tenantId, clientId, companyA);
+
+      await collect(tenantId, clientId, companyA);
+
+      const values = await impressionsOf(tenantId, clientId, companyA);
+      expect(values.length).toBeGreaterThan(0);
+      expect(new Set(values)).toEqual(new Set(['1111']));
+      // B never authorized: no collection, no facts, no identity.
+      await expect(collect(tenantId, clientId, companyB)).rejects.toThrow();
+      expect(await facts(tenantId, clientId, companyB)).toEqual([]);
+    });
+
+    it('gives each company of the client its own pseudonym', async () => {
+      const { tenantId, clientId, companyA, companyB } = await twoCompanies();
+      await optIn(tenantId, clientId, companyA);
+      await optIn(tenantId, clientId, companyB);
+      await collect(tenantId, clientId, companyA);
+      await collect(tenantId, clientId, companyB);
+
+      const links = await AgencyDataSource.query<
+        Array<{ company_context_id: string; scope_pseudonym: string }>
+      >(
+        `SELECT company_context_id, scope_pseudonym
+           FROM leadflow_telemetry_identity_links
+          WHERE tenant_id = $1 AND agency_client_id = $2`,
+        [tenantId, clientId],
+      );
+
+      expect(links.map((link) => link.company_context_id).sort()).toEqual(
+        [companyA, companyB].sort(),
+      );
+      expect(new Set(links.map((link) => link.scope_pseudonym)).size).toBe(2);
+      expect(
+        new Set(await impressionsOf(tenantId, clientId, companyB)),
+      ).toEqual(new Set(['2222']));
+    });
+
+    it('erases one company without touching its sibling or operational data', async () => {
+      const { tenantId, clientId, companyA, companyB } = await twoCompanies();
+      await optIn(tenantId, clientId, companyA);
+      await optIn(tenantId, clientId, companyB);
+      await collect(tenantId, clientId, companyA);
+      await collect(tenantId, clientId, companyB);
+      const siblingBefore = await facts(tenantId, clientId, companyB);
+      const operationalBefore = await metricsCount(tenantId);
+
+      const result = await collector().eraseContribution(
+        ctxFor(tenantId, clientId, companyA),
+        { reasonCode: 'user_request' },
+      );
+
+      expect(result.erasure).toMatchObject({
+        status: 'completed',
+        deletedIdentityLinks: 1,
+      });
+      expect(result.erasure.deletedFacts).toBeGreaterThan(0);
+      expect(await facts(tenantId, clientId, companyA)).toEqual([]);
+      expect(await facts(tenantId, clientId, companyB)).toEqual(siblingBefore);
+      expect(await metricsCount(tenantId)).toBe(operationalBefore);
+    });
+
+    it('does not recreate erased contributions without a new acceptance', async () => {
+      const { tenantId, clientId, companyA } = await twoCompanies();
+      await optIn(tenantId, clientId, companyA);
+      await collect(tenantId, clientId, companyA);
+      await collector().eraseContribution(
+        ctxFor(tenantId, clientId, companyA),
+        {
+          reasonCode: 'user_request',
+        },
+      );
+
+      await expect(collect(tenantId, clientId, companyA)).rejects.toThrow();
+      expect(await facts(tenantId, clientId, companyA)).toEqual([]);
+
+      // A new acceptance by the Owner re-enables it, under a NEW pseudonym.
+      await optIn(tenantId, clientId, companyA);
+      await collect(tenantId, clientId, companyA);
+      expect(
+        (await facts(tenantId, clientId, companyA)).length,
+      ).toBeGreaterThan(0);
+    });
+
+    it('honours a revocation recorded by the company in the Client Area', async () => {
+      const { tenantId, clientId, companyA } = await twoCompanies();
+      await optIn(tenantId, clientId, companyA);
+      await collect(tenantId, clientId, companyA);
+      const before = await facts(tenantId, clientId, companyA);
+
+      await appendPrivacyDecision(
+        AgencyDataSource.getRepository(LeadFlowTelemetryConsentEntity),
+        {
+          tenantId,
+          workspaceId,
+          agencyClientId: clientId,
+          companyContextId: companyA,
+        },
+        {
+          userId: randomUUID(),
+          surface: 'client_area',
+          capacity: 'client_owner_own_company',
+        },
+        PURPOSE,
+        {
+          kind: 'record',
+          status: 'opted_out',
+          reasonCode: 'owner_revoked',
+          noticeId,
+          noticeVersion: 999,
+          noticeContentHash: NOTICE_HASH,
+          previousState: 'accepted',
+        } as never,
+      );
+
+      await expect(collect(tenantId, clientId, companyA)).rejects.toThrow();
+      expect(await facts(tenantId, clientId, companyA)).toEqual(before);
+    });
+
+    it('never attributes a legacy connection without company to a company', async () => {
+      const { tenantId } = await createContext({});
+      const clientId = randomUUID();
+      const companyA = randomUUID();
+      await createContext({
+        tenantId,
+        clientId,
+        companyContextId: companyA,
+        impressions: '1111',
+      });
+      // Same client, connection with no company (legacy_unassigned).
+      await createContext({
+        tenantId,
+        clientId,
+        companyContextId: null,
+        impressions: '9999',
+      });
+      await optIn(tenantId, clientId, companyA);
+
+      await collect(tenantId, clientId, companyA);
+
+      expect(
+        new Set(await impressionsOf(tenantId, clientId, companyA)),
+      ).toEqual(new Set(['1111']));
+    });
+
+    it('excludes an ad account connected in two companies (no double count)', async () => {
+      const { tenantId } = await createContext({});
+      const clientId = randomUUID();
+      const [companyA, companyB] = [randomUUID(), randomUUID()];
+      const shared = `act_${randomUUID().slice(0, 8)}`;
+      for (const companyContextId of [companyA, companyB]) {
+        await createContext({
+          tenantId,
+          clientId,
+          companyContextId,
+          externalAccountId: shared,
+        });
+      }
+      await optIn(tenantId, clientId, companyA);
+
+      const result = await collect(tenantId, clientId, companyA);
+
+      expect(result.contributionsBySource).toEqual([
+        { sourceKey: 'social_paid_media', factsWritten: 0 },
+      ]);
+    });
+
+    it('does not collect on a legacy acceptance', async () => {
+      const { tenantId } = await createContext({});
+      await AgencyDataSource.query(
+        `INSERT INTO leadflow_telemetry_consents
+           (id, tenant_id, workspace_id, context_type, agency_client_id,
+            notice_id, purpose_key, status, notice_version,
+            notice_content_hash, occurred_at, actor_surface)
+         VALUES ($1, $2, $3, 'agency', NULL, $4,
+                 'leadflow_product_improvement_v1', 'opted_in', 999, $5,
+                 now(), 'agency')`,
+        [randomUUID(), tenantId, workspaceId, noticeId, NOTICE_HASH],
+      );
+
+      await expect(collect(tenantId)).rejects.toThrow();
+      expect(await facts(tenantId)).toEqual([]);
+    });
+
+    it('does not collect over a provisional notice in production', async () => {
+      const { tenantId } = await createContext({});
+      await optIn(tenantId);
+      await AgencyDataSource.query(
+        `UPDATE leadflow_telemetry_consent_notices
+            SET legal_review_status = 'provisional' WHERE id = $1`,
+        [noticeId],
+      );
+      process.env.NODE_ENV = 'production';
+      process.env.PRIVACY_ALLOW_PROVISIONAL_NOTICES = 'true';
+      try {
+        await expect(collect(tenantId)).rejects.toThrow(/bloqueada/);
+        expect(await facts(tenantId)).toEqual([]);
+      } finally {
+        await AgencyDataSource.query(
+          `UPDATE leadflow_telemetry_consent_notices
+              SET legal_review_status = 'approved' WHERE id = $1`,
+          [noticeId],
+        );
+      }
     });
   });
 });

@@ -105,12 +105,14 @@ export class PlatformPrivacyCenterController {
     @Body() dto: PrivacyErasureDto,
   ) {
     await this.assertProductPermission(ctx, 'manage');
-    await this.privacy.eraseContribution(
+    const erasure = await this.privacy.erasePurposeContributions(
       ctx,
-      { reasonCode: dto.reasonCode },
-      { key: dto.purposeKey, description: '' },
+      dto.purposeKey,
+      dto.reasonCode,
     );
-    return this.privacy.getOverview(ctx);
+    // PRIV-02: the outcome is explicit (`completed` + counts) — the UI never
+    // has to infer completion from a state.
+    return { ...(await this.privacy.getOverview(ctx)), erasure };
   }
 
   private async assertProductPermission(

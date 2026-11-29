@@ -33,10 +33,14 @@ import {
 import type { PrivacyCompanyScope } from './privacy-scope';
 import { derivePrivacyState, type PrivacyDecisionState } from './privacy-state';
 
-/** Purposes whose contribution lives in `leadflow_product_telemetry_daily`. */
+/**
+ * Purposes whose contribution lives in `leadflow_product_telemetry_daily` and
+ * may be erased. PRIV-02: only the contribution purpose — facts are not stored
+ * per purpose, and an erasure recorded under a legacy key would leave the
+ * canonical authorization (and thus collection) running.
+ */
 export const ERASABLE_CONTRIBUTION_PURPOSES: readonly string[] = [
   PLATFORM_PRODUCT_IMPROVEMENT_PURPOSE,
-  LEGACY_LEADFLOW_PRODUCT_IMPROVEMENT_PURPOSE,
 ];
 
 export type PrivacyNoticeView = {

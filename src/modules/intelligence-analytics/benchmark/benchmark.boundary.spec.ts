@@ -1,3 +1,5 @@
+import { BENCHMARK_DISCLOSURE_POLICY } from '../../../common/intelligence';
+import { CONTRIBUTION_DISCLOSURE_FLOOR } from '../../platform-privacy/privacy-core';
 import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 
@@ -191,24 +193,35 @@ describe('benchmark boundary', () => {
   });
 
   /**
-   * The gate is read in one place only.
+   * PRIV-02 §9: exposure has its OWN gate, distinct from collection.
    *
-   * A second flag would mean a deployment where contribution is off and
-   * benchmarking is on, or the reverse — states nobody intends and nothing
-   * describes.
+   * I6 used one flag for both, which meant that suspending collection also
+   * hid closed periods and that turning collection on would expose. PRIV-02
+   * requires the two to be distinct. The benchmark reads exactly the exposure
+   * gate — never the collection gate and never a configurable k (the
+   * disclosure floor is a constant that no env var can lower).
    */
-  it('reads the existing telemetry gate and defines no parallel one', () => {
-    for (const file of BENCHMARK_FILES) {
-      const source = readCode(join(__dirname, file));
-      const gateReferences = source.match(/process\.env\.[A-Z_]+/g) ?? [];
+  it('reads only its own exposure gate', () => {
+    const references = BENCHMARK_FILES.flatMap(
+      (file) =>
+        readCode(join(__dirname, file)).match(/process\.env\.[A-Z_]+/g) ?? [],
+    );
 
-      for (const reference of gateReferences) {
-        expect([
-          'process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED',
-          'process.env.LEADFLOW_PRODUCT_TELEMETRY_K_ANONYMITY',
-        ]).toContain(reference);
-      }
+    expect(references).toContain(
+      'process.env.INTELLIGENCE_BENCHMARK_EXPOSURE_ENABLED',
+    );
+    for (const reference of references) {
+      expect(reference).toBe(
+        'process.env.INTELLIGENCE_BENCHMARK_EXPOSURE_ENABLED',
+      );
     }
+  });
+
+  /** The floor the privacy core promises is the floor the benchmark enforces. */
+  it('enforces at least the disclosure floor stated by the privacy core', () => {
+    expect(BENCHMARK_DISCLOSURE_POLICY.minContributors).toBeGreaterThanOrEqual(
+      CONTRIBUTION_DISCLOSURE_FLOOR,
+    );
   });
 
   /**
@@ -250,12 +263,43 @@ describe('benchmark boundary', () => {
       'social_ad_metrics_daily',
       'social_ad_entities',
       'social_ad_destination_observations',
+      'social_ad_account_connections',
+      'leadflow_automation_runs',
       'leadflow_client_settings',
       'leadflow_telemetry_consents',
-      'leadflow_telemetry_identity_links',
     ]) {
       expect(source).not.toContain(table);
     }
+  });
+
+  /**
+   * PRIV-02 §8: the identity link is joined INSIDE SQL, for two purposes only
+   * — a fact counts only while its company's link exists (erased companies
+   * never count) and distinct control groups are counted. The link's
+   * identifying columns never reach the projection the service reads.
+   */
+  it('uses the identity link only inside the aggregation', () => {
+    const code = withoutComments(
+      readCode(join(__dirname, 'benchmark.service.ts')),
+    );
+    const sql = code.slice(
+      code.indexOf('WITH per_company AS'),
+      code.indexOf('`,', code.indexOf('WITH per_company AS')),
+    );
+    const projection = sql.slice(sql.lastIndexOf('SELECT\n'));
+
+    expect(sql).toContain('INNER JOIN leadflow_telemetry_identity_links link');
+    for (const column of [
+      'link.workspace_id',
+      'link.agency_client_id',
+      'link.company_context_id',
+      'link.scope_pseudonym AS',
+    ]) {
+      expect(sql).not.toContain(column);
+    }
+    expect(projection).not.toMatch(
+      /tenant_id|scope_pseudonym|control_group\b(?!s)/,
+    );
   });
 
   /**

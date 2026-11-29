@@ -115,7 +115,17 @@ function store(initial: Row[] = []) {
       return Promise.resolve(saved);
     }),
     upsert: jest.fn().mockResolvedValue(undefined),
-    delete: jest.fn().mockResolvedValue({ affected: 0 }),
+    // PRIV-02: really removes the matching rows, so erasure scope is provable.
+    delete: jest.fn((where: Row) => {
+      let affected = 0;
+      for (let index = rows.length - 1; index >= 0; index -= 1) {
+        if (matches(rows[index], where)) {
+          rows.splice(index, 1);
+          affected += 1;
+        }
+      }
+      return Promise.resolve({ affected });
+    }),
     remove: jest.fn((value: Row) => Promise.resolve(value)),
   };
 }
@@ -749,25 +759,20 @@ describe('PRIV-01 — unified privacy foundations', () => {
     expect(status.consent.decisionState).toBe('requires_renewal');
     expect(status.collection.eligible).toBe(false);
     await expect(
-      w.agency.collectSnapshot(
-        agencyCtx() as never,
-        { from: '2026-11-01T00:00:00.000Z', to: '2026-11-02T00:00:00.000Z' },
-        PLATFORM,
-      ),
+      w.agency.collectSnapshot(agencyCtx() as never, {
+        from: '2026-11-01T00:00:00.000Z',
+        to: '2026-11-02T00:00:00.000Z',
+      }),
     ).rejects.toBeInstanceOf(ConflictException);
     // The old version cannot be re-accepted; the new one can, as a renewal.
     await expect(
       w.agency.optIn(agencyCtx() as never, ACCEPT_PLATFORM, PLATFORM),
     ).rejects.toBeInstanceOf(ConflictException);
-    await w.agency.optIn(
-      agencyCtx() as never,
-      {
-        ...ACCEPT_PLATFORM,
-        noticeId: `${PLATFORM_PRODUCT_IMPROVEMENT_PURPOSE}-v2`,
-        contentHash: 'b'.repeat(64),
-      },
-      PLATFORM,
-    );
+    await w.agency.optIn(agencyCtx() as never, {
+      ...ACCEPT_PLATFORM,
+      noticeId: `${PLATFORM_PRODUCT_IMPROVEMENT_PURPOSE}-v2`,
+      contentHash: 'b'.repeat(64),
+    });
     expect(w.consents.rows.at(-1)).toMatchObject({ reasonCode: 'renewed' });
   });
 
@@ -863,8 +868,10 @@ describe('PRIV-01 — unified privacy foundations', () => {
     await expect(
       w.agency.collectSnapshot(
         agencyCtx() as never,
+        // PRIV-02: collection takes no purpose argument any more — it is
+        // always `platform_product_improvement_v1`, so model learning cannot
+        // be used to collect even structurally.
         { from: '2026-11-01T00:00:00.000Z', to: '2026-11-02T00:00:00.000Z' },
-        { key: PLATFORM_MODEL_LEARNING_PURPOSE, description: '' },
       ),
     ).rejects.toBeInstanceOf(ConflictException);
     const overview = await w.agency.getOverview(agencyCtx() as never);
@@ -894,11 +901,10 @@ describe('PRIV-01 — unified privacy foundations', () => {
     expect(status.collection.eligible).toBe(false);
     expect(process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED).toBeUndefined();
     await expect(
-      w.agency.collectSnapshot(
-        agencyCtx() as never,
-        { from: '2026-11-01T00:00:00.000Z', to: '2026-11-02T00:00:00.000Z' },
-        PLATFORM,
-      ),
+      w.agency.collectSnapshot(agencyCtx() as never, {
+        from: '2026-11-01T00:00:00.000Z',
+        to: '2026-11-02T00:00:00.000Z',
+      }),
     ).rejects.toBeInstanceOf(ConflictException);
   });
 });
@@ -1007,5 +1013,117 @@ describe('PRIV-01 — authority matrix and state derivation', () => {
     expect(
       derivePrivacyState([{ ...optedIn, status: 'erased' as const }], current),
     ).toBe('erased');
+  });
+});
+
+describe('PRIV-02 — erasure and collection lock at the company grain', () => {
+  const seedLinks = (w: ReturnType<typeof world>) => {
+    for (const company of [COMPANY_A1, COMPANY_A2]) {
+      w.identities.rows.push({
+        id: `link-${company}`,
+        tenantId: TENANT,
+        workspaceId: WS,
+        contextType: 'client',
+        agencyClientId: CLIENT_A,
+        companyContextId: company,
+        scopePseudonym: `pseudonym-${company}`,
+        optedOutAt: null,
+        occurredAt: new Date(0),
+        seq: 0,
+      });
+    }
+  };
+  const companies = (w: ReturnType<typeof world>) =>
+    w.identities.rows.map((row) => row.companyContextId).sort();
+
+  it('Client Area erasure of company A1 keeps the sibling company A2', async () => {
+    const w = world();
+    seedLinks(w);
+
+    const result = await w.clientArea.requestErasure(clientCtx(), {
+      purposeKey: PLATFORM_PRODUCT_IMPROVEMENT_PURPOSE,
+      reasonCode: 'user_request',
+    });
+
+    expect(companies(w)).toEqual([COMPANY_A2]);
+    expect(result.erasure).toMatchObject({
+      status: 'completed',
+      deletedIdentityLinks: 1,
+    });
+  });
+
+  it('Agency erasure of company A2 keeps company A1', async () => {
+    const w = world();
+    seedLinks(w);
+
+    await w.agency.erasePurposeContributions(
+      agencyCtx({ clientId: CLIENT_A, companyContextId: COMPANY_A2 }) as never,
+      PLATFORM_PRODUCT_IMPROVEMENT_PURPOSE,
+      'user_request',
+    );
+
+    expect(companies(w)).toEqual([COMPANY_A1]);
+  });
+
+  it('a revocation locks only the revoking company', async () => {
+    const w = world();
+    seedLinks(w);
+    const owner = clientCtx();
+    await w.clientArea.decide(owner, {
+      purposeKey: PLATFORM_PRODUCT_IMPROVEMENT_PURPOSE,
+      decision: 'accept',
+      noticeId: ACCEPT_PLATFORM.noticeId,
+      contentHash: ACCEPT_PLATFORM.contentHash,
+    });
+    await w.clientArea.decide(owner, {
+      purposeKey: PLATFORM_PRODUCT_IMPROVEMENT_PURPOSE,
+      decision: 'revoke',
+    });
+
+    // (The in-memory `save` appends instead of updating, hence the Set.)
+    const locked = new Set(
+      w.identities.rows
+        .filter((row) => row.optedOutAt)
+        .map((row) => row.companyContextId),
+    );
+    expect([...locked]).toEqual([COMPANY_A1]);
+    expect(locked.has(COMPANY_A2)).toBe(false);
+  });
+
+  it('legacy purposes are no longer erasable on their own', async () => {
+    const w = world();
+    await expect(
+      w.clientArea.requestErasure(clientCtx(), {
+        purposeKey: LEGACY_LEADFLOW_PRODUCT_IMPROVEMENT_PURPOSE,
+        reasonCode: 'user_request',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('only an Owner may erase (Agency Admin on a managed company may not)', async () => {
+    const w = world();
+    seedLinks(w);
+    await expect(
+      w.agency.erasePurposeContributions(
+        agencyCtx({ role: 'admin', clientId: CLIENT_A }) as never,
+        PLATFORM_PRODUCT_IMPROVEMENT_PURPOSE,
+        'user_request',
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(companies(w)).toEqual([COMPANY_A1, COMPANY_A2].sort());
+  });
+
+  it('exposes the contribution summary without the pseudonym', async () => {
+    const w = world();
+    seedLinks(w);
+
+    const overview = await w.clientArea.get(clientCtx());
+
+    expect(overview.privacy.contribution).toMatchObject({
+      purposeKey: PLATFORM_PRODUCT_IMPROVEMENT_PURPOSE,
+      retentionDays: 90,
+      collectionLocked: false,
+    });
+    expect(JSON.stringify(overview)).not.toContain('pseudonym-');
   });
 });

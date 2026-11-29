@@ -130,7 +130,7 @@ describe('BenchmarkController', () => {
       await controller.benchmark(ctx, 'paid_impressions', query());
 
       expect(getBenchmark).toHaveBeenCalledWith(
-        expect.objectContaining({ windowKey: 'trailing_30_completed_days_v1' }),
+        expect.objectContaining({ windowKey: 'closed_calendar_month_v1' }),
       );
     });
   });

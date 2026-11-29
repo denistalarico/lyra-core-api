@@ -96,53 +96,68 @@ describe('benchmark contract', () => {
      * old would enter the distribution with a near-zero value that reads as poor
      * performance rather than as an incomplete day.
      */
-    it('ends yesterday and spans thirty completed days', () => {
+    // PRIV-02: closed calendar month, published after a 7-day settlement.
+    it('is the last calendar month closed at least seven days ago', () => {
       const window = resolveBenchmarkWindow(
-        'trailing_30_completed_days_v1',
-        new Date('2026-09-05T12:00:00Z'),
+        'closed_calendar_month_v1',
+        new Date('2026-11-29T12:00:00Z'),
       );
 
-      expect(window.until).toBe('2026-09-04');
-      expect(window.since).toBe('2026-08-06');
-      expect(window.days).toBe(30);
+      expect(window.since).toBe('2026-10-01');
+      expect(window.until).toBe('2026-10-31');
+      expect(window.days).toBe(31);
       expect(window.timezone).toBe('UTC');
     });
 
-    it('is stable across the day it is asked on', () => {
-      const morning = resolveBenchmarkWindow(
-        'trailing_30_completed_days_v1',
-        new Date('2026-09-05T00:00:01Z'),
-      );
-      const evening = resolveBenchmarkWindow(
-        'trailing_30_completed_days_v1',
-        new Date('2026-09-05T23:59:59Z'),
-      );
-
-      expect(morning).toEqual(evening);
-    });
-
-    it('rolls forward exactly one day at the UTC boundary', () => {
+    it('waits for the settlement delay before moving to the next month', () => {
       const before = resolveBenchmarkWindow(
-        'trailing_30_completed_days_v1',
-        new Date('2026-09-05T23:59:59Z'),
+        'closed_calendar_month_v1',
+        new Date('2026-12-06T23:59:59Z'),
       );
       const after = resolveBenchmarkWindow(
-        'trailing_30_completed_days_v1',
-        new Date('2026-09-06T00:00:00Z'),
+        'closed_calendar_month_v1',
+        new Date('2026-12-07T00:00:00Z'),
       );
 
-      expect(before.until).toBe('2026-09-04');
-      expect(after.until).toBe('2026-09-05');
+      expect(before.until).toBe('2026-10-31');
+      expect(after.since).toBe('2026-11-01');
+      expect(after.until).toBe('2026-11-30');
+      expect(after.days).toBe(30);
     });
 
-    it('crosses a month boundary correctly', () => {
+    it('does not move day over day inside a month (no temporal differencing)', () => {
+      const answers = new Set(
+        Array.from({ length: 20 }, (_, offset) =>
+          JSON.stringify(
+            resolveBenchmarkWindow(
+              'closed_calendar_month_v1',
+              new Date(Date.UTC(2026, 10, 8 + offset, 6)),
+            ),
+          ),
+        ),
+      );
+
+      expect(answers.size).toBe(1);
+    });
+
+    it('crosses a year boundary correctly', () => {
       const window = resolveBenchmarkWindow(
-        'trailing_30_completed_days_v1',
+        'closed_calendar_month_v1',
         new Date('2026-01-15T06:00:00Z'),
       );
 
-      expect(window.until).toBe('2026-01-14');
-      expect(window.since).toBe('2025-12-16');
+      expect(window.since).toBe('2025-12-01');
+      expect(window.until).toBe('2025-12-31');
+    });
+
+    it('handles a leap February', () => {
+      const window = resolveBenchmarkWindow(
+        'closed_calendar_month_v1',
+        new Date('2028-03-10T00:00:00Z'),
+      );
+
+      expect(window.until).toBe('2028-02-29');
+      expect(window.days).toBe(29);
     });
 
     /**

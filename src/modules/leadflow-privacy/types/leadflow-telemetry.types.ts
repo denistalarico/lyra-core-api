@@ -21,6 +21,13 @@ export type TelemetryContributionScope = {
   workspaceId: string;
   /** `null` means the agency's own context, never "any client". */
   agencyClientId: string | null;
+  /**
+   * PRIV-02: the company the authorization covers — required when
+   * `agencyClientId` is set, `null` only for the own context. A source must
+   * filter its operational rows by exactly this company and must return
+   * nothing for rows it cannot attribute to it (never the client as a whole).
+   */
+  companyContextId: string | null;
 };
 
 export type LeadFlowTelemetryConsentState =
@@ -106,13 +113,24 @@ export type LeadFlowTelemetryCollectionResponse = {
     sourceKey: string;
     factsWritten: number;
   }>;
+  /**
+   * PRIV-02: rows a source returned that the allowlist or the accepted
+   * notice did not cover, by source and reason. They were never persisted.
+   */
+  rejectedBySource: Record<string, Record<string, number>>;
 };
 
-export type LeadFlowProductTelemetryAggregate = {
-  observedOn: string;
-  metricKey: string;
-  dimensionKey: string;
-  metricValue: string;
-  sampleSize: number;
-  contributingScopes: number;
+/** PRIV-02 — outcome of a contribution erasure (synchronous today). */
+export type PrivacyErasureOutcome = {
+  purposeKey: string;
+  /**
+   * `completed` only after facts and identity link were deleted in the same
+   * transaction that recorded `erased`. `requested`/`processing`/`legal_hold`
+   * are reserved for an asynchronous erasure and are never produced today; a
+   * failure is an error response plus a `telemetry_erasure_failed` audit event.
+   */
+  status: 'completed';
+  deletedFacts: number;
+  deletedIdentityLinks: number;
+  completedAt: string;
 };

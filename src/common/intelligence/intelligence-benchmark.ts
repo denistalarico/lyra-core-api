@@ -126,18 +126,22 @@ export const BENCHMARK_METRICS_BY_KEY: ReadonlyMap<
  * difference is one day of one cohort — repeated narrowly enough, that isolates
  * a contributor. A fixed window has no dial to turn.
  *
- * "Completed days" excludes today. Intraday rows are marked `is_partial` and a
- * contributor whose D0 is three hours old would enter the distribution with a
- * near-zero spend that is not low performance but an incomplete day. §12.
+ * PRIV-02: the window is a CLOSED calendar month, not a rolling one. The I6
+ * `trailing_30_completed_days_v1` window moved every day, so two consecutive
+ * days' answers differed by exactly one day entering and one leaving — the
+ * temporal differencing the 28/11 audit flagged. A closed month changes only
+ * when its membership changes (late collection, erasure, retention), and it is
+ * published only after `settlementDays`, when late collection has settled.
+ * The rolling key is retired: it is no longer accepted.
  */
-export type BenchmarkWindowKey = 'trailing_30_completed_days_v1';
+export type BenchmarkWindowKey = 'closed_calendar_month_v1';
 
 export const BENCHMARK_WINDOW_KEYS: readonly BenchmarkWindowKey[] = [
-  'trailing_30_completed_days_v1',
+  'closed_calendar_month_v1',
 ];
 
 export const DEFAULT_BENCHMARK_WINDOW: BenchmarkWindowKey =
-  'trailing_30_completed_days_v1';
+  'closed_calendar_month_v1';
 
 export type BenchmarkWindowDefinition = {
   key: BenchmarkWindowKey;
@@ -162,36 +166,106 @@ export type BenchmarkWindowDefinition = {
 };
 
 /**
- * Resolves the window, relative to an instant the caller supplies.
+ * PRIV-02 — statistical disclosure policy of every cross-company benchmark.
  *
- * Takes `now` rather than reading the clock so the projector, the specs and any
- * future scheduled job all resolve the same window from the same input. A
- * function that called `new Date()` internally could not be tested for the
- * boundary case that matters most: the moment the day rolls over.
+ * Initial, conservative parameters (docs/legal/privacy-data-protection.md §5).
+ * They are disclosure controls, NOT an anonymization guarantee: each one
+ * closes a specific attack found in the 28/11 audit, and the residual risks
+ * are documented there. Constants on purpose — no env var can lower them.
+ */
+export const BENCHMARK_DISCLOSURE_POLICY = {
+  version: 'priv02.disclosure.v1',
+  /** Distinct contributing companies (one pseudonym each), after coverage. */
+  minContributors: 10,
+  /**
+   * Distinct independent control groups (the operating tenant: an agency with
+   * all its clients and workspaces, or a direct company). Stops one agency
+   * from producing a "benchmark" out of its own portfolio.
+   */
+  minControlGroups: 3,
+  /** No single control group may hold more than this share of contributors. */
+  maxControlGroupShare: 0.5,
+  /** Minimum days a contributor must cover inside the window. */
+  minCoverageDays: 7,
+  /** Published percentiles are rounded to this many significant figures. */
+  significantFigures: 2,
+  /** Days after a month closes before it may be published. */
+  settlementDays: 7,
+} as const;
+
+/**
+ * Resolves the window, relative to an instant the caller supplies: the most
+ * recent calendar month (UTC) that ended at least `settlementDays` ago.
+ *
+ * Takes `now` rather than reading the clock so the specs and any future
+ * scheduled job resolve the same window from the same input.
  */
 export function resolveBenchmarkWindow(
   key: BenchmarkWindowKey,
   now: Date,
 ): BenchmarkWindowDefinition {
-  if (key !== 'trailing_30_completed_days_v1') {
+  if (key !== 'closed_calendar_month_v1') {
     throw new Error(`Unsupported benchmark window: ${String(key)}.`);
   }
 
-  const days = 30;
-  // Yesterday, in UTC. Today is excluded because it is incomplete.
-  const until = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 1),
+  const settled = new Date(
+    Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate() - BENCHMARK_DISCLOSURE_POLICY.settlementDays,
+    ),
   );
-  const since = new Date(until);
-  since.setUTCDate(since.getUTCDate() - (days - 1));
+  // The last day of the month before `settled`'s month… unless `settled` is
+  // itself the last day of its month, in which case that month is closed.
+  const lastOfSettledMonth = new Date(
+    Date.UTC(settled.getUTCFullYear(), settled.getUTCMonth() + 1, 0),
+  );
+  const until =
+    settled.getTime() === lastOfSettledMonth.getTime()
+      ? lastOfSettledMonth
+      : new Date(Date.UTC(settled.getUTCFullYear(), settled.getUTCMonth(), 0));
+  const since = new Date(
+    Date.UTC(until.getUTCFullYear(), until.getUTCMonth(), 1),
+  );
 
   return {
     key,
     since: since.toISOString().slice(0, 10),
     until: until.toISOString().slice(0, 10),
-    days,
+    days: until.getUTCDate(),
     timezone: 'UTC',
   };
+}
+
+/**
+ * PRIV-02 — published sample size, as a band. An exact count that changes by
+ * one when a company joins, leaves or erases is itself a differencing signal.
+ */
+export type BenchmarkSampleSizeBand =
+  | 'insufficient'
+  | '10-19'
+  | '20-49'
+  | '50-99'
+  | '100+';
+
+export function benchmarkSampleSizeBand(
+  contributors: number,
+): BenchmarkSampleSizeBand {
+  if (contributors < BENCHMARK_DISCLOSURE_POLICY.minContributors)
+    return 'insufficient';
+  if (contributors < 20) return '10-19';
+  if (contributors < 50) return '20-49';
+  if (contributors < 100) return '50-99';
+  return '100+';
+}
+
+/** Rounds to the policy's significant figures (0 stays 0). */
+export function roundBenchmarkValue(
+  value: number,
+  significantFigures: number = BENCHMARK_DISCLOSURE_POLICY.significantFigures,
+): number {
+  if (value === 0 || !Number.isFinite(value)) return 0;
+  return Number(value.toPrecision(significantFigures));
 }
 
 /**
@@ -208,8 +282,8 @@ export type BenchmarkQualityTier = 'low' | 'moderate' | 'good';
 
 export type BenchmarkQuality = {
   tier: BenchmarkQualityTier;
-  /** Distinct consenting contexts in the distribution. */
-  sampleSize: number;
+  /** PRIV-02: distinct contributing companies, as a band (never exact). */
+  sampleSize: BenchmarkSampleSizeBand;
   /**
    * Mean share of the window each contributor actually covered, 0–1.
    *
@@ -222,7 +296,8 @@ export type BenchmarkQuality = {
 };
 
 /** Minimum days a contributor must cover to enter a distribution at all. */
-export const MIN_CONTRIBUTOR_COVERAGE_DAYS = 7;
+export const MIN_CONTRIBUTOR_COVERAGE_DAYS =
+  BENCHMARK_DISCLOSURE_POLICY.minCoverageDays;
 
 export type BenchmarkPercentiles = {
   p25: number;
@@ -238,6 +313,8 @@ export type BenchmarkProvenance = {
   aggregationVersion: string;
   contributionSource: 'leadflow_product_telemetry_daily';
   cohortEncodingVersion: string;
+  /** PRIV-02: version of the disclosure policy applied to this answer. */
+  disclosurePolicyVersion: string;
   window: BenchmarkWindowDefinition;
   /**
    * How the business-mode axis relates to time.
@@ -265,6 +342,10 @@ export type BenchmarkDataQuality = {
 export type BenchmarkUnavailableReason =
   | 'gate_disabled'
   | 'insufficient_anonymous_sample'
+  /** PRIV-02: fewer than `minControlGroups` independent groups. */
+  | 'insufficient_group_diversity'
+  /** PRIV-02: one control group dominates the cohort. */
+  | 'group_concentration'
   | 'unsupported_metric'
   | 'ineligible_cohort'
   | 'currency_required';
@@ -277,13 +358,11 @@ export type BenchmarkResult = {
   /** Present only when `available` is false. */
   reason?: BenchmarkUnavailableReason;
   /**
-   * Distinct contributing contexts.
-   *
-   * Reported even when unavailable, because "we have 2 of the 5 needed" is
-   * useful and reveals nothing: it is a count with no identities, no values and
-   * no way to attribute it. What is never reported below k is the distribution.
+   * PRIV-02: distinct contributing companies, as a band. Below the minimum it
+   * is `insufficient` — an exact "4 of 10" moving by one is a membership
+   * signal (who joined, who erased), so it is no longer reported.
    */
-  sampleSize: number;
+  sampleSize: BenchmarkSampleSizeBand;
   /** Null unless `available` — never a partial or placeholder distribution. */
   percentiles: BenchmarkPercentiles | null;
   quality: BenchmarkQuality;
@@ -292,4 +371,4 @@ export type BenchmarkResult = {
 };
 
 /** Version of the aggregation logic, surfaced in provenance. */
-export const BENCHMARK_AGGREGATION_VERSION = 'i6.aggregation.v1';
+export const BENCHMARK_AGGREGATION_VERSION = 'priv02.aggregation.v2';

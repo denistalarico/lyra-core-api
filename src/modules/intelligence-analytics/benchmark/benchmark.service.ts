@@ -4,15 +4,18 @@ import type { DataSource } from 'typeorm';
 import {
   BENCHMARK_AGGREGATION_VERSION,
   BENCHMARK_COHORT_VERSION,
+  BENCHMARK_DISCLOSURE_POLICY,
   BENCHMARK_METRICS_BY_KEY,
+  benchmarkSampleSizeBand,
   computePercentiles,
   isBenchmarkEligibleBusinessMode,
-  MIN_CONTRIBUTOR_COVERAGE_DAYS,
   resolveBenchmarkWindow,
+  roundBenchmarkValue,
   serializeBenchmarkCohortKey,
   type BenchmarkCohort,
   type BenchmarkDataQuality,
   type BenchmarkMetricKey,
+  type BenchmarkPercentiles,
   type BenchmarkQuality,
   type BenchmarkResult,
   type BenchmarkWindowKey,
@@ -20,32 +23,46 @@ import {
 import { BENCHMARK_SYSTEM_BUSINESS_MODES } from '../../leadflow-analytics/intelligence/benchmark-business-mode-vocabulary';
 
 /**
- * Reads a cross-tenant benchmark out of anonymous contributions.
+ * Reads a cross-company benchmark out of pseudonymous contributions.
  *
- * The read path deliberately touches exactly one table —
- * `leadflow_product_telemetry_daily` — and that table holds no tenant,
- * workspace, client, account, campaign, ad set, ad, conversation or contact
- * identifier. Its only identity column is the random `scope_pseudonym`. So the
- * strongest privacy property here is structural rather than enforced: there is
- * no cross-tenant query over operational data because the operational tables are
- * not in the query.
+ * ## What it reads
  *
- * ## Consent is not checked here, and that is correct
+ * `leadflow_product_telemetry_daily` (facts, keyed only by a random
+ * `scope_pseudonym`) joined, INSIDE SQL, to `leadflow_telemetry_identity_links`
+ * for two reasons only: (1) a fact counts only while its company's identity
+ * link exists — an erased or expired company can never be counted, even if a
+ * stray fact survived; (2) to count distinct independent control groups (the
+ * operating tenant) and the size of the largest one. No identifier, pseudonym
+ * or per-company value ever leaves the query except the per-company window
+ * sums, which stay in this process and are reduced to rounded percentiles.
  *
- * A row exists in the fact table only if a context consented under a valid
- * notice, the gate was on, and collection ran — `collectSnapshot` refuses
- * otherwise. Revocation deletes future collection; erasure deletes the rows and
- * the identity link. So consent is enforced at *write* time and propagates to
- * every reader for free. Re-checking it here would mean joining the consent
- * table back to the pseudonym, which would rebuild exactly the linkage the
- * pseudonym exists to break.
+ * Consent is enforced at write time (`collectSnapshot`), not re-checked here:
+ * contributions made before a revocation may remain for the retention period
+ * (PRIV-D07), and erasure deletes them.
  *
- * ## What "the caller" can influence
+ * ## Disclosure controls (PRIV-02, `BENCHMARK_DISCLOSURE_POLICY`)
  *
- * A metric key from a closed set, a cohort from a closed vocabulary, and a
- * window from a one-member enum. Nothing else. There is no tenant filter, no
- * exclusion list, no arbitrary date range and no dimension the caller invents —
- * so there is no dial to turn for a differencing attack. §17 and §25.
+ * - one value per company: facts are summed per pseudonym before any
+ *   cross-company statistic (a company with 40 campaigns weighs as one);
+ * - closed calendar month, published after a settlement delay — no rolling
+ *   window to difference day over day;
+ * - ≥ 10 companies AND ≥ 3 independent control groups AND no group above 50%
+ *   of the companies — so one agency's portfolio (or a tenant splitting itself
+ *   into workspaces/companies) can neither form nor dominate a cohort;
+ * - only p25/median/p75, interpolated and rounded to 2 significant figures —
+ *   never min, max, mean, sum or a single member's exact value;
+ * - sample size published as a band, `insufficient` below the floor;
+ * - a fully specified cohort only: there are no marginals or totals, so
+ *   overlapping filters cannot be subtracted from each other.
+ *
+ * These are disclosure controls, not an anonymization guarantee; residual
+ * risks are in docs/legal/privacy-data-protection.md §5.
+ *
+ * ## Gates
+ *
+ * Exposure has its own gate (`INTELLIGENCE_BENCHMARK_EXPOSURE_ENABLED`),
+ * independent of the collection gate: stopping collection does not have to
+ * hide closed periods, and enabling collection never exposes anything.
  */
 @Injectable()
 export class BenchmarkService {
@@ -70,14 +87,10 @@ export class BenchmarkService {
         ...input,
         window,
         reason: 'unsupported_metric',
-        sampleSize: 0,
         limitations: [`Unknown metric key: ${input.metricKey}.`],
       });
     }
 
-    // Eligibility of the *cohort itself*, independent of any data. A custom or
-    // unknown business mode is refused before a query runs, because the refusal
-    // is semantic: those modes are not comparable across tenants at all.
     if (
       !isBenchmarkEligibleBusinessMode(
         input.cohort.businessModeKey,
@@ -89,10 +102,9 @@ export class BenchmarkService {
         window,
         descriptor,
         reason: 'ineligible_cohort',
-        sampleSize: 0,
         businessModeEligible: false,
         limitations: [
-          'Only system-defined business modes participate in cross-tenant cohorts. ' +
+          'Only system-defined business modes participate in cross-company cohorts. ' +
             'A tenant-custom mode is never mapped onto an official one.',
         ],
       });
@@ -104,28 +116,32 @@ export class BenchmarkService {
         window,
         descriptor,
         reason: 'currency_required',
-        sampleSize: 0,
         currencyCompatible: false,
         limitations: [
           'Monetary benchmarks are split by currency and no FX is applied.',
         ],
       });
     }
+    // A count split by currency is an unnecessary extra axis (rarer cohorts);
+    // contributions never carry it, so such a cohort is refused, not empty.
+    if (!descriptor.requiresCurrency && input.cohort.currency) {
+      return this.unavailable({
+        ...input,
+        window,
+        descriptor,
+        reason: 'ineligible_cohort',
+        limitations: ['Count metrics are not split by currency.'],
+      });
+    }
 
-    // The gate. Checked after cohort validation so an invalid request is still
-    // told it is invalid, but before any data is read — with the gate off, no
-    // contribution is being collected and any distribution would describe a
-    // frozen past rather than the window it claims.
-    if (!this.isEnabled()) {
+    if (!this.isExposureEnabled()) {
       return this.unavailable({
         ...input,
         window,
         descriptor,
         reason: 'gate_disabled',
-        sampleSize: 0,
         limitations: [
-          'Anonymous learning is disabled for this deployment. No contribution is ' +
-            'collected and no benchmark is produced.',
+          'Benchmark exposure is disabled for this deployment. No distribution is produced.',
         ],
       });
     }
@@ -134,27 +150,48 @@ export class BenchmarkService {
       input.cohort,
       BENCHMARK_SYSTEM_BUSINESS_MODES,
     );
-    const contributors = await this.contributorValues({
+    const distribution = await this.contributorDistribution({
       metricKey: input.metricKey,
       dimensionKey,
       since: window.since,
       until: window.until,
     });
+    const contributors = distribution.values;
+    const policy = BENCHMARK_DISCLOSURE_POLICY;
 
-    const threshold = this.kAnonymityThreshold();
-    const sampleSize = contributors.length;
-    const quality = this.quality(contributors, window.days);
-
-    if (sampleSize < threshold) {
+    if (contributors.length < policy.minContributors) {
       return this.unavailable({
         ...input,
         window,
         descriptor,
         reason: 'insufficient_anonymous_sample',
-        sampleSize,
-        quality,
         limitations: [
-          `A benchmark requires at least ${threshold} independent contributing contexts.`,
+          `A benchmark requires at least ${policy.minContributors} contributing companies.`,
+        ],
+      });
+    }
+    if (distribution.controlGroups < policy.minControlGroups) {
+      return this.unavailable({
+        ...input,
+        window,
+        descriptor,
+        reason: 'insufficient_group_diversity',
+        limitations: [
+          `A benchmark requires companies from at least ${policy.minControlGroups} independent organizations.`,
+        ],
+      });
+    }
+    if (
+      distribution.largestGroup >
+      contributors.length * policy.maxControlGroupShare
+    ) {
+      return this.unavailable({
+        ...input,
+        window,
+        descriptor,
+        reason: 'group_concentration',
+        limitations: [
+          'One organization holds too large a share of this cohort to publish it.',
         ],
       });
     }
@@ -164,19 +201,12 @@ export class BenchmarkService {
       cohort: input.cohort,
       unit: descriptor.unit,
       available: true,
-      sampleSize,
-      percentiles: computePercentiles(contributors.map((entry) => entry.value)),
-      quality,
-      provenance: {
-        metricKey: input.metricKey,
-        metricSource: descriptor.source,
-        definitionVersion: descriptor.definitionVersion,
-        aggregationVersion: BENCHMARK_AGGREGATION_VERSION,
-        contributionSource: 'leadflow_product_telemetry_daily',
-        cohortEncodingVersion: BENCHMARK_COHORT_VERSION,
-        window,
-        businessModeTemporalSemantics: 'prospective_contribution_snapshot',
-      },
+      sampleSize: benchmarkSampleSizeBand(contributors.length),
+      percentiles: this.publishedPercentiles(
+        contributors.map((entry) => entry.value),
+      ),
+      quality: this.quality(contributors, window.days),
+      provenance: this.provenance(input.metricKey, window, descriptor),
       dataQuality: {
         gateEnabled: true,
         consentRequired: true,
@@ -184,95 +214,124 @@ export class BenchmarkService {
         businessModeEligible: true,
         currencyCompatible: true,
         coverageEligible: true,
-        limitations: descriptor.limitation ? [descriptor.limitation] : [],
+        limitations: [
+          'Percentiles are rounded to 2 significant figures.',
+          ...(descriptor.limitation ? [descriptor.limitation] : []),
+        ],
       },
     };
   }
 
+  /** Interpolated percentiles, rounded: never one member's exact value. */
+  private publishedPercentiles(
+    values: readonly number[],
+  ): BenchmarkPercentiles {
+    const exact = computePercentiles(values);
+    return {
+      p25: roundBenchmarkValue(exact.p25),
+      median: roundBenchmarkValue(exact.median),
+      p75: roundBenchmarkValue(exact.p75),
+    };
+  }
+
   /**
-   * One aggregated value per contributor — the §10 weighting rule, in SQL.
+   * One aggregated value per company, plus control-group diversity — in SQL.
    *
-   * The inner aggregation is by `scope_pseudonym`, so a context with 30 days and
-   * 40 campaigns produces exactly one row here, the same as a context with 8
-   * days and one campaign. Facts are summed *first* and the distribution is
-   * taken over the results; that ordering is also what makes a future derived
-   * ratio correct (§11), since the ratio would be formed from these per-
-   * contributor sums rather than from daily quotients.
-   *
-   * `HAVING COUNT(*) >= coverage` is the §19 quality floor: a contributor that
-   * covered three days of a thirty-day window is not describing the same period
-   * as one that covered all thirty, and letting it in would understate every
-   * count-based percentile.
+   * The inner aggregation is by pseudonym (one company = one value). The
+   * identity link is joined only to require that the company still exists as
+   * a contributor and to count its control group (tenant); neither the tenant
+   * nor the pseudonym is selected out.
    */
-  private async contributorValues(input: {
+  private async contributorDistribution(input: {
     metricKey: string;
     dimensionKey: string;
     since: string;
     until: string;
-  }): Promise<ContributorValue[]> {
-    const rows = await this.dataSource.query<ContributorRow[]>(
+  }): Promise<{
+    values: ContributorValue[];
+    controlGroups: number;
+    largestGroup: number;
+  }> {
+    const [row] = await this.dataSource.query<DistributionRow[]>(
       `
         /* intelligence-benchmark:contributor-distribution */
+        WITH per_company AS (
+          SELECT
+            link.tenant_id               AS control_group,
+            SUM(fact.metric_value)       AS value,
+            COUNT(*)                     AS covered_days
+          FROM leadflow_product_telemetry_daily fact
+          INNER JOIN leadflow_telemetry_identity_links link
+            ON link.scope_pseudonym = fact.scope_pseudonym
+          WHERE fact.metric_key = $1
+            AND fact.dimension_key = $2
+            AND fact.observed_on >= $3::date
+            AND fact.observed_on <= $4::date
+          GROUP BY fact.scope_pseudonym, link.tenant_id
+          HAVING COUNT(*) >= $5
+        ),
+        per_group AS (
+          SELECT control_group, COUNT(*) AS members
+          FROM per_company
+          GROUP BY control_group
+        )
         SELECT
-          SUM(fact.metric_value)::text AS value,
-          COUNT(*)::text               AS covered_days
-        FROM leadflow_product_telemetry_daily fact
-        WHERE fact.metric_key = $1
-          AND fact.dimension_key = $2
-          AND fact.observed_on >= $3::date
-          AND fact.observed_on <= $4::date
-        GROUP BY fact.scope_pseudonym
-        HAVING COUNT(*) >= $5
+          COALESCE(
+            (SELECT json_agg(json_build_object(
+                      'value', per_company.value::text,
+                      'coveredDays', per_company.covered_days)
+                    ORDER BY per_company.value)
+               FROM per_company),
+            '[]'::json
+          )                                                 AS values,
+          (SELECT COUNT(*) FROM per_group)::int              AS control_groups,
+          COALESCE((SELECT MAX(members) FROM per_group), 0)::int AS largest_group
       `,
       [
         input.metricKey,
         input.dimensionKey,
         input.since,
         input.until,
-        MIN_CONTRIBUTOR_COVERAGE_DAYS,
+        BENCHMARK_DISCLOSURE_POLICY.minCoverageDays,
       ],
     );
 
-    return rows.map((row) => ({
-      // Number, not bigint: percentiles interpolate, so the distribution is
-      // real-valued by definition. The magnitudes here are window sums of one
-      // advertiser's spend or impressions, far inside the safe integer range.
-      value: Number(row.value),
-      coveredDays: Number(row.covered_days),
+    const values = (row?.values ?? []).map((entry) => ({
+      value: Number(entry.value),
+      coveredDays: Number(entry.coveredDays),
     }));
+    return {
+      values,
+      controlGroups: Number(row?.control_groups ?? 0),
+      largestGroup: Number(row?.largest_group ?? 0),
+    };
   }
 
   /**
-   * Operational quality, with no statistical claim attached.
-   *
-   * Tiers are thresholds on things actually measured — how many contexts, and
-   * how much of the window they covered. There is no confidence interval, no
-   * p-value and no percentage, because there is no sampling model to derive one
-   * from: these contributors are whoever opted in, not a random draw from a
-   * population. §22.
+   * Operational quality, with no statistical claim attached (no confidence
+   * interval: contributors are whoever opted in, not a random sample).
    */
   private quality(
     contributors: readonly ContributorValue[],
     windowDays: number,
   ): BenchmarkQuality {
-    const sampleSize = contributors.length;
-    const meanCoverage = sampleSize
+    const count = contributors.length;
+    const meanCoverage = count
       ? contributors.reduce((sum, entry) => sum + entry.coveredDays, 0) /
-        (sampleSize * windowDays)
+        (count * windowDays)
       : 0;
+    const sufficient = count >= BENCHMARK_DISCLOSURE_POLICY.minContributors;
 
     const notes: string[] = [];
     let tier: BenchmarkQuality['tier'] = 'low';
-
-    if (sampleSize >= 20 && meanCoverage >= 0.8) tier = 'good';
-    else if (sampleSize >= 10 && meanCoverage >= 0.5) tier = 'moderate';
-
-    if (sampleSize < 10) {
+    if (count >= 50 && meanCoverage >= 0.8) tier = 'good';
+    else if (count >= 20 && meanCoverage >= 0.5) tier = 'moderate';
+    if (sufficient && count < 20) {
       notes.push(
-        'Few contributing contexts; percentiles move substantially with each addition.',
+        'Few contributing companies; percentiles move substantially with each addition.',
       );
     }
-    if (meanCoverage < 0.5 && sampleSize > 0) {
+    if (sufficient && meanCoverage < 0.5) {
       notes.push(
         'Contributors covered under half the window on average; totals understate a full period.',
       );
@@ -281,7 +340,31 @@ export class BenchmarkService {
       'Operational quality indicator, not a statistical confidence interval.',
     );
 
-    return { tier, sampleSize, meanCoverage, notes };
+    return {
+      tier,
+      sampleSize: benchmarkSampleSizeBand(count),
+      // Below the floor nothing about the members is described.
+      meanCoverage: sufficient ? Math.round(meanCoverage * 10) / 10 : 0,
+      notes,
+    };
+  }
+
+  private provenance(
+    metricKey: BenchmarkMetricKey,
+    window: BenchmarkResult['provenance']['window'],
+    descriptor?: { source: string; definitionVersion: string },
+  ): BenchmarkResult['provenance'] {
+    return {
+      metricKey,
+      metricSource: descriptor?.source ?? 'unknown',
+      definitionVersion: descriptor?.definitionVersion ?? 'unknown',
+      aggregationVersion: BENCHMARK_AGGREGATION_VERSION,
+      contributionSource: 'leadflow_product_telemetry_daily',
+      cohortEncodingVersion: BENCHMARK_COHORT_VERSION,
+      disclosurePolicyVersion: BENCHMARK_DISCLOSURE_POLICY.version,
+      window,
+      businessModeTemporalSemantics: 'prospective_contribution_snapshot',
+    };
   }
 
   private unavailable(input: {
@@ -289,25 +372,24 @@ export class BenchmarkService {
     cohort: BenchmarkCohort;
     window: BenchmarkResult['provenance']['window'];
     reason: NonNullable<BenchmarkResult['reason']>;
-    sampleSize: number;
     descriptor?: {
       unit: BenchmarkResult['unit'];
       source: string;
       definitionVersion: string;
       limitation?: string;
     };
-    quality?: BenchmarkQuality;
     businessModeEligible?: boolean;
     currencyCompatible?: boolean;
     limitations: readonly string[];
   }): BenchmarkResult {
     const dataQuality: BenchmarkDataQuality = {
-      gateEnabled: this.isEnabled(),
+      gateEnabled: this.isExposureEnabled(),
       consentRequired: true,
       sufficientSample: false,
       businessModeEligible: input.businessModeEligible ?? true,
       currencyCompatible: input.currencyCompatible ?? true,
-      coverageEligible: input.sampleSize > 0,
+      // PRIV-02: no hint about how many members exist below the floor.
+      coverageEligible: false,
       limitations: [
         ...input.limitations,
         ...(input.descriptor?.limitation ? [input.descriptor.limitation] : []),
@@ -320,51 +402,34 @@ export class BenchmarkService {
       unit: input.descriptor?.unit ?? 'count',
       available: false,
       reason: input.reason,
-      sampleSize: input.sampleSize,
-      // Never a partial distribution, never a placeholder zero.
+      sampleSize: 'insufficient',
       percentiles: null,
-      quality: input.quality ?? {
+      quality: {
         tier: 'low',
-        sampleSize: input.sampleSize,
+        sampleSize: 'insufficient',
         meanCoverage: 0,
         notes: [
           'Operational quality indicator, not a statistical confidence interval.',
         ],
       },
-      provenance: {
-        metricKey: input.metricKey,
-        metricSource: input.descriptor?.source ?? 'unknown',
-        definitionVersion: input.descriptor?.definitionVersion ?? 'unknown',
-        aggregationVersion: BENCHMARK_AGGREGATION_VERSION,
-        contributionSource: 'leadflow_product_telemetry_daily',
-        cohortEncodingVersion: BENCHMARK_COHORT_VERSION,
-        window: input.window,
-        businessModeTemporalSemantics: 'prospective_contribution_snapshot',
-      },
+      provenance: this.provenance(
+        input.metricKey,
+        input.window,
+        input.descriptor,
+      ),
       dataQuality,
     };
   }
 
-  /**
-   * The same gate the collection path reads, deliberately not a second one.
-   *
-   * §33 asks for the existing gate to be audited and reused rather than joined
-   * by a parallel flag. One env var means one thing to turn off, and it is
-   * currently unset in production — so this returns false there, which is the
-   * intended fail-closed state.
-   */
-  private isEnabled(): boolean {
-    return process.env.LEADFLOW_PRODUCT_TELEMETRY_ENABLED === 'true';
-  }
-
-  /** The existing k, from the same env var the aggregate reader uses. */
-  private kAnonymityThreshold(): number {
-    const parsed = Number(
-      process.env.LEADFLOW_PRODUCT_TELEMETRY_K_ANONYMITY ?? 5,
-    );
-    return Number.isInteger(parsed) && parsed >= 5 ? parsed : 5;
+  /** PRIV-02 — exposure gate, distinct from the collection gate. Off by default. */
+  private isExposureEnabled(): boolean {
+    return process.env.INTELLIGENCE_BENCHMARK_EXPOSURE_ENABLED === 'true';
   }
 }
 
 type ContributorValue = { value: number; coveredDays: number };
-type ContributorRow = { value: string; covered_days: string };
+type DistributionRow = {
+  values: Array<{ value: string; coveredDays: number | string }> | null;
+  control_groups: number | string;
+  largest_group: number | string;
+};

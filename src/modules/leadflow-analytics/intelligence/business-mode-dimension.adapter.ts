@@ -55,7 +55,18 @@ export class BusinessModeDimensionAdapter implements BusinessModeDimensionPort {
    * official one, highest version first — because a label that disagreed with
    * the one the settings screen shows would be worse than no label at all.
    */
-  async businessMode(scope: IntelligenceScope): Promise<BusinessModeDimension> {
+  async businessMode(
+    scope: IntelligenceScope,
+    /**
+     * PRIV-02: when given, the row of exactly this company (`null` = the own
+     * context's row). Without it the legacy client-level lookup is kept for
+     * the private analytics callers, unchanged.
+     */
+    options?: { companyContextId: string | null },
+  ): Promise<BusinessModeDimension> {
+    const companyFilter = options
+      ? 'AND settings.company_context_id IS NOT DISTINCT FROM $4::uuid'
+      : '';
     const rows = await this.dataSource.query<BusinessModeRow[]>(
       `
         /* intelligence-business-mode:current */
@@ -90,9 +101,17 @@ export class BusinessModeDimensionAdapter implements BusinessModeDimensionPort {
           -- parameter, which matches nothing and would silently report every
           -- agency context as unconfigured.
           AND settings.agency_client_id IS NOT DISTINCT FROM $3::uuid
+          ${companyFilter}
         LIMIT 1
       `,
-      [scope.tenantId, scope.workspaceId, scope.agencyClientId],
+      options
+        ? [
+            scope.tenantId,
+            scope.workspaceId,
+            scope.agencyClientId,
+            options.companyContextId,
+          ]
+        : [scope.tenantId, scope.workspaceId, scope.agencyClientId],
     );
 
     const row = rows[0];

@@ -31,6 +31,10 @@ export class LeadFlowTelemetryAuditEventEntity {
   @Column({ name: 'agency_client_id', type: 'uuid', nullable: true })
   agencyClientId!: string | null;
 
+  /** PRIV-02: the canonical company scope (null for the own context / history). */
+  @Column({ name: 'company_context_id', type: 'uuid', nullable: true })
+  companyContextId!: string | null;
+
   @Column({ type: 'varchar', length: 48 })
   action!: string;
 

@@ -19,6 +19,7 @@ describe('PaidMediaContributionAdapter', () => {
     tenantId: 'tenant-1',
     workspaceId: 'workspace-1',
     agencyClientId: null,
+    companyContextId: null,
   };
 
   const dimension = (
@@ -42,16 +43,15 @@ describe('PaidMediaContributionAdapter', () => {
       },
     ]);
     const register = jest.fn();
+    const businessMode = jest.fn().mockResolvedValue(mode);
 
     const adapter = new PaidMediaContributionAdapter(
       { buildContributions } as unknown as PaidMediaContributionService,
-      {
-        businessMode: jest.fn().mockResolvedValue(mode),
-      } as unknown as BusinessModeDimensionAdapter,
+      { businessMode } as unknown as BusinessModeDimensionAdapter,
       { register } as unknown as TelemetryContributionRegistry,
     );
 
-    return { adapter, buildContributions, register };
+    return { adapter, buildContributions, register, businessMode };
   };
 
   const run = (mode: BusinessModeDimension) => {
@@ -177,20 +177,47 @@ describe('PaidMediaContributionAdapter', () => {
     );
   });
 
-  it('carries the managed client through as its own scope', async () => {
-    const { adapter, buildContributions } = build(dimension({}));
+  it('carries the managed client and its company through as its own scope', async () => {
+    const { adapter, buildContributions, businessMode } = build(dimension({}));
 
     await adapter.buildContributions({
-      scope: { ...scope, agencyClientId: 'client-9' },
+      scope: {
+        ...scope,
+        agencyClientId: 'client-9',
+        companyContextId: 'company-a',
+      },
       since: '2026-09-01',
       until: '2026-09-01',
     });
 
     const [input] = buildContributions.mock.calls[0] as [
-      { scope: { agencyClientId: string | null } },
+      {
+        scope: { agencyClientId: string | null };
+        companyContextId: string | null;
+      },
     ];
 
     expect(input.scope.agencyClientId).toBe('client-9');
+    expect(input.companyContextId).toBe('company-a');
+    // PRIV-02: the business mode of that company, not of "the client".
+    expect(businessMode).toHaveBeenCalledWith(
+      expect.objectContaining({ agencyClientId: 'client-9' }),
+      { companyContextId: 'company-a' },
+    );
+  });
+
+  it('contributes nothing for a managed client without a company', async () => {
+    const { adapter, buildContributions, businessMode } = build(dimension({}));
+
+    await expect(
+      adapter.buildContributions({
+        scope: { ...scope, agencyClientId: 'client-9', companyContextId: null },
+        since: '2026-09-01',
+        until: '2026-09-01',
+      }),
+    ).resolves.toEqual([]);
+    expect(buildContributions).not.toHaveBeenCalled();
+    expect(businessMode).not.toHaveBeenCalled();
   });
 
   describe('registration', () => {

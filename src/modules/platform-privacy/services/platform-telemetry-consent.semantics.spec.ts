@@ -622,11 +622,10 @@ describe('S1.4.8 — legacy vs. neutral telemetry consent', () => {
 
       // ...and the collection path itself refuses, independently.
       await expect(
-        fixture.service.collectSnapshot(
-          contextFor('social'),
-          { from: '2026-08-01T00:00:00.000Z', to: '2026-08-10T00:00:00.000Z' },
-          PLATFORM_PURPOSE,
-        ),
+        fixture.service.collectSnapshot(contextFor('social'), {
+          from: '2026-08-01T00:00:00.000Z',
+          to: '2026-08-10T00:00:00.000Z',
+        }),
       ).rejects.toBeInstanceOf(ConflictException);
 
       if (previousGate === undefined) {
@@ -641,15 +640,11 @@ describe('S1.4.8 — legacy vs. neutral telemetry consent', () => {
         neutralLegalReviewStatus: 'approved',
       });
 
-      await fixture.service.optIn(
-        contextFor('social'),
-        {
-          noticeId: neutralNoticeId,
-          contentHash: neutralHash,
-          purposeKey: PLATFORM_PRODUCT_TELEMETRY_PURPOSE,
-        },
-        PLATFORM_PURPOSE,
-      );
+      await fixture.service.optIn(contextFor('social'), {
+        noticeId: neutralNoticeId,
+        contentHash: neutralHash,
+        purposeKey: PLATFORM_PRODUCT_TELEMETRY_PURPOSE,
+      });
 
       expect(fixture.consents.save).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -791,14 +786,10 @@ describe('S1.4.8 — legacy vs. neutral telemetry consent', () => {
         expect(status.collection.eligible).toBe(true);
 
         await expect(
-          fixture.service.collectSnapshot(
-            contextFor('social'),
-            {
-              from: '2026-08-01T00:00:00.000Z',
-              to: '2026-08-10T00:00:00.000Z',
-            },
-            PLATFORM_PURPOSE,
-          ),
+          fixture.service.collectSnapshot(contextFor('social'), {
+            from: '2026-08-01T00:00:00.000Z',
+            to: '2026-08-10T00:00:00.000Z',
+          }),
         ).resolves.toBeDefined();
 
         if (previousGate === undefined) {
@@ -823,11 +814,10 @@ describe('S1.4.8 — legacy vs. neutral telemetry consent', () => {
       expect(status.collection.platformGateEnabled).toBe(false);
 
       await expect(
-        fixture.service.collectSnapshot(
-          contextFor('social'),
-          { from: '2026-08-01T00:00:00.000Z', to: '2026-08-10T00:00:00.000Z' },
-          PLATFORM_PURPOSE,
-        ),
+        fixture.service.collectSnapshot(contextFor('social'), {
+          from: '2026-08-01T00:00:00.000Z',
+          to: '2026-08-10T00:00:00.000Z',
+        }),
       ).rejects.toBeInstanceOf(ConflictException);
     });
 

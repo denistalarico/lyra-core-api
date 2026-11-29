@@ -35,6 +35,7 @@ describe('PaidMediaContributionService', () => {
   const build = (rows: unknown[]) =>
     service(rows).buildContributions({
       scope,
+      companyContextId: null,
       businessModeKey: 'agency_services',
       since: '2026-08-06',
       until: '2026-09-04',
@@ -140,6 +141,7 @@ describe('PaidMediaContributionService', () => {
     await expect(
       service([row()]).buildContributions({
         scope,
+        companyContextId: null,
         businessModeKey: 'meu_modo_custom',
         since: '2026-08-06',
         until: '2026-09-04',
@@ -166,6 +168,7 @@ describe('PaidMediaContributionService', () => {
 
       await new PaidMediaContributionService(dataSource).buildContributions({
         scope,
+        companyContextId: null,
         businessModeKey: 'agency_services',
         since: '2026-08-06',
         until: '2026-09-04',
@@ -225,6 +228,54 @@ describe('PaidMediaContributionService', () => {
         /metrics\.agency_client_id IS NOT DISTINCT FROM \$3::uuid/,
       );
       expect(params[2]).toBeNull();
+    });
+
+    /** PRIV-02: rows are attributed to a company through their connection only. */
+    it('scopes by the company of the connection, exactly', async () => {
+      const { sql, params } = await capture();
+
+      expect(sql).toMatch(
+        /INNER JOIN social_ad_account_connections connection\s+ON connection\.id = metrics\.connection_id/,
+      );
+      expect(sql).toMatch(
+        /connection\.company_context_id IS NOT DISTINCT FROM \$6::uuid/,
+      );
+      expect(params[5]).toBeNull();
+      expect(sql).toMatch(/entity\.connection_id = metrics\.connection_id/);
+    });
+
+    /**
+     * PRIV-02: the same ad account connected in two contexts of a tenant
+     * (two companies, client + agency, two workspaces) is excluded, so one
+     * account can never be counted twice or attributed by guess.
+     */
+    it('excludes an ad account connected in more than one context', async () => {
+      const { sql } = await capture();
+
+      expect(sql).toMatch(
+        /AND NOT EXISTS \(\s+SELECT 1\s+FROM social_ad_account_connections other/,
+      );
+      expect(sql).toMatch(
+        /other\.external_account_id = connection\.external_account_id/,
+      );
+      expect(sql).toMatch(/other\.id <> connection\.id/);
+    });
+
+    it('passes the company of a managed client', async () => {
+      const query = jest.fn().mockResolvedValue([]);
+      await new PaidMediaContributionService({
+        query,
+      } as unknown as DataSource).buildContributions({
+        scope: { ...scope, agencyClientId: 'client-1' },
+        companyContextId: 'company-a',
+        businessModeKey: 'agency_services',
+        since: '2026-08-06',
+        until: '2026-09-04',
+      });
+
+      const [, params] = query.mock.calls[0] as [string, unknown[]];
+      expect(params[2]).toBe('client-1');
+      expect(params[5]).toBe('company-a');
     });
 
     /**

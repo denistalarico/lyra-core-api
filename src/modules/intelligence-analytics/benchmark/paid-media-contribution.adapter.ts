@@ -72,7 +72,15 @@ export class PaidMediaContributionAdapter
     since: string;
     until: string;
   }): Promise<TelemetryContribution[]> {
-    const dimension = await this.businessModes.businessMode(input.scope);
+    // PRIV-02: fail closed on a managed client without a company — its rows
+    // could belong to any of the client's companies.
+    if (input.scope.agencyClientId && !input.scope.companyContextId) return [];
+
+    // PRIV-02: the business mode of THIS company (not "some settings row of
+    // the client"): a client with several companies may run different modes.
+    const dimension = await this.businessModes.businessMode(input.scope, {
+      companyContextId: input.scope.companyContextId,
+    });
 
     /**
      * Ineligible modes contribute nothing at all — not an `unknown` cohort.
@@ -106,6 +114,7 @@ export class PaidMediaContributionAdapter
         workspaceId: input.scope.workspaceId,
         agencyClientId: input.scope.agencyClientId,
       },
+      companyContextId: input.scope.companyContextId,
       // Non-null by the guard above: `isBenchmarkEligibleBusinessMode` rejects
       // null, and `configured` implies a key.
       businessModeKey: dimension.key as string,
