@@ -819,6 +819,26 @@ describe('PRIV-01 — unified privacy foundations', () => {
     ).toBe(false);
     expect(
       isNoticeLegallyEligible('provisional', {
+        NODE_ENV: 'production',
+        PRIVACY_ALLOW_PROVISIONAL_NOTICES: 'true',
+        PRIVACY_ALLOW_PROVISIONAL_NOTICES_IN_PRODUCTION: 'true',
+      }),
+    ).toBe(true);
+    expect(
+      isNoticeLegallyEligible('provisional', {
+        NODE_ENV: 'production',
+        PRIVACY_ALLOW_PROVISIONAL_NOTICES_IN_PRODUCTION: 'true',
+      }),
+    ).toBe(false);
+    expect(
+      isNoticeLegallyEligible('pending', {
+        NODE_ENV: 'production',
+        PRIVACY_ALLOW_PROVISIONAL_NOTICES: 'true',
+        PRIVACY_ALLOW_PROVISIONAL_NOTICES_IN_PRODUCTION: 'true',
+      }),
+    ).toBe(false);
+    expect(
+      isNoticeLegallyEligible('provisional', {
         PRIVACY_ALLOW_PROVISIONAL_NOTICES: 'true',
       }),
     ).toBe(false);

@@ -22,12 +22,14 @@ export type NoticeLegalReviewStatus =
 type Env = Record<string, string | undefined>;
 
 export function provisionalNoticesAllowed(env: Env = process.env): boolean {
-  return (
-    env.PRIVACY_ALLOW_PROVISIONAL_NOTICES === 'true' &&
-    typeof env.NODE_ENV === 'string' &&
-    env.NODE_ENV !== '' &&
-    env.NODE_ENV !== 'production'
-  );
+  if (env.PRIVACY_ALLOW_PROVISIONAL_NOTICES !== 'true') return false;
+  if (typeof env.NODE_ENV !== 'string' || env.NODE_ENV === '') return false;
+  if (env.NODE_ENV !== 'production') return true;
+  // Owner-authorized production testing (30/11/2026, single real tenant):
+  // a SECOND, explicit key so the dev flag alone never opens production.
+  // Decisions recorded under a provisional notice are experimental and are
+  // reset in PRIV-04 before any notice is approved.
+  return env.PRIVACY_ALLOW_PROVISIONAL_NOTICES_IN_PRODUCTION === 'true';
 }
 
 export function isNoticeLegallyEligible(
