@@ -1,10 +1,15 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
 import type { RequestContext } from '../../common/context/request-context.interface';
 import { PatchInboxSettingsDto } from './dto/patch-inbox-settings.dto';
 import { InboxSettingsEntity } from './entities/inbox-settings.entity';
 import { resolveInboxCompanyScope } from './inbox-company-scope';
+import {
+  identifyIgnoredInboxContact,
+  readIgnoredInboxContacts,
+  type IgnoredInboxContact,
+} from './services/ignored-inbox-contacts';
 
 export type EvaluateInboxLeadRulesInput = {
   channelType: string;
@@ -298,6 +303,64 @@ export class InboxSettingsService {
     return this.ensureSettings(ctx);
   }
 
+  async listIgnoredContacts(ctx: RequestContext) {
+    const contacts = await readIgnoredInboxContacts(
+      this.settingsRepository.manager,
+      resolveInboxCompanyScope(ctx),
+    );
+    return Object.values(contacts).sort(
+      (a, b) => a.channel.localeCompare(b.channel) || a.label.localeCompare(b.label),
+    );
+  }
+
+  async ignoreContact(
+    ctx: RequestContext,
+    channel: string,
+    externalThreadId: string | null,
+    label?: string | null,
+  ) {
+    const contact = identifyIgnoredInboxContact(channel, externalThreadId, label);
+    if (!contact) {
+      throw new BadRequestException('Não foi possível identificar um contato válido nesse canal.');
+    }
+    return this.updateIgnoredContact(ctx, contact.key, contact);
+  }
+
+  async removeIgnoredContact(ctx: RequestContext, key: string) {
+    return this.updateIgnoredContact(ctx, key, null);
+  }
+
+  private async updateIgnoredContact(
+    ctx: RequestContext,
+    key: string,
+    contact: IgnoredInboxContact | null,
+  ) {
+    const scope = resolveInboxCompanyScope(ctx);
+    const where = {
+      ...scope,
+      agencyClientId: scope.agencyClientId ?? IsNull(),
+      companyContextId: scope.companyContextId ?? IsNull(),
+    };
+    const settings = contact
+      ? await this.ensureSettings(ctx)
+      : await this.settingsRepository.findOneBy(where);
+
+    if (settings) {
+      await this.settingsRepository
+        .createQueryBuilder()
+        .update()
+        .set({
+          ignoredContacts: () => contact
+            ? 'ignored_contacts || CAST(:entry AS jsonb)'
+            : 'ignored_contacts - CAST(:key AS text)',
+        })
+        .where({ id: settings.id })
+        .setParameters(contact ? { entry: JSON.stringify({ [key]: contact }) } : { key })
+        .execute();
+    }
+    return this.listIgnoredContacts(ctx);
+  }
+
   async patchSettings(ctx: RequestContext, dto: PatchInboxSettingsDto) {
     const settings = await this.ensureSettings(ctx);
 
@@ -328,15 +391,12 @@ export class InboxSettingsService {
 
   private async ensureSettings(ctx: RequestContext) {
     const scope = resolveInboxCompanyScope(ctx);
-    let settings = await this.settingsRepository.findOne({
-      where: {
-        tenantId: scope.tenantId,
-        workspaceId: scope.workspaceId,
-        agencyClientId: scope.agencyClientId ?? IsNull(),
-        companyContextId: scope.companyContextId ?? IsNull(),
-        scopeKind: scope.scopeKind,
-      },
-    });
+    const where = {
+      ...scope,
+      agencyClientId: scope.agencyClientId ?? IsNull(),
+      companyContextId: scope.companyContextId ?? IsNull(),
+    };
+    const settings = await this.settingsRepository.findOneBy(where);
 
     if (settings) {
       if (!settings.metadata?.composerSendMode) {
@@ -351,12 +411,13 @@ export class InboxSettingsService {
       return settings;
     }
 
-    settings = this.settingsRepository.create({
-      ...scope,
-      ...defaultInboxSettings,
-    });
-
-    return this.settingsRepository.save(settings);
+    await this.settingsRepository
+      .createQueryBuilder()
+      .insert()
+      .values({ ...scope, ...defaultInboxSettings })
+      .orIgnore()
+      .execute();
+    return this.settingsRepository.findOneByOrFail(where);
   }
   async evaluateLeadRules(
     ctx: RequestContext,

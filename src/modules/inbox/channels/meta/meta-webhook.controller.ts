@@ -16,6 +16,7 @@ import type { RawBodyRequest } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'crypto';
 import type { Request } from 'express';
 import { InboundMessageIngestionService } from '../services/inbound-message-ingestion.service';
+import { IgnoredInboxContactError } from '../../services/ignored-inbox-contacts';
 import { InstagramMetaAdapter } from './adapters/instagram-meta.adapter';
 import { MessengerMetaAdapter } from './adapters/messenger-meta.adapter';
 import { WhatsAppMetaAdapter } from './adapters/whatsapp-meta.adapter';
@@ -157,13 +158,19 @@ export class MetaWebhookController {
         updatedMessageIds: string[];
       }> = [];
 
+      let messagesIgnored = 0;
       for (const message of normalized.messages) {
-        const result = await this.inboundIngestionService.ingest(message);
-        results.push({
-          conversationId: result.conversation.id,
-          messageId: result.message.id,
-          externalMessageId: message.externalMessageId,
-        });
+        try {
+          const result = await this.inboundIngestionService.ingest(message);
+          results.push({
+            conversationId: result.conversation.id,
+            messageId: result.message.id,
+            externalMessageId: message.externalMessageId,
+          });
+        } catch (error) {
+          if (!(error instanceof IgnoredInboxContactError)) throw error;
+          messagesIgnored += 1;
+        }
       }
       for (const echo of normalizedEchoes.messages) {
         // No conversation for the thread yet: an echo carries no
@@ -217,6 +224,7 @@ export class MetaWebhookController {
         normalizedStatuses.statusWatermarks[0];
       const metadata: Record<string, unknown> = {
         workload,
+        ...(messagesIgnored > 0 ? { messagesIgnored } : {}),
         results,
         echoResults,
         statusResults,

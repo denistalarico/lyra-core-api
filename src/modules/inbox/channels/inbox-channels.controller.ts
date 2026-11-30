@@ -17,6 +17,7 @@ import { TestInboundMessageDto } from './dto/test-inbound-message.dto';
 import { InboundMessageIngestionService } from './services/inbound-message-ingestion.service';
 import { SimulateAgentActivationDto } from '../dto/simulate-agent-activation.dto';
 import { AgentActivationPolicyService } from '../services/agent-activation-policy.service';
+import { IgnoredInboxContactError } from '../services/ignored-inbox-contacts';
 import { LeadFlowAgentBindingReconcilerService } from '../../leadflow-agents/services/leadflow-agent-binding-reconciler.service';
 import { ReconcileDefaultBindingDto } from './dto/reconcile-default-binding.dto';
 import { InboxService } from '../inbox.service';
@@ -69,30 +70,34 @@ export class InboxChannelsController {
 
     await this.inboxService.assertChannelInContext(ctx, dto.channelId);
 
-    const result = await this.inboundIngestionService.ingest({
-      tenantId,
-      workspaceId,
-      channelId: dto.channelId,
-      channelType: dto.channelType,
-      provider: dto.provider ?? null,
-      externalThreadId: dto.externalThreadId,
-      externalMessageId: dto.externalMessageId ?? null,
-      sender: dto.sender,
-      messageType: dto.messageType,
-      content: dto.content,
-      attachments: dto.attachments ?? [],
-      occurredAt: new Date(),
-      rawPayload: dto.rawPayload ?? {
-        source: 'test-inbound-endpoint',
-      },
-      metadata: dto.metadata ?? {},
-    });
-
-    return {
-      ok: true,
-      conversationId: result.conversation.id,
-      messageId: result.message.id,
-    };
+    try {
+      const result = await this.inboundIngestionService.ingest({
+        tenantId,
+        workspaceId,
+        channelId: dto.channelId,
+        channelType: dto.channelType,
+        provider: dto.provider ?? null,
+        externalThreadId: dto.externalThreadId,
+        externalMessageId: dto.externalMessageId ?? null,
+        sender: dto.sender,
+        messageType: dto.messageType,
+        content: dto.content,
+        attachments: dto.attachments ?? [],
+        occurredAt: new Date(),
+        rawPayload: dto.rawPayload ?? {
+          source: 'test-inbound-endpoint',
+        },
+        metadata: dto.metadata ?? {},
+      });
+      return {
+        ok: true,
+        conversationId: result.conversation.id,
+        messageId: result.message.id,
+      };
+    } catch (error) {
+      if (!(error instanceof IgnoredInboxContactError)) throw error;
+      return { ok: true, ignored: true };
+    }
   }
 
   @Post('activation/simulate')

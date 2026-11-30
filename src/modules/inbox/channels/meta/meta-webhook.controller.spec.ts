@@ -1,5 +1,6 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { createHmac } from 'crypto';
+import { IgnoredInboxContactError } from '../../services/ignored-inbox-contacts';
 import { MetaChannelUnavailableError } from './services/meta-channel-resolver.service';
 import { MetaWebhookController } from './meta-webhook.controller';
 
@@ -109,6 +110,40 @@ describe('MetaWebhookController', () => {
     expect(whatsappAdapter.normalizeStatuses).toHaveBeenCalledWith(payload);
     expect(instagramAdapter.normalize).not.toHaveBeenCalled();
     expect(messengerAdapter.normalize).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges ignored WhatsApp messages and processes the rest of the webhook', async () => {
+    const payload = {
+      object: 'whatsapp_business_account',
+      entry: [{
+        id: 'waba-1',
+        changes: [{ field: 'messages', value: { metadata: { phone_number_id: 'phone-1' } } }],
+      }],
+    };
+    const request = signedRequest(payload);
+    whatsappAdapter.normalize.mockResolvedValueOnce({
+      messages: [{ externalMessageId: 'ignored' }, { externalMessageId: 'accepted' }],
+    });
+    ingestion.ingest
+      .mockRejectedValueOnce(new IgnoredInboxContactError())
+      .mockResolvedValueOnce({
+        conversation: { id: 'conversation-1' },
+        message: { id: 'message-1' },
+      });
+
+    await expect(controller.receiveWebhook(
+      request.signature,
+      { rawBody: request.rawBody } as never,
+      payload,
+    )).resolves.toMatchObject({
+      ok: true,
+      messagesProcessed: 1,
+      results: [{ externalMessageId: 'accepted' }],
+    });
+    expect(webhookLog.create).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'processed',
+      metadata: expect.objectContaining({ messagesIgnored: 1 }),
+    }));
   });
 
   it('routes Instagram messages to its adapter and canonical ingestion pipeline', async () => {

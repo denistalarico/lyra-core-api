@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import { generateKeyPairSync, sign } from 'crypto';
 import request from 'supertest';
+import { IgnoredInboxContactError } from '../../services/ignored-inbox-contacts';
 import { InboundMessageIngestionService } from '../services/inbound-message-ingestion.service';
 import { MessageStatusSyncService } from '../services/message-status-sync.service';
 import { WebhookLogService } from '../services/webhook-log.service';
@@ -148,6 +149,17 @@ describe('SMS (Telnyx) webhook — raw body integration', () => {
       expect.objectContaining({
         metadata: expect.objectContaining({ failover: true }) as unknown,
       }),
+    );
+  });
+
+  it('acknowledges an ignored SMS contact without marking the webhook as failed', async () => {
+    const body = inboundBody('Propaganda');
+    ingestion.ingest.mockRejectedValueOnce(new IgnoredInboxContactError());
+    await post('/api/inbox/channels/sms/telnyx/webhook', body, signed(body))
+      .expect(200)
+      .expect({ ok: true, status: 'ignored', reason: 'ignored_contact' });
+    expect(webhookLogs.create).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'ignored', messagesProcessed: 0 }),
     );
   });
 

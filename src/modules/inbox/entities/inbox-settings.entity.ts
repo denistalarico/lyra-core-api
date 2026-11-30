@@ -7,6 +7,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import type { InboxScopeKind } from '../inbox-company-scope';
+import type { IgnoredInboxContact } from '../services/ignored-inbox-contacts';
 
 @Entity('inbox_settings')
 @Index('idx_inbox_settings_scope', [
@@ -60,6 +61,14 @@ export class InboxSettingsEntity {
 
   @Column({ name: 'lead_rules', type: 'jsonb', default: () => "'[]'::jsonb" })
   leadRules!: Array<Record<string, unknown>>;
+
+  @Column({
+    name: 'ignored_contacts',
+    type: 'jsonb',
+    default: () => "'{}'::jsonb",
+    select: false,
+  })
+  ignoredContacts!: Record<string, IgnoredInboxContact>;
 
   @Column({ type: 'jsonb', default: () => "'{}'::jsonb" })
   metadata!: Record<string, unknown>;

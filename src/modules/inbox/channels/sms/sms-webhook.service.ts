@@ -3,6 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, IsNull, Not } from 'typeorm';
 import { InboxChannelEntity } from '../../entities/inbox-channel.entity';
 import { InboxConversationEntity } from '../../entities/inbox-conversation.entity';
+import { IgnoredInboxContactError } from '../../services/ignored-inbox-contacts';
 import { InboundMessageIngestionService } from '../services/inbound-message-ingestion.service';
 import { MessageStatusSyncService } from '../services/message-status-sync.service';
 import { WebhookLogService } from '../services/webhook-log.service';
@@ -160,6 +161,16 @@ export class SmsWebhookService {
       });
       return { ok: true, status };
     } catch (error) {
+      if (error instanceof IgnoredInboxContactError) {
+        await this.webhookLogs.create({
+          ...logBase,
+          status: 'ignored',
+          messagesProcessed: 0,
+          statusesProcessed: 0,
+          metadata: { eventId: envelope.eventId, failover: input.failover, reason: 'ignored_contact' },
+        });
+        return { ok: true, status: 'ignored', reason: 'ignored_contact' };
+      }
       await this.webhookLogs.create({
         ...logBase,
         status: 'failed',

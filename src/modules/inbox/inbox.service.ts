@@ -461,6 +461,23 @@ export class InboxService {
 
     this.applyContextualConversationScope(qb, ctx);
 
+    qb.andWhere(`NOT EXISTS (
+      SELECT 1 FROM inbox_settings AS settings
+      WHERE settings.tenant_id = conversation.tenant_id
+        AND settings.workspace_id = conversation.workspace_id
+        AND settings.scope_kind = conversation.scope_kind
+        AND settings.agency_client_id IS NOT DISTINCT FROM conversation.agency_client_id
+        AND settings.company_context_id IS NOT DISTINCT FROM conversation.company_context_id
+        AND jsonb_exists(settings.ignored_contacts, CASE
+          WHEN conversation.source IN ('whatsapp', 'sms')
+               AND btrim(conversation.external_thread_id) ~ '^[+]?[0-9(). -]+$'
+            THEN conversation.source || ':' || regexp_replace(conversation.external_thread_id, '[^0-9]', '', 'g')
+          WHEN conversation.source IN ('instagram', 'facebook_messenger')
+               AND btrim(conversation.external_thread_id) LIKE (conversation.source || ':%')
+            THEN btrim(conversation.external_thread_id)
+        END)
+    )`);
+
     if (filters.status && filters.status !== 'all') {
       qb.andWhere('conversation.status = :status', {
         status: filters.status,
@@ -606,7 +623,11 @@ export class InboxService {
     return conversation;
   }
 
-  async getConversation(ctx: RequestContext, id: string) {
+  async getConversation(
+    ctx: RequestContext,
+    id: string,
+    options?: { enrichProfile?: boolean },
+  ) {
     const qb = this.conversationsRepository
       .createQueryBuilder('conversation')
       .where('conversation.tenant_id = :tenantId', { tenantId: ctx.tenantId })
@@ -623,6 +644,7 @@ export class InboxService {
       throw new NotFoundException('Inbox conversation not found.');
     }
 
+    if (options?.enrichProfile === false) return conversation;
     await this.facebookMessengerContactEnrichmentService.enrichMissingProfiles([
       conversation,
     ]);

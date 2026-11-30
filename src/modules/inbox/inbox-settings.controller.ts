@@ -1,5 +1,8 @@
 import { ClientAreaExposed } from '../client-area/client-area.decorators';
-import { Body, Controller, Get, Patch, UseGuards } from '@nestjs/common';
+import {
+  Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, UseGuards,
+} from '@nestjs/common';
+import { IsIn, IsString, Matches, MaxLength } from 'class-validator';
 import { RequestContextData } from '../../common/context/request-context.decorator';
 import type { RequestContext } from '../../common/context/request-context.interface';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -11,12 +14,76 @@ import {
 } from '../permissions';
 import { PatchInboxSettingsDto } from './dto/patch-inbox-settings.dto';
 import { InboxSettingsService } from './inbox-settings.service';
+import { InboxService } from './inbox.service';
+import { ignoredInboxPhoneChannels } from './services/ignored-inbox-contacts';
+
+class IgnoreInboxPhoneDto {
+  @IsIn(ignoredInboxPhoneChannels)
+  channel!: (typeof ignoredInboxPhoneChannels)[number];
+
+  @IsString()
+  @MaxLength(40)
+  @Matches(/^\s*\+?[0-9(). -]+\s*$/, {
+    message: 'Informe um número com código do país e DDD.',
+  })
+  number!: string;
+}
 
 @Controller('inbox/settings')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @RequireProductEntitlement('leadflow')
 export class InboxSettingsController {
-  constructor(private readonly inboxSettingsService: InboxSettingsService) {}
+  constructor(
+    private readonly inboxSettingsService: InboxSettingsService,
+    private readonly inboxService: InboxService,
+  ) {}
+
+  @Get('ignored-contacts')
+  @RequirePermission('leadflow.settings.general.view.admin')
+  listIgnoredContacts(@RequestContextData() ctx: RequestContext) {
+    return this.inboxSettingsService.listIgnoredContacts(ctx);
+  }
+
+  @Post('ignored-contacts')
+  @RequirePermission('leadflow.settings.general.update.admin')
+  ignorePhoneContact(
+    @RequestContextData() ctx: RequestContext,
+    @Body() dto: IgnoreInboxPhoneDto,
+  ) {
+    return this.inboxSettingsService.ignoreContact(ctx, dto.channel, dto.number);
+  }
+
+  @Post('ignored-contacts/conversation/:id')
+  @RequirePermission('leadflow.settings.general.update.admin')
+  @RequireAnyPermission(
+    'leadflow.inbox.conversation.view.assigned',
+    'leadflow.inbox.conversation.view.client',
+    'leadflow.inbox.conversation.view.all',
+  )
+  async ignoreConversationContact(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    const conversation = await this.inboxService.getConversation(ctx, id, { enrichProfile: false });
+    const username = conversation.metadata?.username;
+    return this.inboxSettingsService.ignoreContact(
+      ctx,
+      conversation.source,
+      conversation.externalThreadId,
+      typeof username === 'string' && username.trim()
+        ? `@${username.trim().replace(/^@/, '')}`
+        : conversation.title,
+    );
+  }
+
+  @Delete('ignored-contacts/:key')
+  @RequirePermission('leadflow.settings.general.update.admin')
+  removeIgnoredContact(
+    @RequestContextData() ctx: RequestContext,
+    @Param('key') key: string,
+  ) {
+    return this.inboxSettingsService.removeIgnoredContact(ctx, key);
+  }
 
   @ClientAreaExposed('leadflow_inbox')
   @Get()

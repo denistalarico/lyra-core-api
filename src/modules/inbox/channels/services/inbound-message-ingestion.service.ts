@@ -26,6 +26,11 @@ import { AgentActivationPolicyService } from '../../services/agent-activation-po
 import { ContactRelationshipResolver } from '../../services/contact-relationship.resolver';
 import { InboxRuntimeConfigService } from '../../runtime/inbox-runtime-config.service';
 import {
+  identifyIgnoredInboxContact,
+  IgnoredInboxContactError,
+  readIgnoredInboxContacts,
+} from '../../services/ignored-inbox-contacts';
+import {
   classifySmsKeyword,
   clearLeadFlowOutboundOptOut,
   isExplicitLeadFlowOptOut,
@@ -102,12 +107,19 @@ export class InboundMessageIngestionService {
           tenantId: input.tenantId,
           workspaceId: input.workspaceId,
         });
-      const internalContact = await this.findInternalContact(manager, input);
       // SMS carrier keywords (D-IX-8): STOP & co. record the opt-out, START
       // lifts it and HELP gets the channel's help text. None of them is a
       // conversation for the agent to answer.
       const smsKeyword: SmsKeyword | null =
         input.channelType === 'sms' ? classifySmsKeyword(input.content) : null;
+      const sender = identifyIgnoredInboxContact(input.channelType, input.externalThreadId);
+      const ignoredContact = Boolean(
+        sender && Object.hasOwn(await readIgnoredInboxContacts(manager, channel), sender.key),
+      );
+      if (ignoredContact && smsKeyword === null) {
+        throw new IgnoredInboxContactError();
+      }
+      const internalContact = await this.findInternalContact(manager, input);
       const explicitOptOut =
         isExplicitLeadFlowOptOut(input.content) || smsKeyword === 'opt_out';
       const qualification = internalContact
@@ -146,7 +158,14 @@ export class InboundMessageIngestionService {
             qualificationStatus: qualification.status,
           })
         : undefined;
-      const activation = this.activationPolicy
+      const activation = ignoredContact
+        ? {
+            wouldActivate: false,
+            policyVersion: 0,
+            reasonCode: 'ignored_contact',
+            exclusions: ['ignored_contact'],
+          }
+        : this.activationPolicy
         ? await this.activationPolicy.evaluate({
             tenantId: input.tenantId,
             workspaceId: input.workspaceId,
@@ -473,10 +492,11 @@ export class InboundMessageIngestionService {
         channel,
         deduplicated: false,
         smsKeyword,
+        ignoredContact,
       };
     });
 
-    if (!result.deduplicated) {
+    if (!result.deduplicated && !result.ignoredContact) {
       void this.notificationPublisher.publishInboundMessage(result);
     }
     return result;

@@ -7,6 +7,7 @@ import { InboxMediaAssetEntity } from '../../entities/inbox-media-asset.entity';
 import { InboxMessageEntity } from '../../entities/inbox-message.entity';
 import { InboxProcessingBatchEntity } from '../../entities/inbox-processing-batch.entity';
 import { InboxSettingsEntity } from '../../entities/inbox-settings.entity';
+import { IgnoredInboxContactError } from '../../services/ignored-inbox-contacts';
 import { InboundMessageIngestionService } from './inbound-message-ingestion.service';
 import type { NormalizedInboundMessage } from '../types/normalized-inbound-message';
 
@@ -14,6 +15,7 @@ function createHarness(
   internalContact = false,
   activationPolicy?: { evaluate: jest.Mock },
 ) {
+  const settingsRepository = { findOne: jest.fn().mockResolvedValue(null) };
   const state: {
     conversation: Record<string, any> | null;
     messages: Array<Record<string, any>>;
@@ -106,7 +108,7 @@ function createHarness(
           }),
         };
       if (entity === InboxSettingsEntity)
-        return { findOne: jest.fn().mockResolvedValue(null) };
+        return settingsRepository;
       if (entity === ContactEntity) return { createQueryBuilder: () => chain };
       if (entity === InboxMediaAssetEntity) return baseRepository;
       if (
@@ -125,6 +127,7 @@ function createHarness(
   };
   return {
     state,
+    settingsRepository,
     service: new InboundMessageIngestionService(
       dataSource as never,
       notification as never,
@@ -152,6 +155,72 @@ function message(externalMessageId: string): NormalizedInboundMessage {
 }
 
 describe('InboundMessageIngestionService durable invariants', () => {
+  it.each([
+    ['whatsapp', '+55 (11) 99999-9999', 'whatsapp:5511999999999'],
+    ['sms', '+15550001111', 'sms:15550001111'],
+    ['instagram', 'instagram:profile-1:sender-1', 'instagram:profile-1:sender-1'],
+    ['facebook_messenger', 'facebook_messenger:page-1:sender-1', 'facebook_messenger:page-1:sender-1'],
+  ] as const)('discards ignored %s contacts in the channel scope before side effects', async (channelType, externalThreadId, key) => {
+    const activation = { evaluate: jest.fn() };
+    const harness = createHarness(false, activation);
+    harness.settingsRepository.findOne.mockResolvedValue({
+      ignoredContacts: { [key]: { key, channel: channelType, label: '@old-name' } },
+    });
+
+    const input = { ...message('ignored'), channelType, externalThreadId };
+    input.sender.username = 'new-name';
+    await expect(harness.service.ingest(input)).rejects.toBeInstanceOf(
+      IgnoredInboxContactError,
+    );
+    expect(harness.settingsRepository.findOne).toHaveBeenCalledWith({
+      select: { ignoredContacts: true },
+      where: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        agencyClientId: expect.objectContaining({ _type: 'isNull' }),
+        companyContextId: expect.objectContaining({ _type: 'isNull' }),
+        scopeKind: 'agency',
+      },
+    });
+    expect(harness.state).toEqual({ conversation: null, messages: [], batches: [] });
+    expect(activation.evaluate).not.toHaveBeenCalled();
+    expect(harness.notification.publishInboundMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps social sender IDs isolated by the receiving account', async () => {
+    const harness = createHarness();
+    const key = 'instagram:profile-1:sender-1';
+    harness.settingsRepository.findOne.mockResolvedValue({
+      ignoredContacts: { [key]: { key, channel: 'instagram', label: '@contato' } },
+    });
+    await harness.service.ingest({
+      ...message('ig.accepted'),
+      channelType: 'instagram',
+      externalThreadId: 'instagram:profile-2:sender-1',
+    });
+    expect(harness.state.messages).toHaveLength(1);
+  });
+
+  it('preserves SMS carrier opt-out from an ignored contact without notifying or activating', async () => {
+    const activation = { evaluate: jest.fn() };
+    const harness = createHarness(false, activation);
+    const key = 'sms:15550001111';
+    harness.settingsRepository.findOne.mockResolvedValue({
+      ignoredContacts: { [key]: { key, channel: 'sms', label: '+15550001111' } },
+    });
+    const result = await harness.service.ingest({
+      ...message('sms.stop'),
+      channelType: 'sms',
+      externalThreadId: '+15550001111',
+      content: 'STOP',
+    });
+    expect(result.smsKeyword).toBe('opt_out');
+    expect(result.conversation.aiEnabled).toBe(false);
+    expect(harness.state.batches).toHaveLength(0);
+    expect(activation.evaluate).not.toHaveBeenCalled();
+    expect(harness.notification.publishInboundMessage).not.toHaveBeenCalled();
+  });
+
   it('deduplicates provider retries before creating message, batch, or notification', async () => {
     const harness = createHarness();
     await harness.service.ingest(message('wamid.same'));
