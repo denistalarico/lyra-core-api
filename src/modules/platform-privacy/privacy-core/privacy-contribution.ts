@@ -182,6 +182,31 @@ export const CONTRIBUTION_SOURCE_POLICIES: ReadonlyMap<
   ].map((policy) => [policy.sourceKey, policy]),
 );
 
+/**
+ * The cohort axes a `benchmark_cohort_v1` dimension may carry
+ * (`v1|bm|p=meta|d[|c]`): system business mode, ad provider (origin), canonical
+ * campaign destination and — for money metrics only — currency.
+ */
+export const CONTRIBUTION_DIMENSION_CATEGORIES = [
+  'business_mode_dimension',
+  'ad_provider_dimension',
+  'campaign_destination_dimension',
+  'currency_dimension',
+] as const;
+
+/**
+ * PRIV-03 — what the contribution notice must list, derived from the closed
+ * registry above: every allowlisted metric of every source plus the cohort
+ * axes. The current notice's `categories` must equal this set exactly
+ * (`privacy-notice-texts.spec.ts`).
+ */
+export const CONTRIBUTION_NOTICE_CATEGORIES: readonly string[] = [
+  ...[...CONTRIBUTION_SOURCE_POLICIES.values()].flatMap(
+    (policy) => policy.metricKeys,
+  ),
+  ...CONTRIBUTION_DIMENSION_CATEGORIES,
+];
+
 export type ContributionRowCandidate = {
   observedOn: unknown;
   metricKey: unknown;
@@ -315,7 +340,15 @@ export async function loadContributionSummary(
   };
 }
 
-/** Retention days from env, bounded; the default is the notice's 90 days. */
+/**
+ * Retention days from env, bounded. PRIV-03: the notice states "até 90 dias",
+ * so the configuration may only SHORTEN retention (7–90). A value above the
+ * stated maximum would make the notice in force materially wrong; it falls
+ * back to the default instead of being honoured.
+ */
+export const MAX_CONTRIBUTION_RETENTION_DAYS =
+  DEFAULT_CONTRIBUTION_RETENTION_DAYS;
+
 export function contributionRetentionDays(
   env: Record<string, string | undefined> = process.env,
 ): number {
@@ -323,7 +356,9 @@ export function contributionRetentionDays(
     env.LEADFLOW_PRODUCT_TELEMETRY_RETENTION_DAYS ??
       DEFAULT_CONTRIBUTION_RETENTION_DAYS,
   );
-  return Number.isInteger(parsed) && parsed >= 7 && parsed <= 365
+  return Number.isInteger(parsed) &&
+    parsed >= 7 &&
+    parsed <= MAX_CONTRIBUTION_RETENTION_DAYS
     ? parsed
     : DEFAULT_CONTRIBUTION_RETENTION_DAYS;
 }

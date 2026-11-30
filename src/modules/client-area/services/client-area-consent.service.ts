@@ -21,12 +21,12 @@ import {
   planPrivacyDecision,
   PLATFORM_ESSENTIAL_PURPOSE,
   privacyDecisionError,
+  privacyActorNameResolver,
   privacyErrorCode,
   resolvePrivacyAuthority,
   toPrivacyHistoryEvent,
   type PrivacyAuthority,
   type PrivacyCompanyScope,
-  type PrivacyPurposeView,
 } from '../../platform-privacy/privacy-core';
 import { ClientAreaMembershipEntity } from '../entities/client-area-membership.entity';
 import type {
@@ -151,6 +151,10 @@ export class ClientAreaConsentService {
         scope,
         authority: this.authority(context),
         actorSurface: 'client_area',
+        resolveActorNames: privacyActorNameResolver(
+          this.db.manager,
+          scope.tenantId,
+        ),
       }),
       // PRIV-02: same contribution read model as the Agency, same company.
       loadContributionSummary(
@@ -159,34 +163,11 @@ export class ClientAreaConsentService {
         contributionRetentionDays(),
       ),
     ]);
-    const privacy = { ...overview, contribution };
-    const toLegacyPurpose = (view: PrivacyPurposeView) => ({
-      purposeKey: view.purposeKey,
-      essential: view.kind === 'essential',
-      notice: view.notice
-        ? {
-            id: view.notice.id,
-            version: view.notice.version,
-            title: view.notice.title,
-            body: view.notice.body,
-            contentHash: view.notice.contentHash,
-            legalReviewStatus: view.notice.legalReviewStatus,
-          }
-        : null,
-      status: view.lastDecision?.status ?? 'not_configured',
-      state: view.state,
-      noticeVersion: view.lastDecision?.noticeVersion ?? null,
-      allowedOperations: view.allowedOperations,
-    });
+    // PRIV-03: the legacy `purposes` list was removed — every Client Area
+    // screen now reads the shared `privacy` contract (same as the Agency).
     return {
       consent: await this.state(scope, context.role === 'client_owner'),
-      // Backward-compatible list: decidable canonical purposes (an unavailable
-      // purpose such as model learning is not offered) + legacy history.
-      purposes: [
-        ...privacy.purposes.filter((purpose) => purpose.available),
-        ...privacy.legacyPurposes,
-      ].map(toLegacyPurpose),
-      privacy,
+      privacy: { ...overview, contribution },
     };
   }
 
@@ -197,7 +178,16 @@ export class ClientAreaConsentService {
       page,
       limit,
     );
-    return { events: rows.map(toPrivacyHistoryEvent), total, page, limit };
+    const names = await privacyActorNameResolver(
+      this.db.manager,
+      context.tenantId,
+    )(rows.map((row) => row.actorUserId));
+    return {
+      events: rows.map((row) => toPrivacyHistoryEvent(row, names)),
+      total,
+      page,
+      limit,
+    };
   }
 
   async decide(context: ClientAreaContext, input: ClientAreaConsentDecision) {

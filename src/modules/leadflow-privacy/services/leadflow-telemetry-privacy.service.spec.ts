@@ -247,8 +247,10 @@ describe('LeadFlowTelemetryPrivacyService', () => {
     // Facts older than 90 days are removed…
     expect(fixture.dailyFacts.delete).toHaveBeenCalledTimes(1);
     const [where] = fixture.dailyFacts.delete.mock.calls[0] as [
-      { observedOn: { _value: string } },
+      { observedOn: { _type: string; _value: string } },
     ];
+    // PRIV-03: the day that reached 90 days goes too ("até 90 dias").
+    expect(where.observedOn._type).toBe('lessThanOrEqual');
     expect(where.observedOn._value).toBe('2026-08-31');
     // …and identity links without facts that are locked or inactive.
     const [query, params] = fixture.dataSource.query.mock.calls[0] as [

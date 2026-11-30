@@ -7,3 +7,5 @@ export * from './privacy-decision';
 export * from './privacy-decision.store';
 export * from './privacy-overview';
 export * from './privacy-contribution';
+export * from './privacy-actor-names';
+export * from './privacy-legal-references';

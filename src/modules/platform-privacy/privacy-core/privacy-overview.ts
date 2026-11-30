@@ -30,6 +30,13 @@ import {
   PLATFORM_PRODUCT_IMPROVEMENT_PURPOSE,
   type PrivacyPurposeDefinition,
 } from './privacy-purposes';
+import type { PrivacyActorNameResolver } from './privacy-actor-names';
+import {
+  privacyExperience,
+  privacyLegalReferences,
+  type PrivacyExperience,
+  type PrivacyLegalReferences,
+} from './privacy-legal-references';
 import type { PrivacyCompanyScope } from './privacy-scope';
 import { derivePrivacyState, type PrivacyDecisionState } from './privacy-state';
 
@@ -51,6 +58,9 @@ export type PrivacyNoticeView = {
   title: string;
   body: string;
   contentHash: string;
+  /** Technical categories the notice authorizes (empty for the essential one). */
+  categories: string[];
+  retentionDays: number;
   legalReviewStatus: string;
   /** True only for `approved`. `provisional`/`pending` are never shown as approved. */
   legallyApproved: boolean;
@@ -74,6 +84,8 @@ export type PrivacyPurposeView = {
     occurredAt: string;
     actorSurface: 'agency' | 'client_area' | 'system';
     actorCapacity: string | null;
+    /** Display name only (PRIV-03); never the user id. */
+    actorName: string | null;
     noticeVersion: number | null;
   } | null;
   allowedOperations: Record<PrivacyOperation, boolean>;
@@ -102,6 +114,10 @@ export type PrivacyOverview = {
   purposes: PrivacyPurposeView[];
   /** Legacy purposes with history in this company: read-only, withdrawable. */
   legacyPurposes: PrivacyPurposeView[];
+  /** PRIV-03 rollout of the shared Wizard (off unless explicitly enabled). */
+  experience: PrivacyExperience;
+  /** Legal documents and privacy channel, with their real publication state. */
+  legal: PrivacyLegalReferences;
 };
 
 function noticeView(
@@ -116,6 +132,8 @@ function noticeView(
     title: notice.title,
     body: notice.body,
     contentHash: notice.contentHash,
+    categories: [...(notice.categories ?? [])],
+    retentionDays: notice.retentionDays,
     legalReviewStatus: notice.legalReviewStatus,
     legallyApproved: isNoticeLegallyApproved(notice.legalReviewStatus),
     acceptanceEligible: isNoticeLegallyEligible(notice.legalReviewStatus, env),
@@ -132,6 +150,7 @@ export async function buildPurposeView(input: {
   actorSurface: 'agency' | 'client_area';
   now?: Date;
   env?: Record<string, string | undefined>;
+  resolveActorNames?: PrivacyActorNameResolver;
 }): Promise<PrivacyPurposeView> {
   const [notice, history] = await Promise.all([
     findCurrentPrivacyNotice(input.notices, input.purpose.key, input.now),
@@ -139,6 +158,10 @@ export async function buildPurposeView(input: {
   ]);
   const state = derivePrivacyState(history, notice);
   const latest = history[0] ?? null;
+  const actorNames =
+    latest?.actorUserId && input.resolveActorNames
+      ? await input.resolveActorNames([latest.actorUserId])
+      : {};
   const allowedOperations = Object.fromEntries(
     PRIVACY_OPERATIONS.map((operation) => {
       if (operation === 'request_erasure')
@@ -186,6 +209,9 @@ export async function buildPurposeView(input: {
           occurredAt: latest.occurredAt.toISOString(),
           actorSurface: latest.actorSurface,
           actorCapacity: latest.actorCapacity ?? null,
+          actorName: latest.actorUserId
+            ? (actorNames[latest.actorUserId] ?? null)
+            : null,
           noticeVersion: latest.noticeVersion,
         }
       : null,
@@ -201,6 +227,7 @@ export async function buildPrivacyOverview(input: {
   actorSurface: 'agency' | 'client_area';
   now?: Date;
   env?: Record<string, string | undefined>;
+  resolveActorNames?: PrivacyActorNameResolver;
 }): Promise<PrivacyOverview> {
   const view = (key: string) =>
     buildPurposeView({ ...input, purpose: getPrivacyPurpose(key)! });
@@ -236,5 +263,7 @@ export async function buildPrivacyOverview(input: {
     },
     purposes,
     legacyPurposes: legacy.filter((purpose) => purpose.lastDecision !== null),
+    experience: privacyExperience(input.env),
+    legal: privacyLegalReferences(input.env),
   };
 }

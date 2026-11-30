@@ -103,7 +103,6 @@ const OPERATIONAL_DOMAINS: VisibilityDomainPolicy[] = [
       'leadflow/agency/settings',
       'leadflow/business-modes',
       'leadflow/briefing',
-      'leadflow/privacy/telemetry',
       // SMTP smoke test, gated by leadflow.settings.integrations.manage.admin.
       'email',
     ],

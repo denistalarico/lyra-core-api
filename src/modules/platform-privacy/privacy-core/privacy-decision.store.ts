@@ -127,19 +127,25 @@ export async function appendPrivacyDecision(
   );
 }
 
-/** Public shape of one history row — identical on every surface. */
-export function toPrivacyHistoryEvent(row: LeadFlowTelemetryConsentEntity) {
+/**
+ * Public shape of one history row — identical on every surface. PRIV-03
+ * minimisation: the responsible person is shown by display name; the user id,
+ * the notice id and the content hash stay on the server (the version
+ * identifies the document the decision referred to).
+ */
+export function toPrivacyHistoryEvent(
+  row: LeadFlowTelemetryConsentEntity,
+  actorNames: Record<string, string> = {},
+) {
   return {
     id: row.id,
     purposeKey: row.purposeKey,
     status: row.status,
     reasonCode: row.reasonCode,
-    actorUserId: row.actorUserId,
     actorSurface: row.actorSurface,
     actorCapacity: row.actorCapacity ?? null,
-    noticeId: row.noticeId,
+    actorName: row.actorUserId ? (actorNames[row.actorUserId] ?? null) : null,
     noticeVersion: row.noticeVersion,
-    noticeContentHash: row.noticeContentHash,
     occurredAt: row.occurredAt.toISOString(),
   };
 }

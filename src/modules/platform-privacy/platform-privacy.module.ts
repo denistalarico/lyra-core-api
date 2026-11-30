@@ -17,7 +17,6 @@ import { LeadFlowPrivacyModule } from '../leadflow-privacy';
 import { LeadFlowTelemetryConsentNoticeEntity } from '../leadflow-privacy/entities';
 import { PermissionsModule } from '../permissions';
 import { PlatformPrivacyCenterController } from './platform-privacy-center.controller';
-import { PlatformPrivacyController } from './platform-privacy.controller';
 import { PlatformTelemetryNoticeSeedService } from './services/platform-telemetry-notice-seed.service';
 
 @Module({
@@ -26,7 +25,9 @@ import { PlatformTelemetryNoticeSeedService } from './services/platform-telemetr
     LeadFlowPrivacyModule,
     TypeOrmModule.forFeature([LeadFlowTelemetryConsentNoticeEntity], 'agency'),
   ],
-  controllers: [PlatformPrivacyController, PlatformPrivacyCenterController],
+  // PRIV-03: `/platform/privacy/telemetry*` (S1.4.8) was removed; the
+  // unified center below is the only Agency privacy API.
+  controllers: [PlatformPrivacyCenterController],
   providers: [PlatformTelemetryNoticeSeedService],
   exports: [PlatformTelemetryNoticeSeedService],
 })

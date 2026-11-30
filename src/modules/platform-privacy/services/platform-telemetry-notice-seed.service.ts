@@ -50,6 +50,18 @@ import {
   platformTelemetryNoticeV1ContentHash,
   platformTelemetryNoticeV2ContentHash,
 } from '../platform-telemetry-purpose';
+import {
+  noticeBodyContentHash,
+  PLATFORM_CONTRIBUTION_NOTICE_V4_BODY,
+  PLATFORM_CONTRIBUTION_NOTICE_V4_CATEGORIES,
+  PLATFORM_CONTRIBUTION_NOTICE_V4_MIN_COMPANIES,
+  PLATFORM_CONTRIBUTION_NOTICE_V4_RETENTION_DAYS,
+  PLATFORM_CONTRIBUTION_NOTICE_V4_TITLE,
+  PLATFORM_CONTRIBUTION_NOTICE_V4_VERSION,
+  PLATFORM_ESSENTIAL_NOTICE_V2_BODY,
+  PLATFORM_ESSENTIAL_NOTICE_V2_TITLE,
+  PLATFORM_ESSENTIAL_NOTICE_V2_VERSION,
+} from '../privacy-notice-texts';
 
 const V1_VERSION = 1;
 const V1_RETENTION_DAYS = 90;
@@ -101,6 +113,19 @@ export class PlatformTelemetryNoticeSeedService implements OnApplicationBootstra
       if (platformEssential.action === 'created') {
         this.logger.log(
           `Seeded ${PLATFORM_ESSENTIAL_PURPOSE_KEY} v${PLATFORM_ESSENTIAL_NOTICE_VERSION}.`,
+        );
+      }
+
+      // PRIV-03 — the shared notices the Wizard presents. New versions; the
+      // earlier ones above stay seeded, unchanged, as history.
+      const essentialV2 = await this.seedPlatformEssentialNoticeV2();
+      const contributionV4 = await this.seedContributionNoticeV4();
+      if (
+        essentialV2.action === 'created' ||
+        contributionV4.action === 'created'
+      ) {
+        this.logger.log(
+          `Seeded PRIV-03 notices (${PLATFORM_ESSENTIAL_PURPOSE_KEY} v${PLATFORM_ESSENTIAL_NOTICE_V2_VERSION}, ${PLATFORM_PRODUCT_TELEMETRY_PURPOSE} v${PLATFORM_CONTRIBUTION_NOTICE_V4_VERSION}).`,
         );
       }
     } catch (error) {
@@ -196,6 +221,43 @@ export class PlatformTelemetryNoticeSeedService implements OnApplicationBootstra
       retentionDays: 365,
       kAnonymityThreshold: 5,
       legalReviewStatus: 'pending',
+    });
+  }
+
+  /**
+   * PRIV-03 — shared essential notice (LeadFlow + Social), editorial base under
+   * legal review. `provisional`: acceptable only in an isolated non-production
+   * environment that opts in; never in production (`isNoticeLegallyEligible`).
+   */
+  async seedPlatformEssentialNoticeV2(): Promise<PlatformTelemetryNoticeSeedResult> {
+    return this.seedVersion({
+      purposeKey: PLATFORM_ESSENTIAL_PURPOSE_KEY,
+      version: PLATFORM_ESSENTIAL_NOTICE_V2_VERSION,
+      title: PLATFORM_ESSENTIAL_NOTICE_V2_TITLE,
+      body: PLATFORM_ESSENTIAL_NOTICE_V2_BODY,
+      contentHash: noticeBodyContentHash(PLATFORM_ESSENTIAL_NOTICE_V2_BODY),
+      categories: [],
+      retentionDays: 365,
+      kAnonymityThreshold: PLATFORM_CONTRIBUTION_NOTICE_V4_MIN_COMPANIES,
+      legalReviewStatus: 'provisional',
+    });
+  }
+
+  /**
+   * PRIV-03 — contribution notice v4: categories = the PRIV-02 allowlists
+   * (automation metrics included), real disclosure parameters, 90-day
+   * retention, commercial use of statistical products. `provisional`.
+   */
+  async seedContributionNoticeV4(): Promise<PlatformTelemetryNoticeSeedResult> {
+    return this.seedVersion({
+      version: PLATFORM_CONTRIBUTION_NOTICE_V4_VERSION,
+      title: PLATFORM_CONTRIBUTION_NOTICE_V4_TITLE,
+      body: PLATFORM_CONTRIBUTION_NOTICE_V4_BODY,
+      contentHash: noticeBodyContentHash(PLATFORM_CONTRIBUTION_NOTICE_V4_BODY),
+      categories: PLATFORM_CONTRIBUTION_NOTICE_V4_CATEGORIES,
+      retentionDays: PLATFORM_CONTRIBUTION_NOTICE_V4_RETENTION_DAYS,
+      kAnonymityThreshold: PLATFORM_CONTRIBUTION_NOTICE_V4_MIN_COMPANIES,
+      legalReviewStatus: 'provisional',
     });
   }
 

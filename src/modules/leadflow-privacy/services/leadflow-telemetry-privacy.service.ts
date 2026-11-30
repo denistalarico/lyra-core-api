@@ -12,7 +12,7 @@ import {
   EntityManager,
   FindOptionsWhere,
   IsNull,
-  LessThan,
+  LessThanOrEqual,
   Repository,
 } from 'typeorm';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
@@ -67,6 +67,7 @@ import {
   loadPrivacyHistory,
   lockPrivacyScope,
   planPrivacyDecision,
+  privacyActorNameResolver,
   privacyDecisionError,
   privacyScopeFromRequestContext,
   resolvePrivacyAuthority,
@@ -447,6 +448,10 @@ export class LeadFlowTelemetryPrivacyService {
         scope: scope.company,
         authority: this.authorityFor(ctx, scope),
         actorSurface: 'agency',
+        resolveActorNames: privacyActorNameResolver(
+          this.dataSource.manager,
+          scope.tenantId,
+        ),
       }),
       loadContributionSummary(
         this.dataSource.manager,
@@ -466,7 +471,16 @@ export class LeadFlowTelemetryPrivacyService {
       page,
       limit,
     );
-    return { events: rows.map(toPrivacyHistoryEvent), total, page, limit };
+    const names = await privacyActorNameResolver(
+      this.dataSource.manager,
+      scope.tenantId,
+    )(rows.map((row) => row.actorUserId));
+    return {
+      events: rows.map((row) => toPrivacyHistoryEvent(row, names)),
+      total,
+      page,
+      limit,
+    };
   }
 
   /**
@@ -973,8 +987,12 @@ export class LeadFlowTelemetryPrivacyService {
     try {
       const cutoff = new Date(now);
       cutoff.setUTCDate(cutoff.getUTCDate() - contributionRetentionDays());
+      // PRIV-03: retention is counted from the reference day and the notice
+      // states "até 90 dias". The day that reached the limit is removed too
+      // (`<=`), so even with the 6-hour cadence no fact outlives 90 days after
+      // the end of its reference day.
       const deleted = await this.dailyFacts.delete({
-        observedOn: LessThan(cutoff.toISOString().slice(0, 10)),
+        observedOn: LessThanOrEqual(cutoff.toISOString().slice(0, 10)),
       });
       if (deleted.affected) {
         this.logger.log(

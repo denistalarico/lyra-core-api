@@ -8,7 +8,6 @@ import {
   LeadFlowTelemetryIdentityLinkEntity,
 } from './entities';
 import { PermissionsModule } from '../permissions';
-import { LeadFlowPrivacyController } from './leadflow-privacy.controller';
 import { LeadFlowTelemetryPrivacyService } from './services/leadflow-telemetry-privacy.service';
 import { TelemetryContributionRegistry } from './services/telemetry-contribution.port';
 
@@ -26,7 +25,9 @@ import { TelemetryContributionRegistry } from './services/telemetry-contribution
       'agency',
     ),
   ],
-  controllers: [LeadFlowPrivacyController],
+  // PRIV-03: the experimental `/leadflow/privacy/telemetry*` routes were
+  // removed (no consumer left); the shared API is `/platform/privacy`.
+  controllers: [],
   providers: [LeadFlowTelemetryPrivacyService, TelemetryContributionRegistry],
   // The registry is exported so a contributing domain can import this module
   // and register itself. The arrow points into privacy, never out of it.

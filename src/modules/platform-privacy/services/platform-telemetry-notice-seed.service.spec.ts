@@ -107,6 +107,9 @@ describe('PlatformTelemetryNoticeSeedService', () => {
         `${CLIENT_AREA_ESSENTIAL_PURPOSE_KEY}:v2`,
         // PRIV-01 canonical essential notice, seeded `pending`.
         'platform_essential_processing:v1',
+        // PRIV-03 shared notices, seeded `provisional`.
+        'platform_essential_processing:v2',
+        `${PLATFORM_PRODUCT_TELEMETRY_PURPOSE}:v4`,
       ]);
     });
   });

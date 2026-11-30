@@ -5,6 +5,7 @@
 // and `LessThanOrEqual()`, so a missing scope filter shows up as a wrong row —
 // the failure mode these tests exist to catch.
 
+import { AgencyUserProfileEntity } from '../../agency/entities/agency-settings.entities';
 import {
   BadRequestException,
   ConflictException,
@@ -711,6 +712,8 @@ describe('PRIV-01 — unified privacy foundations', () => {
           LeadFlowTelemetryConsentEntity,
           LeadFlowTelemetryIdentityLinkEntity,
           ClientAreaMembershipEntity,
+          // PRIV-03: read-only lookup of the responsible person's display name.
+          AgencyUserProfileEntity,
         ].includes(entity as never),
       ),
     ).toBe(true);
@@ -883,11 +886,13 @@ describe('PRIV-01 — unified privacy foundations', () => {
       unavailableReason: 'governance_not_implemented',
     });
     expect(learning.allowedOperations.accept).toBe(false);
-    // Not offered at all in the Client Area's legacy list.
+    // The Client Area reads the same contract: unavailable, never acceptable.
     const client = await w.clientArea.get(clientCtx());
-    expect(client.purposes.map((purpose) => purpose.purposeKey)).not.toContain(
-      PLATFORM_MODEL_LEARNING_PURPOSE,
-    );
+    expect(
+      client.privacy.purposes.find(
+        (purpose) => purpose.purposeKey === PLATFORM_MODEL_LEARNING_PURPOSE,
+      ),
+    ).toMatchObject({ available: false, allowedOperations: { accept: false } });
     expect(w.consents.rows).toHaveLength(0);
   });
 
