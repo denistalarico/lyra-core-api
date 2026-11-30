@@ -107,9 +107,13 @@ describe('PlatformTelemetryNoticeSeedService', () => {
         `${CLIENT_AREA_ESSENTIAL_PURPOSE_KEY}:v2`,
         // PRIV-01 canonical essential notice, seeded `pending`.
         'platform_essential_processing:v1',
-        // PRIV-03 shared notices, seeded `provisional`.
+        // PRIV-03 essential v2, seeded `provisional` (history).
         'platform_essential_processing:v2',
+        // PRIV-D21 approved set (contribution v4 created approved here,
+        // promoted in place where it already exists).
+        'platform_essential_processing:v3',
         `${PLATFORM_PRODUCT_TELEMETRY_PURPOSE}:v4`,
+        'platform_marketing_communications_v1:v1',
       ]);
     });
   });

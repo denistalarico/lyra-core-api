@@ -12,6 +12,13 @@ export const PLATFORM_ESSENTIAL_PURPOSE = 'platform_essential_processing';
 export const PLATFORM_PRODUCT_IMPROVEMENT_PURPOSE =
   'platform_product_improvement_v1';
 export const PLATFORM_MODEL_LEARNING_PURPOSE = 'platform_model_learning_v1';
+/**
+ * Opt-in to receive Lyra/Talarico Labs marketing (30/11/2026). Independent of
+ * the contribution: it only records the company's decision; any marketing
+ * sender must check it (and still offer unsubscribe in every message).
+ */
+export const PLATFORM_MARKETING_COMMUNICATIONS_PURPOSE =
+  'platform_marketing_communications_v1';
 
 /** Superseded by `platform_essential_processing` (PRIV-D02/D03). */
 export const LEGACY_CLIENT_AREA_ESSENTIAL_PURPOSE =
@@ -45,6 +52,14 @@ const definitions: PrivacyPurposeDefinition[] = [
   },
   {
     key: PLATFORM_PRODUCT_IMPROVEMENT_PURPOSE,
+    kind: 'optional',
+    canonical: true,
+    acceptsNewAcceptance: true,
+    unavailableReason: null,
+    supersededBy: null,
+  },
+  {
+    key: PLATFORM_MARKETING_COMMUNICATIONS_PURPOSE,
     kind: 'optional',
     canonical: true,
     acceptsNewAcceptance: true,

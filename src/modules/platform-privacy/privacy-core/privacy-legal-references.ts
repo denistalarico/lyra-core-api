@@ -1,16 +1,15 @@
 // PRIV-03 — legal references and rollout of the shared privacy experience.
 //
-// Documents: only pages that actually exist are linked. Today the public site
-// (`apps/lyra-public-web`) serves `/terms/` and `/privacy/` rendered from the
-// en-US drafts in `docs/legal/public-site/`; the pt-BR versions are NOT
-// published and NO document is legally approved. The UI must say so — the
-// links are never presented as approved terms (blocker of the legal release,
-// docs/legal/privacy-experience-legal.md §9).
+// Documents (PRIV-D21, 30/11/2026): the owner recorded the Terms of Use and
+// the Privacy Policy as legally approved. URLs come from
+// `TERMS_OF_SERVICE_URL` / `PRIVACY_POLICY_URL` (https only), falling back to
+// the public site. `locale` is the language of the page served there: the
+// public site still serves the en-US pages, so the UI says "em inglês" until
+// the pt-BR pages are published (PRIV-DEP-12).
 //
 // Rollout: the Wizard never opens by itself in the Agency (LeadFlow/Social)
-// unless `PRIVACY_WIZARD_ENABLED=true`. It is absent in production, so this
-// phase adds no global block. The Client Area keeps its pre-existing product
-// gate (PRIV-01 §4), which now renders the same shared Wizard inline.
+// unless `PRIVACY_WIZARD_ENABLED=true`. The Client Area keeps its product gate
+// (PRIV-01 §4), which renders the same shared Wizard.
 
 type Env = Record<string, string | undefined>;
 
@@ -20,8 +19,7 @@ export type PrivacyLegalDocument = {
   url: string;
   /** Locale of the page actually served at `url`. */
   locale: string;
-  /** Always false until counsel approves and the approved text is published. */
-  legallyApproved: false;
+  legallyApproved: boolean;
 };
 
 export type PrivacyLegalReferences = {
@@ -58,16 +56,16 @@ export function privacyLegalReferences(
       {
         key: 'terms_of_use',
         title: 'Termos de Uso',
-        url: `${base}/terms/`,
-        locale: 'en-US',
-        legallyApproved: false,
+        url: httpsUrl(env.TERMS_OF_SERVICE_URL) ?? `${base}/terms/`,
+        locale: env.LEGAL_DOCUMENTS_LOCALE || 'en-US',
+        legallyApproved: true,
       },
       {
         key: 'privacy_policy',
         title: 'Política de Privacidade',
-        url: `${base}/privacy/`,
-        locale: 'en-US',
-        legallyApproved: false,
+        url: httpsUrl(env.PRIVACY_POLICY_URL) ?? `${base}/privacy/`,
+        locale: env.LEGAL_DOCUMENTS_LOCALE || 'en-US',
+        legallyApproved: true,
       },
     ],
     privacyContact: PRIVACY_CONTACT_EMAIL,

@@ -32,6 +32,9 @@ import {
   PLATFORM_CONTRIBUTION_NOTICE_V4_VERSION,
   PLATFORM_ESSENTIAL_NOTICE_V2_BODY,
   PLATFORM_ESSENTIAL_NOTICE_V2_VERSION,
+  PLATFORM_ESSENTIAL_NOTICE_V3_BODY,
+  PLATFORM_ESSENTIAL_TERMS_DECLARATION,
+  PLATFORM_MARKETING_NOTICE_V1_BODY,
 } from './privacy-notice-texts';
 import { PLATFORM_TELEMETRY_NOTICE_VERSION } from './platform-telemetry-purpose';
 import { PlatformTelemetryNoticeSeedService } from './services/platform-telemetry-notice-seed.service';
@@ -41,12 +44,14 @@ function noticesMock() {
     findOne: jest.fn().mockResolvedValue(null),
     create: jest.fn((value: Record<string, unknown>) => ({ ...value })),
     save: jest.fn((value: Record<string, unknown>) => Promise.resolve(value)),
+    update: jest.fn().mockResolvedValue({ affected: 1 }),
   };
 }
 
 const BODIES = {
-  essential: PLATFORM_ESSENTIAL_NOTICE_V2_BODY,
+  essential: PLATFORM_ESSENTIAL_NOTICE_V3_BODY,
   contribution: PLATFORM_CONTRIBUTION_NOTICE_V4_BODY,
+  marketing: PLATFORM_MARKETING_NOTICE_V1_BODY,
 };
 
 describe('PRIV-03 shared notices', () => {
@@ -65,9 +70,71 @@ describe('PRIV-03 shared notices', () => {
       expect(noticeBodyContentHash(PLATFORM_CONTRIBUTION_NOTICE_V4_BODY)).toBe(
         'ed7a79a2cc816a74efd2a94c4ce3fd77e5419e98cdab378a3387e0b28e8330a2',
       );
+      expect(noticeBodyContentHash(PLATFORM_ESSENTIAL_NOTICE_V3_BODY)).toBe(
+        '8cbbb1a155511f2713f43043b05507b2a726463af37a34d9b480781e0409adc4',
+      );
+      expect(noticeBodyContentHash(PLATFORM_MARKETING_NOTICE_V1_BODY)).toBe(
+        '843c30e2427fba93b35209cb795c73dc71b16f453671131aae8e67b77af87662',
+      );
     });
 
-    it('seeds both notices provisional — never approved from code', async () => {
+    it('essential v3 is v2 plus a separate Terms/Policy declaration', () => {
+      expect(PLATFORM_ESSENTIAL_NOTICE_V3_BODY).toBe(
+        `${PLATFORM_ESSENTIAL_NOTICE_V2_BODY}\n\n${PLATFORM_ESSENTIAL_TERMS_DECLARATION}`,
+      );
+      expect(PLATFORM_ESSENTIAL_TERMS_DECLARATION).toContain('Termos de Uso');
+      expect(PLATFORM_ESSENTIAL_TERMS_DECLARATION).toContain(
+        'Política de Privacidade',
+      );
+    });
+
+    it('PRIV-D21: seeds the approved set and promotes contribution v4 in place', async () => {
+      const notices = noticesMock();
+      const service = new PlatformTelemetryNoticeSeedService(notices as never);
+      await service.seedPlatformEssentialNoticeV3();
+      await service.seedMarketingNoticeV1();
+      const rows = (
+        notices.save.mock.calls as Array<[Record<string, unknown>]>
+      ).map(([row]) => row);
+      expect(rows.map((row) => [row.purposeKey, row.version])).toEqual([
+        ['platform_essential_processing', 3],
+        ['platform_marketing_communications_v1', 1],
+      ]);
+      expect(rows.every((row) => row.legalReviewStatus === 'approved')).toBe(
+        true,
+      );
+
+      const existing = {
+        id: 'n-4',
+        contentHash: noticeBodyContentHash(
+          PLATFORM_CONTRIBUTION_NOTICE_V4_BODY,
+        ),
+        legalReviewStatus: 'provisional',
+      };
+      notices.findOne.mockResolvedValueOnce(existing);
+      await expect(service.seedContributionNoticeV4Approved()).resolves.toEqual(
+        {
+          action: 'approved',
+        },
+      );
+      expect(notices.update).toHaveBeenCalledWith(
+        { id: 'n-4' },
+        { legalReviewStatus: 'approved' },
+      );
+
+      // Never a rewrite of another text, never a promotion of a rejected row.
+      notices.update.mockClear();
+      notices.findOne.mockResolvedValueOnce({ ...existing, contentHash: 'x' });
+      await service.seedContributionNoticeV4Approved();
+      notices.findOne.mockResolvedValueOnce({
+        ...existing,
+        legalReviewStatus: 'rejected',
+      });
+      await service.seedContributionNoticeV4Approved();
+      expect(notices.update).not.toHaveBeenCalled();
+    });
+
+    it('PRIV-03 seeders keep essential v2 and the original v4 provisional (history)', async () => {
       const notices = noticesMock();
       const service = new PlatformTelemetryNoticeSeedService(notices as never);
       await service.seedPlatformEssentialNoticeV2();
@@ -218,16 +285,23 @@ describe('PRIV-03 shared notices', () => {
       }
     });
 
-    it('ends with the declaration the checkbox shows (hashed with the text)', () => {
+    it('ends with the declarations the checkboxes show (hashed with the text)', () => {
       for (const body of Object.values(BODIES)) {
         const index = body.lastIndexOf(`${NOTICE_DECLARATION_HEADING}\n\n`);
         expect(index).toBeGreaterThan(0);
-        const declaration = body.slice(
-          index + NOTICE_DECLARATION_HEADING.length + 2,
-        );
-        expect(declaration.length).toBeGreaterThan(40);
-        expect(declaration).not.toContain('\n');
+        const declarations = body
+          .slice(index + NOTICE_DECLARATION_HEADING.length + 2)
+          .split('\n\n');
+        for (const declaration of declarations) {
+          expect(declaration.length).toBeGreaterThan(40);
+          expect(declaration).not.toContain('\n');
+        }
       }
+      expect(
+        BODIES.essential
+          .slice(BODIES.essential.lastIndexOf('## '))
+          .split('\n\n'),
+      ).toHaveLength(3); // heading + two declarations
     });
   });
 
@@ -239,16 +313,23 @@ describe('PRIV-03 shared notices', () => {
       });
     });
 
-    it('links only existing pages and never presents them as approved', () => {
+    it('links the configured https pages, approved (PRIV-D21)', () => {
       const legal = privacyLegalReferences({});
       expect(legal.privacyContact).toBe('privacy@lyrasuite.com');
       expect(legal.documents.map((document) => document.url)).toEqual([
         'https://lyrasuite.com/terms/',
         'https://lyrasuite.com/privacy/',
       ]);
-      expect(legal.documents.every((d) => d.legallyApproved === false)).toBe(
-        true,
-      );
+      expect(legal.documents.every((d) => d.legallyApproved)).toBe(true);
+      expect(
+        privacyLegalReferences({
+          TERMS_OF_SERVICE_URL: 'https://www.lyrasuite.com/terms',
+          PRIVACY_POLICY_URL: 'http://insecure.example/privacy',
+        }).documents.map((document) => document.url),
+      ).toEqual([
+        'https://www.lyrasuite.com/terms',
+        'https://lyrasuite.com/privacy/',
+      ]);
       // A non-https override is ignored.
       expect(
         privacyLegalReferences({ PLATFORM_PUBLIC_SITE_URL: 'javascript:x' })

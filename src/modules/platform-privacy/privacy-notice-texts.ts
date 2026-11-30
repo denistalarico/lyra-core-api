@@ -3,18 +3,22 @@
 // The backend registry (`leadflow_telemetry_consent_notices`) is the ONLY source
 // of the legal text every surface renders. These constants are what the seed
 // writes as NEW versions; earlier versions are never rewritten (version + hash
-// binding, D-4). Status: editorial base approved by the owner, still under
-// legal review — seeded `provisional` (accepted only in an isolated
-// non-production environment with `PRIVACY_ALLOW_PROVISIONAL_NOTICES=true`;
-// never in production). Promotion to `approved` is a legal act recorded in data,
-// never a code change.
+// binding, D-4).
+//
+// Legal status (PRIV-D21, 30/11/2026): the owner recorded the legal review as
+// concluded — essential, contribution v4, Privacy Policy and Terms approved.
+// Essential v3 (= v2 + the Terms/Policy declaration the review required) and
+// the marketing opt-in v1 are seeded `approved`; contribution v4 is promoted
+// in place (`legal_review_status` is the one mutable column). Essential v2
+// stays `provisional` as history.
 //
 // Body format (rendered by the shared UI as plain text, never as HTML):
 //   `## Título`  → section heading
 //   `- item`     → list item
 //   blank line   → paragraph break
-// The last section (`## Declaração`) carries the exact sentence the checkbox
-// shows, so the statement the person ticks is part of the hashed document.
+// The last section (`## Declaração`) carries the exact sentences the person
+// ticks — ONE checkbox per paragraph, all required — so every statement is
+// part of the hashed document.
 //
 // Every factual claim below was checked against the code (docs/legal/
 // privacy-experience-legal.md §3). The disclosure parameters, the retention and
@@ -93,6 +97,55 @@ Solicitações relacionadas à privacidade poderão ser encaminhadas para privac
 ${NOTICE_DECLARATION_HEADING}
 
 Declaro que possuo autoridade para representar esta empresa, que li e compreendi as condições de tratamento de dados essenciais da Lyra Platform e que aceito as condições necessárias à utilização dos serviços.`;
+
+// ------------------------------------------------ essential (shared) — v3
+// v2 unchanged plus a second, separate declaration on the Terms of Use and
+// the Privacy Policy (its own checkbox).
+
+export const PLATFORM_ESSENTIAL_NOTICE_V3_VERSION = 3;
+export const PLATFORM_ESSENTIAL_NOTICE_V3_TITLE =
+  PLATFORM_ESSENTIAL_NOTICE_V2_TITLE;
+export const PLATFORM_ESSENTIAL_TERMS_DECLARATION =
+  'Declaro que li e concordo com os Termos de Uso e com a Política de Privacidade da Lyra Platform.';
+export const PLATFORM_ESSENTIAL_NOTICE_V3_BODY = `${PLATFORM_ESSENTIAL_NOTICE_V2_BODY}
+
+${PLATFORM_ESSENTIAL_TERMS_DECLARATION}`;
+
+// ---------------------------------- optional marketing opt-in (shared) — v1
+
+export const PLATFORM_MARKETING_NOTICE_V1_VERSION = 1;
+export const PLATFORM_MARKETING_NOTICE_V1_TITLE =
+  'Comunicações de marketing da Lyra';
+
+export const PLATFORM_MARKETING_NOTICE_V1_BODY = `Participação voluntária — comunicações da Lyra Platform.
+
+Com a sua autorização, a Talarico Labs poderá enviar comunicações de marketing sobre a Lyra Platform e seus produtos.
+
+## O que poderá ser enviado?
+
+- Novidades, lançamentos e melhorias dos produtos da Lyra Platform;
+- Conteúdos educativos, materiais e convites para eventos e webinars;
+- Ofertas, condições comerciais e pesquisas de satisfação.
+
+## Como as comunicações serão enviadas?
+
+As comunicações poderão ser enviadas por e-mail e pelos demais canais de contato cadastrados para esta empresa na Lyra Platform.
+
+Para esta finalidade são utilizados somente dados de contato e cadastrais da empresa e de seus usuários. Contatos, leads, mensagens, conversas e campanhas da sua operação não são utilizados.
+
+## Sua empresa permanece no controle
+
+A autorização é voluntária e não interfere no acesso às funcionalidades contratadas.
+
+Comunicações operacionais, de segurança e relacionadas à conta continuam sendo enviadas independentemente desta autorização.
+
+A autorização poderá ser revogada a qualquer momento nas configurações de privacidade da Lyra Platform, por um usuário autorizado. Cada comunicação de marketing também oferecerá uma opção de descadastramento.
+
+A Talarico Labs não vende nem cede esses dados de contato a terceiros para fins de marketing.
+
+${NOTICE_DECLARATION_HEADING}
+
+Autorizo o recebimento de comunicações de marketing da Lyra Platform e da Talarico Labs, nos canais e condições descritos neste aviso.`;
 
 // ------------------------------------- optional contribution (shared) — v4
 

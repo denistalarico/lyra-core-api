@@ -61,7 +61,14 @@ import {
   PLATFORM_ESSENTIAL_NOTICE_V2_BODY,
   PLATFORM_ESSENTIAL_NOTICE_V2_TITLE,
   PLATFORM_ESSENTIAL_NOTICE_V2_VERSION,
+  PLATFORM_ESSENTIAL_NOTICE_V3_BODY,
+  PLATFORM_ESSENTIAL_NOTICE_V3_TITLE,
+  PLATFORM_ESSENTIAL_NOTICE_V3_VERSION,
+  PLATFORM_MARKETING_NOTICE_V1_BODY,
+  PLATFORM_MARKETING_NOTICE_V1_TITLE,
+  PLATFORM_MARKETING_NOTICE_V1_VERSION,
 } from '../privacy-notice-texts';
+import { PLATFORM_MARKETING_COMMUNICATIONS_PURPOSE } from '../privacy-core/privacy-purposes';
 
 const V1_VERSION = 1;
 const V1_RETENTION_DAYS = 90;
@@ -70,6 +77,7 @@ const V1_K_ANONYMITY = 5;
 export type PlatformTelemetryNoticeSeedResult =
   | { action: 'created' }
   | { action: 'unchanged' }
+  | { action: 'approved' }
   | { action: 'skipped'; reason: string };
 
 @Injectable()
@@ -116,16 +124,24 @@ export class PlatformTelemetryNoticeSeedService implements OnApplicationBootstra
         );
       }
 
-      // PRIV-03 — the shared notices the Wizard presents. New versions; the
-      // earlier ones above stay seeded, unchanged, as history.
+      // PRIV-03 — essential v2 stays seeded `provisional` as history.
       const essentialV2 = await this.seedPlatformEssentialNoticeV2();
-      const contributionV4 = await this.seedContributionNoticeV4();
-      if (
-        essentialV2.action === 'created' ||
-        contributionV4.action === 'created'
-      ) {
+      if (essentialV2.action === 'created') {
         this.logger.log(
-          `Seeded PRIV-03 notices (${PLATFORM_ESSENTIAL_PURPOSE_KEY} v${PLATFORM_ESSENTIAL_NOTICE_V2_VERSION}, ${PLATFORM_PRODUCT_TELEMETRY_PURPOSE} v${PLATFORM_CONTRIBUTION_NOTICE_V4_VERSION}).`,
+          `Seeded ${PLATFORM_ESSENTIAL_PURPOSE_KEY} v${PLATFORM_ESSENTIAL_NOTICE_V2_VERSION}.`,
+        );
+      }
+
+      // PRIV-D21 — legally approved set (essential v3, contribution v4
+      // promoted, marketing opt-in v1).
+      const approved = [
+        await this.seedPlatformEssentialNoticeV3(),
+        await this.seedContributionNoticeV4Approved(),
+        await this.seedMarketingNoticeV1(),
+      ];
+      if (approved.some((result) => result.action !== 'unchanged')) {
+        this.logger.log(
+          `Seeded/approved PRIV-D21 notices (${PLATFORM_ESSENTIAL_PURPOSE_KEY} v${PLATFORM_ESSENTIAL_NOTICE_V3_VERSION}, ${PLATFORM_PRODUCT_TELEMETRY_PURPOSE} v${PLATFORM_CONTRIBUTION_NOTICE_V4_VERSION}, ${PLATFORM_MARKETING_COMMUNICATIONS_PURPOSE} v${PLATFORM_MARKETING_NOTICE_V1_VERSION}).`,
         );
       }
     } catch (error) {
@@ -261,6 +277,53 @@ export class PlatformTelemetryNoticeSeedService implements OnApplicationBootstra
     });
   }
 
+  /** PRIV-D21 — essential v3: v2 + the Terms/Policy declaration. Approved. */
+  async seedPlatformEssentialNoticeV3(): Promise<PlatformTelemetryNoticeSeedResult> {
+    return this.seedVersion({
+      purposeKey: PLATFORM_ESSENTIAL_PURPOSE_KEY,
+      version: PLATFORM_ESSENTIAL_NOTICE_V3_VERSION,
+      title: PLATFORM_ESSENTIAL_NOTICE_V3_TITLE,
+      body: PLATFORM_ESSENTIAL_NOTICE_V3_BODY,
+      contentHash: noticeBodyContentHash(PLATFORM_ESSENTIAL_NOTICE_V3_BODY),
+      categories: [],
+      retentionDays: 365,
+      kAnonymityThreshold: PLATFORM_CONTRIBUTION_NOTICE_V4_MIN_COMPANIES,
+      legalReviewStatus: 'approved',
+    });
+  }
+
+  /**
+   * PRIV-D21 — contribution v4, same text and hash, legally approved: creates
+   * it approved on a fresh database, promotes the `provisional` row otherwise.
+   */
+  async seedContributionNoticeV4Approved(): Promise<PlatformTelemetryNoticeSeedResult> {
+    return this.seedVersion({
+      version: PLATFORM_CONTRIBUTION_NOTICE_V4_VERSION,
+      title: PLATFORM_CONTRIBUTION_NOTICE_V4_TITLE,
+      body: PLATFORM_CONTRIBUTION_NOTICE_V4_BODY,
+      contentHash: noticeBodyContentHash(PLATFORM_CONTRIBUTION_NOTICE_V4_BODY),
+      categories: PLATFORM_CONTRIBUTION_NOTICE_V4_CATEGORIES,
+      retentionDays: PLATFORM_CONTRIBUTION_NOTICE_V4_RETENTION_DAYS,
+      kAnonymityThreshold: PLATFORM_CONTRIBUTION_NOTICE_V4_MIN_COMPANIES,
+      legalReviewStatus: 'approved',
+    });
+  }
+
+  /** PRIV-D21 — optional marketing opt-in, approved. */
+  async seedMarketingNoticeV1(): Promise<PlatformTelemetryNoticeSeedResult> {
+    return this.seedVersion({
+      purposeKey: PLATFORM_MARKETING_COMMUNICATIONS_PURPOSE,
+      version: PLATFORM_MARKETING_NOTICE_V1_VERSION,
+      title: PLATFORM_MARKETING_NOTICE_V1_TITLE,
+      body: PLATFORM_MARKETING_NOTICE_V1_BODY,
+      contentHash: noticeBodyContentHash(PLATFORM_MARKETING_NOTICE_V1_BODY),
+      categories: [],
+      retentionDays: 365,
+      kAnonymityThreshold: PLATFORM_CONTRIBUTION_NOTICE_V4_MIN_COMPANIES,
+      legalReviewStatus: 'approved',
+    });
+  }
+
   private async seedV1(): Promise<PlatformTelemetryNoticeSeedResult> {
     return this.seedVersion({
       version: V1_VERSION,
@@ -301,6 +364,21 @@ export class PlatformTelemetryNoticeSeedService implements OnApplicationBootstra
             'Leaving the stored row untouched — a text change must ship as a new version, ' +
             'never as an in-place rewrite of a notice consents already reference.',
         );
+        return { action: 'unchanged' };
+      }
+      // Approval is the only in-place change, and only forward: the same
+      // text (same hash) moves from pending/provisional to approved. Never
+      // demotes, never touches a `rejected` row.
+      if (
+        input.legalReviewStatus === 'approved' &&
+        (existing.legalReviewStatus === 'pending' ||
+          existing.legalReviewStatus === 'provisional')
+      ) {
+        await this.notices.update(
+          { id: existing.id },
+          { legalReviewStatus: 'approved' },
+        );
+        return { action: 'approved' };
       }
       return { action: 'unchanged' };
     }
