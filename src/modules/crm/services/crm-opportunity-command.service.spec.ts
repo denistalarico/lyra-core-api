@@ -7,6 +7,8 @@ import { CrmPipelineEntity } from '../entities/crm-pipeline.entity';
 import { CrmStageEntity } from '../entities/crm-stage.entity';
 import { InboxDomainOutboxEntity } from '../../inbox/entities/inbox-domain-outbox.entity';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
+import { InboxAutonomyControlEntity } from '../../inbox/entities/inbox-autonomy-control.entity';
+import { InboxMessageEntity } from '../../inbox/entities/inbox-message.entity';
 import { CrmOpportunityCommandService } from './crm-opportunity-command.service';
 
 const ctx = {
@@ -72,6 +74,7 @@ function harness(
     stages?: CrmStageEntity[];
     pipelines?: CrmPipelineEntity[];
     conversations?: InboxConversationEntity[];
+    crmEnabled?: boolean;
   } = {},
 ) {
   const transitionPolicies = {
@@ -104,6 +107,13 @@ function harness(
           if (entity === CrmOpportunityEntity) {
             return {
               create: (value: CrmOpportunityEntity) => value,
+              find: async ({ where }: { where: Partial<CrmOpportunityEntity> }) =>
+                draft.opportunities.filter(
+                  (item) =>
+                    item.inboxConversationId === where.inboxConversationId &&
+                    item.status === where.status &&
+                    item.companyContextId === where.companyContextId,
+                ),
               findOne: jest.fn(
                 ({ where }: { where: Record<string, unknown> }) =>
                   Promise.resolve(
@@ -135,6 +145,9 @@ function harness(
                 return Promise.resolve(saved);
               }),
             };
+          }
+          if (entity === InboxAutonomyControlEntity) {
+            return { findOneBy: async () => ({ crmEnabled: options.crmEnabled }) };
           }
           if (entity === CrmStageEntity) {
             return {
@@ -240,6 +253,7 @@ function harness(
   };
 
   return {
+    transaction: dataSource.transaction,
     service: new CrmOpportunityCommandService(
       dataSource as never,
       transitionPolicies as never,
@@ -253,6 +267,81 @@ function harness(
 }
 
 describe('CrmOpportunityCommandService', () => {
+  it.each([
+    { autonomyMode: 'automatic', crmEnabled: true, status: 'lost' },
+    { autonomyMode: 'manual', crmEnabled: true, status: 'open' },
+    { autonomyMode: 'automatic', crmEnabled: false, status: 'open' },
+  ])('records a refusal with $autonomyMode autonomy and CRM enabled=$crmEnabled', async ({ autonomyMode, crmEnabled, status }) => {
+    const conversation = Object.assign(new InboxConversationEntity(), {
+      ...ctx,
+      id: 'conversation',
+      channelId: 'channel',
+      companyContextId: 'company',
+      scopeKind: 'company',
+    });
+    const message = Object.assign(new InboxMessageEntity(), {
+      ...ctx,
+      id: 'refusal',
+      channelId: conversation.channelId,
+      conversationId: conversation.id,
+      direction: 'inbound',
+      senderType: 'contact',
+      messageType: 'text',
+      content: 'Não tenho interesse.',
+    });
+    const current = opportunity({
+      inboxConversationId: conversation.id,
+      companyContextId: conversation.companyContextId,
+      autonomyMode,
+      nextFollowUpAt: new Date(),
+    });
+    const lostStage = stage({
+      type: 'lost',
+      isLostStage: true,
+      isWonStage: false,
+    });
+    const { service, transaction, committed } = harness({
+      crmEnabled,
+      initial: [
+        current,
+        opportunity({
+          id: 'other-company',
+          inboxConversationId: conversation.id,
+          companyContextId: 'other',
+        }),
+      ],
+      stages: [lostStage],
+    });
+
+    const recordRefusal = (manager: unknown) =>
+      service.recordCommercialRefusalWithinTransaction(
+        manager as never,
+        conversation,
+        message,
+      );
+    await transaction(recordRefusal);
+    await transaction(recordRefusal);
+
+    expect(committed.opportunities.map((item) => item.status)).toEqual([
+      status,
+      'open',
+    ]);
+    if (status === 'lost') {
+      expect(committed.opportunities[0]).toMatchObject({
+        stageId: lostStage.id,
+        lostReason: 'Sem interesse',
+        nextFollowUpAt: null,
+      });
+      expect(
+        committed.events.filter((event) => event.eventType === 'opportunity_lost'),
+      ).toEqual([
+        expect.objectContaining({ actorType: 'system', causationId: message.id }),
+      ]);
+    } else {
+      expect(committed.events).toHaveLength(0);
+    }
+  });
+
   it('archives both opportunity link types before committing and rolls back on cascade failure', async () => {
     const current = opportunity();
     const { service, committed } = harness({ initial: [current] });

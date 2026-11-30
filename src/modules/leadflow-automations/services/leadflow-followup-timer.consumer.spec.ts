@@ -101,6 +101,24 @@ describe('LeadFlowFollowupTimerConsumer', () => {
     expect(register).toHaveBeenCalledWith(consumer);
   });
 
+  it('stops a scheduled follow-up after a commercial refusal even with reply and handoff stops disabled', async () => {
+    conversationsFindOne.mockResolvedValueOnce({
+      id: 'conversation-1',
+      status: 'open',
+      ownershipState: 'human_active',
+      qualificationStatus: 'disqualified',
+      qualificationReason: 'commercial_refusal',
+    });
+    const envelope = deliveryEnvelope();
+    envelope.payload.stopIfReplied = false;
+    envelope.payload.stopIfHandoff = false;
+
+    await consumer.handleTimer(envelope);
+
+    expect(send).not.toHaveBeenCalled();
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
   it('emits conversation.idle only while the baseline is still latest', async () => {
     messagesFindOne.mockResolvedValue({
       id: 'message-1',

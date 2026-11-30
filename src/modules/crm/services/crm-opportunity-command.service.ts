@@ -10,8 +10,14 @@ import { DataSource, EntityManager, IsNull, Raw } from 'typeorm';
 import { RequestContext } from '../../../common/context/request-context.interface';
 import { ActivityEntityType } from '../../activities/enums';
 import { archiveLinkedActivities } from '../../activities/services/activity-archive';
+import { InboxAutonomyControlEntity } from '../../inbox/entities/inbox-autonomy-control.entity';
 import { InboxDomainOutboxEntity } from '../../inbox/entities/inbox-domain-outbox.entity';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
+import type { InboxMessageEntity } from '../../inbox/entities/inbox-message.entity';
+import {
+  isExplicitLeadFlowCommercialRefusal,
+  LEADFLOW_COMMERCIAL_REFUSAL_REASON,
+} from '../../inbox/services/leadflow-contact-opt-out';
 import { CrmOpportunityEventEntity } from '../entities/crm-opportunity-event.entity';
 import { CrmOpportunityEntity } from '../entities/crm-opportunity.entity';
 import { CrmPipelineEntity } from '../entities/crm-pipeline.entity';
@@ -1212,6 +1218,99 @@ export class CrmOpportunityCommandService {
     options: CrmCommandOptions = {},
     lostNote?: string | null,
   ): Promise<CrmOpportunityEntity> {
+    return this.applyStatusWithinTransaction(
+      manager,
+      ctx,
+      opportunityId,
+      status,
+      lostReason,
+      options,
+      lostNote,
+    );
+  }
+
+  async recordCommercialRefusalWithinTransaction(
+    manager: EntityManager,
+    conversation: InboxConversationEntity,
+    message: InboxMessageEntity,
+  ): Promise<void> {
+    const { tenantId, workspaceId, id: conversationId } = conversation;
+    if (
+      message.tenantId !== tenantId ||
+      message.workspaceId !== workspaceId ||
+      message.conversationId !== conversationId ||
+      message.channelId !== conversation.channelId ||
+      message.direction !== 'inbound' ||
+      message.senderType !== 'contact' ||
+      message.messageType !== 'text' ||
+      !isExplicitLeadFlowCommercialRefusal(message.content)
+    ) {
+      return;
+    }
+
+    const companyScope = {
+      tenantId,
+      workspaceId,
+      agencyClientId: conversation.agencyClientId ?? IsNull(),
+      companyContextId: conversation.companyContextId ?? IsNull(),
+      scopeKind: conversation.scopeKind,
+    };
+    const candidates = await manager.getRepository(CrmOpportunityEntity).find({
+      where: {
+        ...companyScope,
+        inboxConversationId: conversationId,
+        status: 'open',
+        deletedAt: IsNull(),
+      },
+      take: 2,
+    });
+    if (candidates.length !== 1 || candidates[0].autonomyMode !== 'automatic') {
+      return;
+    }
+    const opportunity = candidates[0];
+    const control = await manager
+      .getRepository(InboxAutonomyControlEntity)
+      .findOneBy(companyScope);
+    if (control?.crmEnabled === false) return;
+
+    try {
+      await this.applyStatusWithinTransaction(
+        manager,
+        { tenantId, workspaceId },
+        opportunity.id,
+        'lost',
+        'Sem interesse',
+        {
+          actor: { type: 'system' },
+          expectedVersion: opportunity.rowVersion,
+          idempotencyKey: `inbox:commercial-refusal:${message.id}`,
+          causationId: message.id,
+          reason: 'automatic_stage_advance',
+          metadata: { disposition: LEADFLOW_COMMERCIAL_REFUSAL_REASON },
+        },
+        undefined,
+        true,
+      );
+    } catch (error) {
+      // A stage, policy or version conflict leaves the card for human review.
+      if (
+        !(error instanceof ConflictException || error instanceof NotFoundException)
+      ) {
+        throw error;
+      }
+    }
+  }
+
+  private async applyStatusWithinTransaction(
+    manager: EntityManager,
+    ctx: RequestContext,
+    opportunityId: string,
+    status: string,
+    lostReason: string | null | undefined,
+    options: CrmCommandOptions,
+    lostNote?: string | null,
+    verifiedCommercialRefusal = false,
+  ): Promise<CrmOpportunityEntity> {
     const replay = await this.findReplay(manager, ctx, options.idempotencyKey);
     if (replay) return replay;
 
@@ -1242,7 +1341,10 @@ export class CrmOpportunityCommandService {
     }
 
     let governedOptions = options;
-    if (targetStage && targetStage.id !== opportunity.stageId) {
+    if (
+      targetStage &&
+      (targetStage.id !== opportunity.stageId || verifiedCommercialRefusal)
+    ) {
       const policy =
         await this.transitionPolicies.assertTransitionAllowedWithinTransaction(
           manager,
@@ -1251,6 +1353,7 @@ export class CrmOpportunityCommandService {
           targetStage,
           options.actor,
           options.reason,
+          verifiedCommercialRefusal,
         );
       governedOptions = {
         ...options,
@@ -1275,6 +1378,7 @@ export class CrmOpportunityCommandService {
     }
     if (status === 'lost') this.applyLoss(opportunity, lostReason, lostNote);
     else if (lostReason !== undefined) opportunity.lostReason = lostReason;
+    if (verifiedCommercialRefusal) opportunity.nextFollowUpAt = null;
     this.applyTerminalTimestamps(opportunity, status, previousStatus);
     opportunity.rowVersion += 1;
     const saved = await manager

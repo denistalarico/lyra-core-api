@@ -33,8 +33,9 @@ function createHarness(
     ...baseRepository,
     findOne: jest.fn(
       async ({ where }) =>
-        state.messages.find(
-          (item) => item.externalMessageId === where.externalMessageId,
+        state.messages.find((item) => where.direction
+          ? item.direction === where.direction && item.occurredAt > where.occurredAt.value
+          : item.externalMessageId === where.externalMessageId,
         ) ?? null,
     ),
     save: jest.fn(async (value) => {
@@ -125,6 +126,9 @@ function createHarness(
   const notification = {
     publishInboundMessage: jest.fn().mockResolvedValue(undefined),
   };
+  const opportunityCommands = {
+    recordCommercialRefusalWithinTransaction: jest.fn(),
+  };
   return {
     state,
     settingsRepository,
@@ -132,9 +136,13 @@ function createHarness(
       dataSource as never,
       notification as never,
       activationPolicy as never,
+      undefined,
+      undefined,
+      opportunityCommands as never,
     ),
     notification,
     activationPolicy,
+    opportunityCommands,
   };
 }
 
@@ -155,6 +163,71 @@ function message(externalMessageId: string): NormalizedInboundMessage {
 }
 
 describe('InboundMessageIngestionService durable invariants', () => {
+  it('disqualifies and closes a clear first-message refusal before creating an agent batch', async () => {
+    const harness = createHarness();
+    const result = await harness.service.ingest({
+      ...message('declined'),
+      content: 'Não quero nada, obrigado!',
+    });
+    expect(result.conversation).toMatchObject({
+      qualificationStatus: 'disqualified',
+      qualificationReason: 'commercial_refusal',
+      status: 'closed',
+      ownershipState: 'closed',
+      aiEnabled: false,
+    });
+    expect(result.conversation.metadata).not.toHaveProperty('leadflowOutboundOptOut');
+    expect(harness.state.batches).toHaveLength(0);
+  });
+
+  it('records the refusal on an existing lead once and keeps a repeated refusal closed', async () => {
+    const harness = createHarness();
+    await harness.service.ingest(message('initial'));
+    const input = { ...message('declined'), content: 'Não tenho interesse.' };
+    const result = await harness.service.ingest(input);
+    const retry = await harness.service.ingest(input);
+    const repeated = await harness.service.ingest({
+      ...input,
+      externalMessageId: 'declined-again',
+    });
+
+    expect(result.conversation).toMatchObject({
+      qualificationStatus: 'disqualified',
+      status: 'closed',
+      ownershipVersion: 2,
+    });
+    expect(retry.deduplicated).toBe(true);
+    expect(repeated.conversation.status).toBe('closed');
+    expect(harness.opportunityCommands.recordCommercialRefusalWithinTransaction)
+      .toHaveBeenCalledTimes(1);
+    expect(harness.state.batches[0].messageCount).toBe(1);
+  });
+
+  it.each(['Não tenho interesse nesse plano, mas quero ver o outro', 'Agora não, obrigado'])('keeps a conversation eligible after %s', async (content) => {
+    const harness = createHarness();
+    const result = await harness.service.ingest({ ...message('reply'), content });
+    expect(result.conversation.qualificationStatus).toBe('qualified');
+    expect(harness.state.batches).toHaveLength(1);
+  });
+
+  it('preserves the newer inbound intent when a refusal arrives out of order', async () => {
+    const harness = createHarness();
+    await harness.service.ingest({
+      ...message('interest'),
+      content: 'Quero contratar.',
+      occurredAt: new Date('2026-11-30T15:00:00Z'),
+    });
+    const result = await harness.service.ingest({
+      ...message('delayed-refusal'),
+      content: 'Não tenho interesse.',
+      occurredAt: new Date('2026-11-30T14:59:00Z'),
+    });
+
+    expect(result.conversation.qualificationStatus).toBe('qualified');
+    expect(harness.opportunityCommands.recordCommercialRefusalWithinTransaction)
+      .not.toHaveBeenCalled();
+  });
+
   it.each([
     ['whatsapp', '+55 (11) 99999-9999', 'whatsapp:5511999999999'],
     ['sms', '+15550001111', 'sms:15550001111'],

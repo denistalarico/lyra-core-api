@@ -14,7 +14,10 @@ import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation
 import { InboxDomainOutboxEntity } from '../../inbox/entities/inbox-domain-outbox.entity';
 import { InboxMessageEntity } from '../../inbox/entities/inbox-message.entity';
 import { InboxSettingsEntity } from '../../inbox/entities/inbox-settings.entity';
-import { hasLeadFlowOutboundOptOut } from '../../inbox/services/leadflow-contact-opt-out';
+import {
+  hasLeadFlowOutboundOptOut,
+  LEADFLOW_COMMERCIAL_REFUSAL_REASON,
+} from '../../inbox/services/leadflow-contact-opt-out';
 import { ConversationOwnershipService } from '../../inbox/services/conversation-ownership.service';
 import { loadMetaMessagingWindow } from '../../inbox/channels/meta/meta-messaging-window';
 import { FOLLOWUP_IDLE_LEAD_RECIPE_KEY } from '../catalog/automation-recipes.catalog';
@@ -1157,6 +1160,7 @@ function isConversationTerminal(
   conversation: InboxConversationEntity,
 ): boolean {
   return (
+    conversation.qualificationReason === LEADFLOW_COMMERCIAL_REFUSAL_REASON ||
     conversation.ownershipState === 'closed' ||
     ['resolved', 'closed', 'archived'].includes(conversation.status)
   );

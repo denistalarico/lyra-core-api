@@ -2,6 +2,7 @@ import type { InboxConversationEntity } from '../entities/inbox-conversation.ent
 
 export const LEADFLOW_OUTBOUND_OPT_OUT_METADATA_KEY =
   'leadflowOutboundOptOut' as const;
+export const LEADFLOW_COMMERCIAL_REFUSAL_REASON = 'commercial_refusal';
 
 export interface LeadFlowOutboundOptOutState {
   status: 'opted_out';
@@ -23,6 +24,22 @@ const OPT_OUT_PHRASES = new Set([
   'remover meu numero',
 ]);
 
+const COMMERCIAL_REFUSALS = new Set([
+  'nao tenho interesse',
+  'nao temos interesse',
+  'nao estou interessado',
+  'nao estou interessada',
+  'nao quero nada',
+  'nao quero nada nao',
+  'nao quero contratar',
+  'sem interesse',
+]);
+
+export function isExplicitLeadFlowCommercialRefusal(value: string): boolean {
+  const text = normalizeInboundText(value.trim()).replace(/[,!.]?\s+obrigad[oa]$/, '');
+  return COMMERCIAL_REFUSALS.has(text);
+}
+
 /**
  * Exact, conservative recognition for an explicit request to stop automated
  * outbound. It intentionally does not match a phrase contained in a larger
@@ -30,7 +47,7 @@ const OPT_OUT_PHRASES = new Set([
  * business intent with communication consent.
  */
 export function isExplicitLeadFlowOptOut(value: string): boolean {
-  return OPT_OUT_PHRASES.has(normalizeOptOutText(value));
+  return OPT_OUT_PHRASES.has(normalizeInboundText(value));
 }
 
 export function hasLeadFlowOutboundOptOut(
@@ -95,7 +112,7 @@ const SMS_HELP_KEYWORDS = new Set(['help', 'info', 'ajuda']);
 export type SmsKeyword = 'opt_out' | 'opt_in' | 'help';
 
 export function classifySmsKeyword(value: string): SmsKeyword | null {
-  const normalized = normalizeOptOutText(value);
+  const normalized = normalizeInboundText(value);
   if (SMS_OPT_OUT_KEYWORDS.has(normalized)) return 'opt_out';
   if (SMS_OPT_IN_KEYWORDS.has(normalized)) return 'opt_in';
   if (SMS_HELP_KEYWORDS.has(normalized)) return 'help';
@@ -111,7 +128,7 @@ export function clearLeadFlowOutboundOptOut(
   return next;
 }
 
-function normalizeOptOutText(value: string): string {
+function normalizeInboundText(value: string): string {
   return value
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')

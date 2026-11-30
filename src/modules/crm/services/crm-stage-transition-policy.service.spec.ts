@@ -97,6 +97,38 @@ function harness(
 }
 
 describe('CrmStageTransitionPolicyService', () => {
+  it('allows the verified refusal on a governed lost stage and still blocks generic automatic loss', async () => {
+    const published = policy({ reasonCodes: ['automatic_stage_advance'] });
+    const { service, manager } = harness(published);
+    const current = opportunity({ autonomyMode: 'automatic' });
+    const destination = stage({ type: 'lost', isLostStage: true });
+    const check = (verifiedRefusal: boolean, target = destination) =>
+      service.assertTransitionAllowedWithinTransaction(
+        manager as never,
+        ctx,
+        current,
+        target,
+        { type: 'system' },
+        'automatic_stage_advance',
+        verifiedRefusal,
+      );
+
+    await expect(check(true)).resolves.toBe(published);
+    await expect(check(false)).rejects.toMatchObject({
+      response: { reasonCode: 'automatic_terminal_transition' },
+    });
+    await expect(check(true, stage({ type: 'won', isWonStage: true }))).rejects.toMatchObject({
+      response: { reasonCode: 'automatic_terminal_transition' },
+    });
+    await expect(check(true, stage({ type: 'lost', operationMode: 'human_managed' }))).rejects.toMatchObject({
+      response: { reasonCode: 'human_managed_destination' },
+    });
+    published.reasonCodes = ['manual_stage_move'];
+    await expect(check(true)).rejects.toMatchObject({
+      response: { reasonCode: 'reason_code_not_allowed' },
+    });
+  });
+
   it('rejects terminal sources and entry destinations while defining a policy', () => {
     const service = new CrmStageTransitionPolicyService({} as never);
     const assertEdge = (

@@ -189,6 +189,7 @@ export class AgentDecisionPromptBuilder {
       'Quando houver contexto mínimo, apresente um CTA concreto sem prolongar a conversa para coletar campos opcionais.',
       'Extraia fatos somente quando houver evidence_refs; o backend decidirá se serão persistidos.',
       'Use microvalidações naturais, texto curto de WhatsApp, idioma e tom da conversa.',
+      'Se o lead recusar claramente a oferta ou o atendimento comercial, inclusive após um follow-up, proponha close_reason="lost" quando close for permitido. Cite a mensagem da recusa em evidence_refs e deixe stage_transition, recommended_cta e follow-ups nulos, com handoff=false. Uma objeção, um adiamento ou uma negativa sobre apenas uma opção não é recusa da oportunidade.',
       'Não insista após recusa clara. reply pode ser vazio quando não houver resposta útil.',
       'Em handoff, informe apenas que uma pessoa da equipe continuará por este mesmo canal.',
       ...(input.appointmentHandoffMode
@@ -206,7 +207,7 @@ export class AgentDecisionPromptBuilder {
     ].join('\n');
     const platformLayer = this.layer(
       'platform_policy',
-      'platform-system-policy-v5',
+      'platform-system-policy-v6',
       'trusted',
       platformPolicy,
     );

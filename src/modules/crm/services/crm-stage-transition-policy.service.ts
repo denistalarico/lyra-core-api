@@ -813,6 +813,7 @@ export class CrmStageTransitionPolicyService {
     targetStage: CrmStageEntity,
     actor: CrmCommandActor | undefined,
     reasonCode: string | null | undefined,
+    verifiedCommercialRefusal = false,
   ): Promise<CrmStageTransitionPolicyEntity> {
     if (opportunity.status !== 'open') {
       this.block(
@@ -821,6 +822,16 @@ export class CrmStageTransitionPolicyService {
       );
     }
     const effectiveActor = this.policyActor(actor);
+    // Ingestion may record a contact's explicit refusal through the dedicated
+    // CRM command. Agent proposals and generic automation cannot use it.
+    const canRecordRefusal =
+      verifiedCommercialRefusal &&
+      effectiveActor === 'system' &&
+      reasonCode === 'automatic_stage_advance' &&
+      opportunity.autonomyMode === 'automatic' &&
+      (targetStage.type === 'lost' || targetStage.isLostStage) &&
+      targetStage.type !== 'won' &&
+      !targetStage.isWonStage;
     if (
       effectiveActor !== 'human' &&
       targetStage.operationMode === 'human_managed'
@@ -830,7 +841,11 @@ export class CrmStageTransitionPolicyService {
         'This stage only accepts human-managed transitions.',
       );
     }
-    if (effectiveActor !== 'human' && this.isTerminal(targetStage)) {
+    if (
+      effectiveActor !== 'human' &&
+      this.isTerminal(targetStage) &&
+      !canRecordRefusal
+    ) {
       this.block(
         'automatic_terminal_transition',
         'Automatic terminal transitions are disabled.',
@@ -860,7 +875,7 @@ export class CrmStageTransitionPolicyService {
         'transition_policy_missing',
         'No published policy allows this transition.',
       );
-    if (!policy.allowedActors.includes(effectiveActor)) {
+    if (!policy.allowedActors.includes(effectiveActor) && !canRecordRefusal) {
       this.block(
         'actor_not_allowed',
         'The command actor is not allowed by the published policy.',
