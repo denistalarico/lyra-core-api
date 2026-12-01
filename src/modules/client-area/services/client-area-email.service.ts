@@ -203,11 +203,25 @@ export class ClientAreaEmailService {
     });
   }
 
-  /** Where the client signs in, with the agency's public slug when set. */
+  /**
+   * Where the client signs in: the agency's custom domain when it is in
+   * custom mode, verified and already served over HTTPS (the host alone
+   * resolves the agency, so no slug); otherwise the platform URL with the
+   * agency's public slug.
+   */
   async loginUrl(tenantId: string, workspaceId: string) {
     const settings = await this.settingsRepo.findOne({
       where: { tenantId, workspaceId },
     });
+    if (
+      settings?.enabled &&
+      settings.domainMode === 'custom' &&
+      settings.customDomain &&
+      settings.domainVerificationStatus === 'verified' &&
+      settings.domainTlsActiveAt
+    ) {
+      return buildClientAreaLoginUrl(`https://${settings.customDomain}`);
+    }
     return buildClientAreaLoginUrl(this.frontendUrl(), settings?.publicSlug);
   }
 
