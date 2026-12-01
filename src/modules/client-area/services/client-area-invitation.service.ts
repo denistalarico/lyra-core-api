@@ -449,11 +449,45 @@ export class ClientAreaInvitationService {
           order: { isPrimary: 'DESC', createdAt: 'ASC' },
         })
       : [];
+    const usable = new Map(
+      rows.map((contact) => [
+        contact.id,
+        methods
+          .filter((method) => method.contactId === contact.id)
+          .find((method) => EMAIL_PATTERN.test(method.value.trim())),
+      ]),
+    );
+    const usableEmails = [
+      ...new Set(
+        [...usable.values()]
+          .filter((method): method is ContactMethodEntity => Boolean(method))
+          .map((method) => normalizeClientAreaEmail(method.value)),
+      ),
+    ];
+    // Lets the UI reuse the existing login (no new password) for a person
+    // who already has a Client Area account, e.g. in another company.
+    const withAccount = new Set(
+      usableEmails.length
+        ? (
+            await manager
+              .getRepository(AgencyUserSecuritySettingsEntity)
+              .createQueryBuilder('identity')
+              .where('identity.tenant_id = :tenantId', {
+                tenantId: company.tenantId,
+              })
+              .andWhere(
+                'LOWER(BTRIM(identity.current_email)) IN (:...emails)',
+                {
+                  emails: usableEmails,
+                },
+              )
+              .getMany()
+          ).map((identity) => normalizeClientAreaEmail(identity.currentEmail))
+        : [],
+    );
     return rows.map((contact) => {
       const own = methods.filter((method) => method.contactId === contact.id);
-      const email = own.find((method) =>
-        EMAIL_PATTERN.test(method.value.trim()),
-      );
+      const email = usable.get(contact.id);
       // Lets the UI say "e-mail inválido" (fix it in Contatos) instead of
       // "sem e-mail" when the person has an address that can't receive mail.
       const invalidEmail = email ? null : (own[0]?.value.trim() ?? null);
@@ -462,6 +496,9 @@ export class ClientAreaInvitationService {
         contactDisplayName: contact.displayName,
         email: email?.value.trim() ?? null,
         invalidEmail: invalidEmail || null,
+        hasAccount: email
+          ? withAccount.has(normalizeClientAreaEmail(email.value))
+          : false,
       };
     });
   }
@@ -704,9 +741,10 @@ export class ClientAreaInvitationService {
    * invitation (CRM person of the company, not an Agency operator, one Owner
    * per company), but the identity and the membership exist at once.
    *
-   * Only for a person without a Client Area account: an existing account has
-   * its own password, which the agency must never replace — that person is
-   * invited and accepts with it.
+   * A person who already has a Client Area account in this agency (e.g. the
+   * same client with a second company) keeps ONE login: the new company is
+   * added to the existing identity and the password is neither asked nor
+   * touched — the agency must never replace a password the person owns.
    *
    * Nothing is emailed here; `sendCredentials` does it when the agency is done.
    */
@@ -756,12 +794,23 @@ export class ClientAreaInvitationService {
       preview.company,
       { contactId: input.contactId },
     );
-    const password = assertClientAreaPasswordPolicy({
-      password: input.password,
-      confirmation: input.passwordConfirmation ?? input.password,
-      email: previewContact.emailNormalized,
-    });
-    const passwordHash = await this.credentials.hashPassword(password);
+    // A new identity needs the initial password; an existing one keeps its own.
+    const hasIdentity =
+      (
+        await this.findIdentitiesByEmail(outside, {
+          tenantId: preview.company.tenantId,
+          emailNormalized: previewContact.emailNormalized,
+        })
+      ).length > 0;
+    const passwordHash = hasIdentity
+      ? null
+      : await this.credentials.hashPassword(
+          assertClientAreaPasswordPolicy({
+            password: input.password,
+            confirmation: input.passwordConfirmation ?? input.password,
+            email: previewContact.emailNormalized,
+          }),
+        );
 
     try {
       return await this.dataSource.transaction(async (manager) => {
@@ -792,12 +841,13 @@ export class ClientAreaInvitationService {
           ref.company,
           contact.emailNormalized,
         );
-        if (existingAccount) {
+        if (!existingAccount && !passwordHash) {
+          // The account vanished between the two phases: ask for a password.
           throw clientAreaCodedError(
-            ConflictException,
-            409,
-            CLIENT_AREA_ERROR_CODES.provisionExistingAccount,
-            'This person already has a Client Area account. Send an invitation instead.',
+            BadRequestException,
+            400,
+            CLIENT_AREA_ERROR_CODES.passwordPolicy,
+            'An initial password is required for a new account.',
           );
         }
 
@@ -848,14 +898,23 @@ export class ClientAreaInvitationService {
         });
         const displayName =
           person?.displayName?.trim().slice(0, 120) || contact.email;
-        const userId = await this.createIdentity(
-          manager,
-          {
-            tenantId: ref.company.tenantId,
-            emailNormalized: contact.emailNormalized,
-          },
-          { passwordHash, displayName },
-        );
+        // `assertInvitable` already refused an ambiguous email, an Agency
+        // operator and an existing membership of this company.
+        const userId = existingAccount
+          ? (
+              await this.findIdentitiesByEmail(manager, {
+                tenantId: ref.company.tenantId,
+                emailNormalized: contact.emailNormalized,
+              })
+            )[0].userId
+          : await this.createIdentity(
+              manager,
+              {
+                tenantId: ref.company.tenantId,
+                emailNormalized: contact.emailNormalized,
+              },
+              { passwordHash: passwordHash!, displayName },
+            );
         await this.eligibility.linkIdentityInTransaction(manager, {
           tenantId: ref.company.tenantId,
           workspaceId: ref.company.workspaceId,
@@ -872,16 +931,19 @@ export class ClientAreaInvitationService {
           grantedByUserId: actor.userId,
           grantorSurface: 'agency',
         });
-        await upsertClientAreaIdentityAccess(
-          manager,
-          { tenantId: ref.company.tenantId, userId },
-          {
-            provisionedAt: new Date(),
-            provisionedByUserId: actor.userId,
-            credentialsSentAt: null,
-            passwordChangeRequired: false,
-          },
-        );
+        // The access state is the identity's: an existing login keeps it
+        // (still pending delivery, already sent, or never provisioned).
+        if (!existingAccount)
+          await upsertClientAreaIdentityAccess(
+            manager,
+            { tenantId: ref.company.tenantId, userId },
+            {
+              provisionedAt: new Date(),
+              provisionedByUserId: actor.userId,
+              credentialsSentAt: null,
+              passwordChangeRequired: false,
+            },
+          );
         await this.audit.record(manager, {
           company: tupleOf(ref.company),
           action: 'access_provisioned',
@@ -891,6 +953,7 @@ export class ClientAreaInvitationService {
           targetUserId: userId,
           targetEmail: contact.email,
           newRole: effectiveRole,
+          metadata: { existingAccount },
         });
 
         return {
@@ -901,6 +964,7 @@ export class ClientAreaInvitationService {
             displayName,
             accountRole: effectiveRole,
           },
+          existingAccount,
           loginUrl: await this.emails.loginUrl(
             ref.company.tenantId,
             ref.company.workspaceId,

@@ -119,9 +119,11 @@ export class ProvisionClientAreaMemberDto {
 
   @IsOptional() @IsObject() moduleLevels?: ClientAreaModuleLevels;
 
+  /** Required for a new account; ignored when the person already has one. */
+  @IsOptional()
   @IsString()
   @MaxLength(128)
-  password!: string;
+  password?: string;
 
   @IsOptional()
   @IsString()

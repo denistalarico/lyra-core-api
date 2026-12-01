@@ -334,7 +334,6 @@ export const CLIENT_AREA_ERROR_CODES = {
   // F4 (2026-11-24) — direct invitation by the Client Owner.
   ownerRequired: 'client_area_owner_required',
   // 2026-12-01 — access prepared by the agency with an initial password.
-  provisionExistingAccount: 'client_area_provision_existing_account',
   credentialsUnavailable: 'client_area_credentials_unavailable',
   passwordChangeNotRequired: 'client_area_password_change_not_required',
   // PD3 — self-context. `selfContextNotFound` mirrors `companyNotFound`: one
