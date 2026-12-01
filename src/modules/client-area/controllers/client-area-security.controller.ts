@@ -19,6 +19,7 @@ import {
 import {
   ClientAreaChangePasswordDto,
   ClientAreaConfirmTwoFactorDto,
+  ClientAreaInitialPasswordDto,
   ClientAreaPasswordProofDto,
   ClientAreaSetupTwoFactorDto,
 } from '../dto/client-area-security.dto';
@@ -55,6 +56,15 @@ export class ClientAreaSecurityController {
     @Body() dto: ClientAreaChangePasswordDto,
   ) {
     return this.security.changePassword(this.identity(req, true), dto);
+  }
+  @Header('Cache-Control', 'private, no-store')
+  @Post('initial-password')
+  @HttpCode(200)
+  initialPassword(
+    @Req() req: ClientAreaRequest,
+    @Body() dto: ClientAreaInitialPasswordDto,
+  ) {
+    return this.security.setInitialPassword(this.identity(req, true), dto);
   }
   @Header('Cache-Control', 'private, no-store')
   @Post('2fa/email/send')

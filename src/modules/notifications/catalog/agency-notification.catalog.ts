@@ -12,6 +12,11 @@ import {
 } from '../enums';
 import { NotificationDefinition, NotificationDefinitionInput } from '../types';
 
+export const CLIENT_AREA_TWO_FACTOR_REMINDER_EVENT =
+  'client_area.security.two_factor_reminder';
+/** Audience module of account-level client notifications (no product gate). */
+export const CLIENT_AREA_ACCOUNT_AUDIENCE_MODULE = 'account';
+
 function define(input: NotificationDefinitionInput): NotificationDefinition {
   const required =
     input.preferencePolicy === NotificationPreferencePolicy.REQUIRED;
@@ -197,6 +202,21 @@ export const AGENCY_NOTIFICATION_CATALOG: readonly NotificationDefinition[] = [
     NotificationRecipientStrategy.EXPLICIT_USERS,
     {
       productKey: NotificationProductKey.SOCIAL,
+      audience: NotificationAudience.CLIENT_AREA,
+    },
+  ),
+  /**
+   * 2026-12-01 — weekly "enable two-step verification" nudge for a Client
+   * Area person without 2FA. Account-level (no company module), in-app only;
+   * published by the Client Notifications scheduler.
+   */
+  standard(
+    CLIENT_AREA_TWO_FACTOR_REMINDER_EVENT,
+    'security',
+    NotificationCategory.SECURITY,
+    NotificationRecipientStrategy.EXPLICIT_USERS,
+    {
+      productKey: NotificationProductKey.PLATFORM,
       audience: NotificationAudience.CLIENT_AREA,
     },
   ),

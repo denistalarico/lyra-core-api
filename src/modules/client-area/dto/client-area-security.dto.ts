@@ -21,6 +21,17 @@ export class ClientAreaChangePasswordDto extends ClientAreaPasswordProofDto {
   passwordConfirmation!: string;
 }
 
+/** 2026-12-01 — replaces the agency's temporary password on first login. */
+export class ClientAreaInitialPasswordDto {
+  @IsString()
+  @Length(10, 128)
+  password!: string;
+
+  @IsString()
+  @Length(10, 128)
+  passwordConfirmation!: string;
+}
+
 export class ClientAreaSetupTwoFactorDto extends ClientAreaPasswordProofDto {
   @IsIn(['email', 'authenticator'])
   method!: 'email' | 'authenticator';

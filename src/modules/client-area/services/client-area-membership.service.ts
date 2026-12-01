@@ -659,7 +659,7 @@ export class ClientAreaMembershipService {
     );
   }
 
-  private membershipNotFound() {
+  membershipNotFound() {
     return codedError(
       NotFoundException,
       404,

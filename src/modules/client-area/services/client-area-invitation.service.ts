@@ -24,9 +24,12 @@ import { JwtService } from '@nestjs/jwt';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import type { Request } from 'express';
-import { MoreThan, DataSource, type EntityManager, In } from 'typeorm';
+import { MoreThan, DataSource, type EntityManager, In, IsNull } from 'typeorm';
 import { AgencyIdentityCredentialsService } from '../../agency/agency-identity-credentials.service';
-import { AgencyUserSecuritySettingsEntity } from '../../agency/entities/agency-auth.entities';
+import {
+  AgencyUserSecuritySettingsEntity,
+  AgencyUserSessionEntity,
+} from '../../agency/entities/agency-auth.entities';
 import {
   AgencyUserProfileEntity,
   AgencyWorkspaceUserEntity,
@@ -50,6 +53,11 @@ import {
   type ClientAreaRole,
 } from '../client-area.types';
 import { ClientAreaInvitationEntity } from '../entities/client-area-invitation.entity';
+import { ClientAreaIdentityPreferencesEntity } from '../entities/client-area-identity-preferences.entity';
+import {
+  generateClientAreaTemporaryPassword,
+  upsertClientAreaIdentityAccess,
+} from '../client-area-identity-access';
 import { ClientAreaIdentityContactEntity } from '../entities/client-area-identity-contact.entity';
 import { ClientAreaMembershipEntity } from '../entities/client-area-membership.entity';
 import { companyDisplayName } from './client-area-authorization.service';
@@ -259,23 +267,28 @@ export class ClientAreaInvitationService {
     ]);
 
     const userIds = [...new Set(memberships.map((entry) => entry.userId))];
-    const [identities, profiles, identityContacts] = userIds.length
-      ? await Promise.all([
-          manager.getRepository(AgencyUserSecuritySettingsEntity).find({
-            where: { tenantId: company.tenantId, userId: In(userIds) },
-          }),
-          manager.getRepository(AgencyUserProfileEntity).find({
-            where: { tenantId: company.tenantId, userId: In(userIds) },
-          }),
-          manager.getRepository(ClientAreaIdentityContactEntity).find({
-            where: {
-              tenantId: company.tenantId,
-              userId: In(userIds),
-              status: 'active',
-            },
-          }),
-        ])
-      : [[], [], []];
+    const [identities, profiles, identityContacts, accessStates] =
+      userIds.length
+        ? await Promise.all([
+            manager.getRepository(AgencyUserSecuritySettingsEntity).find({
+              where: { tenantId: company.tenantId, userId: In(userIds) },
+            }),
+            manager.getRepository(AgencyUserProfileEntity).find({
+              where: { tenantId: company.tenantId, userId: In(userIds) },
+            }),
+            manager.getRepository(ClientAreaIdentityContactEntity).find({
+              where: {
+                tenantId: company.tenantId,
+                userId: In(userIds),
+                status: 'active',
+              },
+            }),
+            manager.getRepository(ClientAreaIdentityPreferencesEntity).find({
+              where: { tenantId: company.tenantId, userId: In(userIds) },
+            }),
+          ])
+        : [[], [], [], []];
+    const accessOf = new Map(accessStates.map((row) => [row.userId, row]));
     const contactIds = [
       ...new Set(identityContacts.map((link) => link.contactId)),
     ];
@@ -329,6 +342,16 @@ export class ClientAreaInvitationService {
             status: membership.status,
             grantedAt: membership.grantedAt,
             revokedAt: membership.revokedAt,
+            // 2026-12-01 — present only for a login the agency prepared.
+            provisionedAccess: accessOf.get(membership.userId)?.provisionedAt
+              ? {
+                  provisionedAt: accessOf.get(membership.userId)!.provisionedAt,
+                  credentialsSentAt: accessOf.get(membership.userId)!
+                    .credentialsSentAt,
+                  passwordChangeRequired: accessOf.get(membership.userId)!
+                    .passwordChangeRequired,
+                }
+              : null,
           };
         }),
       invitations: invitations.map((invitation) => ({
@@ -495,79 +518,13 @@ export class ClientAreaInvitationService {
         { requireUsable: true },
       );
       await this.assertInviter(manager, actor, ref.company);
-      // CA7: the first invitation reserves ownership; company locking serializes invitations.
-      const hasMember = await manager
-        .getRepository(ClientAreaMembershipEntity)
-        .exists({
-          where: { companyContextId: ref.company.id, status: 'active' },
-        });
-      const hasInvitation = await manager
-        .getRepository(ClientAreaInvitationEntity)
-        .exists({
-          where: {
-            companyContextId: ref.company.id,
-            status: 'pending',
-            expiresAt: MoreThan(new Date()),
-          },
-        });
-      const effectiveRole: ClientAreaAccountRole =
-        !isClientActor(actor) &&
-        ((!hasMember && !hasInvitation) || role === 'client_owner')
-          ? 'client_owner'
-          : 'client_member';
-      if (
-        effectiveRole === 'client_owner' &&
-        ((await manager.getRepository(ClientAreaMembershipEntity).exists({
-          where: {
-            companyContextId: ref.company.id,
-            status: 'active',
-            role: 'client_owner',
-          },
-        })) ||
-          (await manager.getRepository(ClientAreaInvitationEntity).exists({
-            where: {
-              companyContextId: ref.company.id,
-              status: 'pending',
-              role: 'client_owner',
-              expiresAt: MoreThan(new Date()),
-            },
-          })))
-      )
-        throw new ConflictException(
-          'The company already has an Owner or a pending Owner invitation.',
-        );
-      const settings = await manager
-        .getRepository(ClientAreaCompanySettingsEntity)
-        .findOne({
-          where: { companyContextId: ref.company.id, tenantId: actor.tenantId },
-        });
-      const defaults: ClientAreaModuleLevels = {};
-      for (const key of CLIENT_AREA_MODULE_KEYS) {
-        const setting = settings?.moduleSettings?.[key];
-        if (
-          setting?.enabled &&
-          key !== 'agency_billing' &&
-          setting.defaultLevel
-        )
-          defaults[key] =
-            input.role && isClientAreaRole(input.role) && !input.accountRole
-              ? legacyDefaultLevel(input.role)
-              : setting.defaultLevel;
-      }
-      const moduleLevels = input.moduleLevels ?? defaults;
-      for (const key of Object.keys(
-        moduleLevels,
-      ) as (keyof ClientAreaModuleLevels)[])
-        if (
-          key === 'agency_billing' ||
-          !settings?.moduleSettings?.[key]?.enabled
-        )
-          throw clientAreaCodedError(
-            BadRequestException,
-            400,
-            CLIENT_AREA_ERROR_CODES.moduleUnavailable,
-            'Invitation cannot grant a disabled or Owner-only module.',
-          );
+      const { effectiveRole, moduleLevels } = await this.planGrant(
+        manager,
+        actor,
+        ref.company,
+        role,
+        input,
+      );
       const contact = await this.resolveInvitationContact(
         manager,
         ref.company,
@@ -648,6 +605,432 @@ export class ClientAreaInvitationService {
     return {
       invitation: this.projectInvitation(created.invitation),
       existingAccount: created.existingAccount,
+      delivery,
+    };
+  }
+
+  /**
+   * CA7 (D-12) — role and module levels of a new access, shared by invitation
+   * and provisioning: the first access of a company reserves ownership, one
+   * Owner per company, and levels only for modules the agency switched on.
+   * The caller holds the company's advisory lock.
+   */
+  private async planGrant(
+    manager: EntityManager,
+    actor: ClientAreaInvitationActor,
+    company: AgencyClientCompanyContext,
+    role: unknown,
+    input: {
+      role?: unknown;
+      accountRole?: unknown;
+      moduleLevels?: ClientAreaModuleLevels;
+    },
+  ): Promise<{
+    effectiveRole: ClientAreaAccountRole;
+    moduleLevels: ClientAreaModuleLevels;
+  }> {
+    const hasMember = await manager
+      .getRepository(ClientAreaMembershipEntity)
+      .exists({
+        where: { companyContextId: company.id, status: 'active' },
+      });
+    const hasInvitation = await manager
+      .getRepository(ClientAreaInvitationEntity)
+      .exists({
+        where: {
+          companyContextId: company.id,
+          status: 'pending',
+          expiresAt: MoreThan(new Date()),
+        },
+      });
+    const effectiveRole: ClientAreaAccountRole =
+      !isClientActor(actor) &&
+      ((!hasMember && !hasInvitation) || role === 'client_owner')
+        ? 'client_owner'
+        : 'client_member';
+    if (
+      effectiveRole === 'client_owner' &&
+      ((await manager.getRepository(ClientAreaMembershipEntity).exists({
+        where: {
+          companyContextId: company.id,
+          status: 'active',
+          role: 'client_owner',
+        },
+      })) ||
+        (await manager.getRepository(ClientAreaInvitationEntity).exists({
+          where: {
+            companyContextId: company.id,
+            status: 'pending',
+            role: 'client_owner',
+            expiresAt: MoreThan(new Date()),
+          },
+        })))
+    )
+      throw new ConflictException(
+        'The company already has an Owner or a pending Owner invitation.',
+      );
+    const settings = await manager
+      .getRepository(ClientAreaCompanySettingsEntity)
+      .findOne({
+        where: { companyContextId: company.id, tenantId: actor.tenantId },
+      });
+    const defaults: ClientAreaModuleLevels = {};
+    for (const key of CLIENT_AREA_MODULE_KEYS) {
+      const setting = settings?.moduleSettings?.[key];
+      if (setting?.enabled && key !== 'agency_billing' && setting.defaultLevel)
+        defaults[key] =
+          input.role && isClientAreaRole(input.role) && !input.accountRole
+            ? legacyDefaultLevel(input.role)
+            : setting.defaultLevel;
+    }
+    const moduleLevels = input.moduleLevels ?? defaults;
+    for (const key of Object.keys(
+      moduleLevels,
+    ) as (keyof ClientAreaModuleLevels)[])
+      if (key === 'agency_billing' || !settings?.moduleSettings?.[key]?.enabled)
+        throw clientAreaCodedError(
+          BadRequestException,
+          400,
+          CLIENT_AREA_ERROR_CODES.moduleUnavailable,
+          'Invitation cannot grant a disabled or Owner-only module.',
+        );
+    return { effectiveRole, moduleLevels };
+  }
+
+  /**
+   * 2026-12-01 — the agency creates the login itself, with an initial
+   * password it chooses, so it can prepare the environment (and validate the
+   * client's UI) before handing the access over. Same eligibility as an
+   * invitation (CRM person of the company, not an Agency operator, one Owner
+   * per company), but the identity and the membership exist at once.
+   *
+   * Only for a person without a Client Area account: an existing account has
+   * its own password, which the agency must never replace — that person is
+   * invited and accepts with it.
+   *
+   * Nothing is emailed here; `sendCredentials` does it when the agency is done.
+   */
+  async provision(
+    actor: ClientAreaAgencyActor,
+    clientId: string,
+    companyContextId: string,
+    input: {
+      contactId?: unknown;
+      accountRole?: unknown;
+      moduleLevels?: ClientAreaModuleLevels;
+      password?: unknown;
+      passwordConfirmation?: unknown;
+    },
+  ) {
+    assertClientAreaEnabled(this.config);
+    if (
+      input.accountRole !== undefined &&
+      !(CLIENT_AREA_ACCOUNT_ROLES as readonly unknown[]).includes(
+        input.accountRole,
+      )
+    ) {
+      throw clientAreaCodedError(
+        BadRequestException,
+        400,
+        CLIENT_AREA_ERROR_CODES.roleInvalid,
+        'Invalid Client Area role.',
+      );
+    }
+    const role = input.accountRole ?? 'client_member';
+    if (input.moduleLevels !== undefined)
+      validateModuleLevels(input.moduleLevels);
+
+    // Phase 1 — outside the lock: argon2 is slow. The policy needs the email
+    // (password ≠ email), so the person is resolved once here and re-checked
+    // inside the transaction.
+    const outside = this.dataSource.manager;
+    const preview = await this.resolveAgencyCompany(
+      outside,
+      actor,
+      clientId,
+      companyContextId,
+      { requireUsable: true },
+    );
+    const previewContact = await this.resolveInvitationContact(
+      outside,
+      preview.company,
+      { contactId: input.contactId },
+    );
+    const password = assertClientAreaPasswordPolicy({
+      password: input.password,
+      confirmation: input.passwordConfirmation ?? input.password,
+      email: previewContact.emailNormalized,
+    });
+    const passwordHash = await this.credentials.hashPassword(password);
+
+    try {
+      return await this.dataSource.transaction(async (manager) => {
+        await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `client_area_access:${companyContextId}`,
+        ]);
+        const ref = await this.resolveAgencyCompany(
+          manager,
+          actor,
+          clientId,
+          companyContextId,
+          { requireUsable: true },
+        );
+        await this.assertInviter(manager, actor, ref.company);
+        const contact = await this.resolveInvitationContact(
+          manager,
+          ref.company,
+          { contactId: input.contactId },
+        );
+        if (contact.emailNormalized !== previewContact.emailNormalized) {
+          throw new ConflictException('The person changed meanwhile. Retry.');
+        }
+        await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `client_area_identity:${ref.company.tenantId}:${contact.emailNormalized}`,
+        ]);
+        const existingAccount = await this.assertInvitable(
+          manager,
+          ref.company,
+          contact.emailNormalized,
+        );
+        if (existingAccount) {
+          throw clientAreaCodedError(
+            ConflictException,
+            409,
+            CLIENT_AREA_ERROR_CODES.provisionExistingAccount,
+            'This person already has a Client Area account. Send an invitation instead.',
+          );
+        }
+
+        // A pending invitation of the same person is superseded by the
+        // access itself (and must not keep reserving the Owner seat).
+        const invitations = manager.getRepository(ClientAreaInvitationEntity);
+        const pending = await invitations.find({
+          where: {
+            companyContextId: ref.company.id,
+            emailNormalized: contact.emailNormalized,
+            status: 'pending',
+          },
+          lock: { mode: 'pessimistic_write' },
+        });
+        for (const invitation of pending) {
+          await invitations.update(
+            { id: invitation.id, status: 'pending' },
+            {
+              status: 'revoked',
+              revokedAt: new Date(),
+              revokedByUserId: actor.userId,
+            },
+          );
+          await this.audit.record(manager, {
+            company: tupleOf(ref.company),
+            action: 'invitation_revoked',
+            actorSurface: 'agency',
+            actorUserId: actor.userId,
+            invitationId: invitation.id,
+            targetEmail: invitation.email,
+            metadata: { reason: 'replaced_by_provisioned_access' },
+          });
+        }
+
+        const { effectiveRole, moduleLevels } = await this.planGrant(
+          manager,
+          actor,
+          ref.company,
+          role,
+          { accountRole: input.accountRole, moduleLevels: input.moduleLevels },
+        );
+        const person = await manager.getRepository(ContactEntity).findOne({
+          where: {
+            id: contact.contactId,
+            tenantId: ref.company.tenantId,
+            workspaceId: ref.company.workspaceId,
+          },
+        });
+        const displayName =
+          person?.displayName?.trim().slice(0, 120) || contact.email;
+        const userId = await this.createIdentity(
+          manager,
+          {
+            tenantId: ref.company.tenantId,
+            emailNormalized: contact.emailNormalized,
+          },
+          { passwordHash, displayName },
+        );
+        await this.eligibility.linkIdentityInTransaction(manager, {
+          tenantId: ref.company.tenantId,
+          workspaceId: ref.company.workspaceId,
+          userId,
+          contactId: contact.contactId,
+          linkedByUserId: actor.userId,
+        });
+        const membership = await this.memberships.grantInTransaction(manager, {
+          tenantId: ref.company.tenantId,
+          companyContextId: ref.company.id,
+          userId,
+          role: effectiveRole,
+          moduleLevels,
+          grantedByUserId: actor.userId,
+          grantorSurface: 'agency',
+        });
+        await upsertClientAreaIdentityAccess(
+          manager,
+          { tenantId: ref.company.tenantId, userId },
+          {
+            provisionedAt: new Date(),
+            provisionedByUserId: actor.userId,
+            credentialsSentAt: null,
+            passwordChangeRequired: false,
+          },
+        );
+        await this.audit.record(manager, {
+          company: tupleOf(ref.company),
+          action: 'access_provisioned',
+          actorSurface: 'agency',
+          actorUserId: actor.userId,
+          membershipId: membership.id,
+          targetUserId: userId,
+          targetEmail: contact.email,
+          newRole: effectiveRole,
+        });
+
+        return {
+          member: {
+            membershipId: membership.id,
+            userId,
+            email: contact.email,
+            displayName,
+            accountRole: effectiveRole,
+          },
+          loginUrl: await this.emails.loginUrl(
+            ref.company.tenantId,
+            ref.company.workspaceId,
+          ),
+        };
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) throw this.memberships.membershipExists();
+      throw error;
+    }
+  }
+
+  /**
+   * 2026-12-01 — hands a prepared access over: a NEW temporary password
+   * (the agency's initial one is never mailed, and only its hash exists),
+   * every Client Area session of the identity ends (the agency's included),
+   * and the person must replace the password on the first login.
+   *
+   * Allowed while the agency still holds the credentials: a provisioned
+   * identity whose owner has not chosen a password yet. After that, the
+   * person recovers access with "Esqueci minha senha", never by the agency
+   * resetting it.
+   */
+  async sendCredentials(
+    actor: ClientAreaAgencyActor,
+    clientId: string,
+    companyContextId: string,
+    membershipId: string,
+  ) {
+    assertClientAreaEnabled(this.config);
+    if (!isUuid(membershipId)) throw this.memberships.membershipNotFound();
+    const temporaryPassword = generateClientAreaTemporaryPassword();
+    const passwordHash = await this.credentials.hashPassword(temporaryPassword);
+
+    const prepared = await this.dataSource.transaction(async (manager) => {
+      const ref = await this.resolveAgencyCompany(
+        manager,
+        actor,
+        clientId,
+        companyContextId,
+        { requireUsable: true },
+      );
+      await this.assertInviter(manager, actor, ref.company);
+      const membership = await manager
+        .getRepository(ClientAreaMembershipEntity)
+        .findOne({
+          where: {
+            id: membershipId,
+            tenantId: ref.company.tenantId,
+            companyContextId: ref.company.id,
+            status: 'active',
+          },
+        });
+      if (!membership) throw this.memberships.membershipNotFound();
+      const scope = {
+        tenantId: membership.tenantId,
+        userId: membership.userId,
+      };
+      const identity = await manager
+        .getRepository(AgencyUserSecuritySettingsEntity)
+        .findOne({ where: scope, lock: { mode: 'pessimistic_write' } });
+      const state = await manager
+        .getRepository(ClientAreaIdentityPreferencesEntity)
+        .findOne({ where: scope });
+      if (
+        !identity ||
+        !state?.provisionedAt ||
+        (state.credentialsSentAt && !state.passwordChangeRequired)
+      ) {
+        throw clientAreaCodedError(
+          ConflictException,
+          409,
+          CLIENT_AREA_ERROR_CODES.credentialsUnavailable,
+          'This person already chose a password. Use the password recovery instead.',
+        );
+      }
+      const now = new Date();
+      await manager
+        .getRepository(AgencyUserSecuritySettingsEntity)
+        .update(scope, { passwordHash, passwordUpdatedAt: now });
+      await manager.getRepository(AgencyUserSessionEntity).update(
+        {
+          ...scope,
+          surface: 'client_area',
+          revokedAt: IsNull(),
+        },
+        { status: 'expired', revokedAt: now },
+      );
+      await upsertClientAreaIdentityAccess(manager, scope, {
+        credentialsSentAt: now,
+        passwordChangeRequired: true,
+      });
+      await this.audit.record(manager, {
+        company: tupleOf(ref.company),
+        action: 'credentials_sent',
+        actorSurface: 'agency',
+        actorUserId: actor.userId,
+        membershipId: membership.id,
+        targetUserId: membership.userId,
+        targetEmail: identity.currentEmail,
+        metadata: { resend: Boolean(state.credentialsSentAt) },
+      });
+      return {
+        company: ref.company,
+        displayName: ref.displayName,
+        email: identity.currentEmail,
+        sentAt: now,
+      };
+    });
+
+    let delivery: 'sent' | 'failed' = 'sent';
+    try {
+      await this.emails.sendAccessCredentials({
+        tenantId: prepared.company.tenantId,
+        workspaceId: prepared.company.workspaceId,
+        to: prepared.email,
+        companyDisplayName: prepared.displayName,
+        temporaryPassword,
+      });
+    } catch (error) {
+      // The new password is committed; "Reenviar acesso" issues another one.
+      this.logger.warn(
+        `Client Area credentials email for membership ${membershipId} failed: ${(error as Error)?.message}`,
+      );
+      delivery = 'failed';
+    }
+
+    return {
+      email: prepared.email,
+      credentialsSentAt: prepared.sentAt,
       delivery,
     };
   }
@@ -1269,7 +1652,10 @@ export class ClientAreaInvitationService {
 
   private async createIdentity(
     manager: EntityManager,
-    invitation: ClientAreaInvitationEntity,
+    invitation: Pick<
+      ClientAreaInvitationEntity,
+      'tenantId' | 'emailNormalized'
+    >,
     signup: { passwordHash: string; displayName: string },
   ): Promise<string> {
     const security = manager.getRepository(AgencyUserSecuritySettingsEntity);

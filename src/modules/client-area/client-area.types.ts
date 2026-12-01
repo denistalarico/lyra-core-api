@@ -142,6 +142,9 @@ export const CLIENT_AREA_MEMBER_EVENT_ACTIONS = [
   'access_removed',
   'module_access_changed',
   'owner_transferred',
+  // 2026-12-01 — login prepared by the agency, credentials emailed later.
+  'access_provisioned',
+  'credentials_sent',
 ] as const;
 export type ClientAreaMemberEventAction =
   (typeof CLIENT_AREA_MEMBER_EVENT_ACTIONS)[number];
@@ -330,6 +333,10 @@ export const CLIENT_AREA_ERROR_CODES = {
   resetTokenInvalid: 'client_area_reset_token_invalid',
   // F4 (2026-11-24) — direct invitation by the Client Owner.
   ownerRequired: 'client_area_owner_required',
+  // 2026-12-01 — access prepared by the agency with an initial password.
+  provisionExistingAccount: 'client_area_provision_existing_account',
+  credentialsUnavailable: 'client_area_credentials_unavailable',
+  passwordChangeNotRequired: 'client_area_password_change_not_required',
   // PD3 — self-context. `selfContextNotFound` mirrors `companyNotFound`: one
   // generic answer for "not enabled", "no access", "revoked", "wrong tenant"
   // and "not an Agency operator", so nothing is enumerable.

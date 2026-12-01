@@ -44,6 +44,7 @@ import {
   isLiveSession,
 } from './client-area-session.service';
 import { ClientAreaManagementService } from './client-area-management.service';
+import { isClientAreaPasswordChangeRequired } from '../client-area-identity-access';
 
 const AGENCY_CONNECTION = 'agency';
 const ACCESS_TOKEN_TTL = '15m';
@@ -55,6 +56,8 @@ export type ClientAreaUserResponse = {
   email: string;
   displayName: string;
   avatarUrl: string | null;
+  /** 2026-12-01 — the agency's temporary password is in force: replace it now. */
+  passwordChangeRequired: boolean;
 };
 
 export type ClientAreaAuthenticatedResponse = {
@@ -361,7 +364,23 @@ export class ClientAreaAuthService {
       avatarUrl: profile?.avatarAssetKey
         ? `/client-area/me/profile/avatar?v=${profile.updatedAt.getTime()}`
         : null,
+      passwordChangeRequired: await this.passwordChangeRequired(identity),
     };
+  }
+
+  private async passwordChangeRequired(identity: {
+    tenantId: string;
+    userId: string;
+  }) {
+    try {
+      return await isClientAreaPasswordChangeRequired(
+        this.profilesRepo.manager,
+        identity,
+      );
+    } catch {
+      // Never block a session on this flag; the security page still works.
+      return false;
+    }
   }
 
   /**

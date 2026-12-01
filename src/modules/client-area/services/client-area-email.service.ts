@@ -81,6 +81,38 @@ export function renderClientAreaInvitationEmail(input: {
   };
 }
 
+export function buildClientAreaLoginUrl(baseUrl: string, slug?: string) {
+  return `${baseUrl}/client-area/login${slug ? `?a=${encodeURIComponent(slug)}` : ''}`;
+}
+
+/** 2026-12-01 — the access the agency prepared, with a temporary password. */
+export function renderClientAreaAccessCredentialsEmail(input: {
+  companyDisplayName: string;
+  email: string;
+  temporaryPassword: string;
+  url: string;
+  productName: string;
+  brand?: TransactionalEmailBrand;
+}) {
+  const product = escapeHtml(input.productName);
+  const { html, text } = renderTransactionalEmail({
+    title: `Seu acesso à ${product}`,
+    intro: `Seu acesso a <strong>${escapeHtml(input.companyDisplayName)}</strong> está pronto. Entre com os dados abaixo:<br/><br/>Login: <strong>${escapeHtml(input.email)}</strong><br/>Senha temporária: <strong>${escapeHtml(input.temporaryPassword)}</strong>`,
+    buttonLabel: 'Acessar agora',
+    buttonUrl: input.url,
+    secondaryText: `No primeiro acesso você vai criar a sua própria senha. Depois, recomendamos ativar a verificação em duas etapas em Configurações › Segurança.<br/>Se o botão não funcionar, copie este endereço no navegador:<br/>${escapeHtml(input.url)}`,
+    footerText:
+      'Não compartilhe esta senha. Se você não esperava este acesso, avise a agência.',
+    brand: input.brand,
+  });
+
+  return {
+    subject: `Seu acesso a ${input.companyDisplayName}`,
+    html,
+    text,
+  };
+}
+
 export function renderClientAreaResetEmail(input: {
   url: string;
   ttlMinutes: number;
@@ -160,6 +192,37 @@ export class ClientAreaEmailService {
         settings?.publicSlug,
       ),
       expiresAt: input.expiresAt,
+      productName: this.productName(),
+      brand: await this.brand(input.tenantId, input.workspaceId),
+    });
+
+    await this.emailService.sendEmail({
+      to: input.to,
+      ...email,
+      override: await this.transport(input.tenantId, input.workspaceId),
+    });
+  }
+
+  /** Where the client signs in, with the agency's public slug when set. */
+  async loginUrl(tenantId: string, workspaceId: string) {
+    const settings = await this.settingsRepo.findOne({
+      where: { tenantId, workspaceId },
+    });
+    return buildClientAreaLoginUrl(this.frontendUrl(), settings?.publicSlug);
+  }
+
+  async sendAccessCredentials(input: {
+    tenantId: string;
+    workspaceId: string;
+    to: string;
+    companyDisplayName: string;
+    temporaryPassword: string;
+  }) {
+    const email = renderClientAreaAccessCredentialsEmail({
+      companyDisplayName: input.companyDisplayName,
+      email: input.to,
+      temporaryPassword: input.temporaryPassword,
+      url: await this.loginUrl(input.tenantId, input.workspaceId),
       productName: this.productName(),
       brand: await this.brand(input.tenantId, input.workspaceId),
     });

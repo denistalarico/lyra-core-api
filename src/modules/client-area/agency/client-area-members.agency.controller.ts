@@ -15,6 +15,7 @@ import { PermissionsGuard, RequirePermission } from '../../permissions';
 import {
   ChangeClientAreaMemberRoleDto,
   CreateClientAreaInvitationDto,
+  ProvisionClientAreaMemberDto,
 } from '../dto/client-area.dto';
 import {
   ClientAreaInvitationService,
@@ -73,6 +74,39 @@ export class ClientAreaMembersAgencyController {
       clientId,
       companyContextId,
       dto,
+    );
+  }
+
+  /** 2026-12-01 — creates the login now, with the password the agency set. */
+  @Post('members/provision')
+  provision(
+    @AuthenticatedUser() user: AuthTokenPayload,
+    @Param('clientId') clientId: string,
+    @Param('companyContextId') companyContextId: string,
+    @Body() dto: ProvisionClientAreaMemberDto,
+  ) {
+    return this.invitations.provision(
+      actorFrom(user),
+      clientId,
+      companyContextId,
+      dto,
+    );
+  }
+
+  /** Emails the login with a new temporary password (replace on first login). */
+  @Post('members/:membershipId/send-credentials')
+  @HttpCode(200)
+  sendCredentials(
+    @AuthenticatedUser() user: AuthTokenPayload,
+    @Param('clientId') clientId: string,
+    @Param('companyContextId') companyContextId: string,
+    @Param('membershipId') membershipId: string,
+  ) {
+    return this.invitations.sendCredentials(
+      actorFrom(user),
+      clientId,
+      companyContextId,
+      membershipId,
     );
   }
 

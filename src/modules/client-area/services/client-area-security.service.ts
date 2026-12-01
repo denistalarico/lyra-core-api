@@ -24,10 +24,15 @@ import {
 import type {
   ClientAreaChangePasswordDto,
   ClientAreaConfirmTwoFactorDto,
+  ClientAreaInitialPasswordDto,
   ClientAreaPasswordProofDto,
   ClientAreaSetupTwoFactorDto,
 } from '../dto/client-area-security.dto';
 import { isLiveSession } from './client-area-session.service';
+import {
+  clearClientAreaPasswordChangeRequired,
+  isClientAreaPasswordChangeRequired,
+} from '../client-area-identity-access';
 
 const surface = 'client_area' as const;
 
@@ -45,6 +50,15 @@ function invalidProof(message = 'Invalid credentials.') {
     error: 'Bad Request',
     message,
     code: CLIENT_AREA_ERROR_CODES.invalidCredentials,
+  });
+}
+
+function passwordChangeNotRequired() {
+  return new ConflictException({
+    statusCode: 409,
+    error: 'Conflict',
+    message: 'The password was already changed.',
+    code: CLIENT_AREA_ERROR_CODES.passwordChangeNotRequired,
   });
 }
 
@@ -132,6 +146,70 @@ export class ClientAreaSecurityService {
         passwordHash,
         passwordUpdatedAt: new Date(),
       });
+      await clearClientAreaPasswordChangeRequired(
+        manager,
+        this.scope(identity),
+      );
+      await manager.getRepository(AgencyUserSessionEntity).update(
+        {
+          ...this.scope(identity),
+          surface,
+          id: Not(identity.sessionId),
+          revokedAt: IsNull(),
+        },
+        { status: 'expired', revokedAt: new Date() },
+      );
+    });
+    return { success: true };
+  }
+
+  /**
+   * 2026-12-01 — first login with the temporary password the agency emailed.
+   * The session itself is the proof: sending revoked every earlier session,
+   * so only someone who signed in with the emailed password holds one while
+   * the flag is set. Refused (409) once the person has chosen a password.
+   */
+  async setInitialPassword(
+    identity: ClientAreaIdentity,
+    dto: ClientAreaInitialPasswordDto,
+  ) {
+    const before = await this.db
+      .getRepository(AgencyUserSecuritySettingsEntity)
+      .findOne({ where: this.scope(identity) });
+    if (!before) throw new UnauthorizedException('Invalid identity.');
+    if (!(await isClientAreaPasswordChangeRequired(this.db.manager, identity)))
+      throw passwordChangeNotRequired();
+    const password = assertClientAreaPasswordPolicy({
+      password: dto.password,
+      confirmation: dto.passwordConfirmation,
+      email: before.currentEmail,
+    });
+    if (await this.credentials.verifyPassword(before, password))
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: 'Choose a password different from the temporary one.',
+        code: CLIENT_AREA_ERROR_CODES.passwordPolicy,
+      });
+    const passwordHash = await this.credentials.hashPassword(password);
+    await this.db.transaction(async (manager) => {
+      const repo = manager.getRepository(AgencyUserSecuritySettingsEntity);
+      const row = await repo.findOne({
+        where: this.scope(identity),
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!row || row.passwordHash !== before.passwordHash)
+        throw new ConflictException('Credentials changed. Retry.');
+      if (!(await isClientAreaPasswordChangeRequired(manager, identity)))
+        throw passwordChangeNotRequired();
+      await repo.update(this.scope(identity), {
+        passwordHash,
+        passwordUpdatedAt: new Date(),
+      });
+      await clearClientAreaPasswordChangeRequired(
+        manager,
+        this.scope(identity),
+      );
       await manager.getRepository(AgencyUserSessionEntity).update(
         {
           ...this.scope(identity),

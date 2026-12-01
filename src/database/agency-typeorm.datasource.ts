@@ -323,6 +323,7 @@ import { AddClientConversationClearedBefore1805900000002 } from './migrations/18
 import { PrivacyFoundations1806000000000 } from './migrations/1806000000000-priv-01-privacy-foundations';
 import { PrivacyContributionGrain1806100000000 } from './migrations/1806100000000-priv-02-contribution-grain';
 import { AddInboxIgnoredContacts1806100000001 } from './migrations/1806100000001-add-inbox-ignored-contacts';
+import { ClientAreaProvisionedAccess1806200000000 } from './migrations/1806200000000-client-area-provisioned-access';
 import { CreateSocialTrendSnapshots1803600000000 } from './migrations/1803600000000-create-social-trend-snapshots';
 import { AddSocialApprovalCardCustomization1803300000000 } from './migrations/1803300000000-add-social-approval-card-customization';
 import { CreateSocialAnalyticsDashboards1794600000000 } from './migrations/1794600000000-create-social-analytics-dashboards';
@@ -676,5 +677,6 @@ export const AgencyDataSource = new DataSource({
     PrivacyFoundations1806000000000,
     PrivacyContributionGrain1806100000000,
     AddInboxIgnoredContacts1806100000001,
+    ClientAreaProvisionedAccess1806200000000,
   ],
 });

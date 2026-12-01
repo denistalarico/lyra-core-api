@@ -18,6 +18,7 @@ import type {
   ClientNotificationSurface,
 } from '../../notifications/ports/client-notification-surface.port';
 import { clientNotificationDefinitionForEvent } from '../client-notification-catalog';
+import { CLIENT_AREA_ACCOUNT_AUDIENCE_MODULE } from '../../notifications/catalog/agency-notification.catalog';
 
 const AGENCY_CONNECTION = 'agency';
 
@@ -79,9 +80,16 @@ export class ClientNotificationSurfaceService implements ClientNotificationSurfa
       },
     });
 
-    const permitted = memberships.filter((membership) =>
-      this.hasPermission(membership, query.requiredPermission),
-    );
+    // 2026-12-01 — account-level notices (e.g. the 2FA reminder) concern the
+    // person, not a product: any active, eligible member qualifies, with no
+    // role permission and no company module gate.
+    const accountLevel =
+      query.requiredModule === CLIENT_AREA_ACCOUNT_AUDIENCE_MODULE;
+    const permitted = accountLevel
+      ? memberships
+      : memberships.filter((membership) =>
+          this.hasPermission(membership, query.requiredPermission),
+        );
 
     if (permitted.length === 0) return [];
 
@@ -91,7 +99,7 @@ export class ClientNotificationSurfaceService implements ClientNotificationSurfa
     // surface, not a product. Resolved from the membership because the
     // entitlement hangs off the Agency Client, and checked once since every
     // membership of one company shares it.
-    if (!(await this.moduleEnabled(query, permitted[0]))) {
+    if (!accountLevel && !(await this.moduleEnabled(query, permitted[0]))) {
       return [];
     }
 

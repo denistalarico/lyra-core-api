@@ -19,6 +19,7 @@ import {
   CLIENT_AREA_SURFACE,
   ClientAreaSessionService,
 } from './client-area-session.service';
+import { clearClientAreaPasswordChangeRequired } from '../client-area-identity-access';
 
 const AGENCY_CONNECTION = 'agency';
 export const CLIENT_AREA_RESET_TTL_MINUTES = 30;
@@ -145,6 +146,8 @@ export class ClientAreaPasswordResetService {
           passwordUpdatedAt: new Date(),
         },
       );
+      // The person chose a password: an agency temporary one is gone.
+      await clearClientAreaPasswordChangeRequired(manager, identity);
       await resets.update(
         {
           tenantId: reset.tenantId,

@@ -12,6 +12,7 @@ import { NotificationRealtimeService } from '../notifications/services';
 import { ClientNotificationsController } from './controllers/client-notifications.controller';
 import { ClientNotificationSurfaceService } from './services/client-notification-surface.service';
 import { ClientNotificationsService } from './services/client-notifications.service';
+import { ClientTwoFactorReminderScheduler } from './services/client-two-factor-reminder.scheduler';
 
 /**
  * NTF-C1 — the join between the Notifications Core and the Client Area.
@@ -80,7 +81,11 @@ import { ClientNotificationsService } from './services/client-notifications.serv
     ),
   ],
   controllers: [ClientNotificationsController],
-  providers: [ClientNotificationSurfaceService, ClientNotificationsService],
+  providers: [
+    ClientNotificationSurfaceService,
+    ClientNotificationsService,
+    ClientTwoFactorReminderScheduler,
+  ],
   exports: [ClientNotificationsService],
 })
 export class ClientNotificationsModule implements OnModuleInit {

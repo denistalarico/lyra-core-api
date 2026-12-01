@@ -14,4 +14,22 @@ export class ClientAreaIdentityPreferencesEntity {
     | 'es';
   @Column({ name: 'sidebar_collapsed', type: 'boolean', default: false })
   sidebarCollapsed!: boolean;
+  /** Login created by the agency with an initial password (not by invitation). */
+  @Column({ name: 'provisioned_at', type: 'timestamptz', nullable: true })
+  provisionedAt!: Date | null;
+  @Column({ name: 'provisioned_by_user_id', type: 'uuid', nullable: true })
+  provisionedByUserId!: string | null;
+  /** Last time the agency emailed the login with a temporary password. */
+  @Column({ name: 'credentials_sent_at', type: 'timestamptz', nullable: true })
+  credentialsSentAt!: Date | null;
+  /** The emailed temporary password is still in force: replace it on login. */
+  @Column({ name: 'password_change_required', type: 'boolean', default: false })
+  passwordChangeRequired!: boolean;
+  /** Paces the weekly "enable 2FA" notification. */
+  @Column({
+    name: 'two_factor_reminded_at',
+    type: 'timestamptz',
+    nullable: true,
+  })
+  twoFactorRemindedAt!: Date | null;
 }

@@ -108,6 +108,27 @@ export class CreateClientAreaInvitationDto {
   role?: string;
 }
 
+/** 2026-12-01 — login created by the agency with an initial password. */
+export class ProvisionClientAreaMemberDto {
+  @IsUUID()
+  contactId!: string;
+
+  @IsOptional()
+  @IsIn(CLIENT_AREA_ACCOUNT_ROLES)
+  accountRole?: ClientAreaAccountRole;
+
+  @IsOptional() @IsObject() moduleLevels?: ClientAreaModuleLevels;
+
+  @IsString()
+  @MaxLength(128)
+  password!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  passwordConfirmation?: string;
+}
+
 export class ChangeClientAreaMemberRoleDto {
   @IsIn(CLIENT_AREA_ROLES)
   role!: string;
