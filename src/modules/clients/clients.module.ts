@@ -4,6 +4,8 @@ import { APP_INTERCEPTOR } from '@nestjs/core';
 import { CompanyProductsModule } from '../../common/company-products/company-products.module';
 import { CompanyProductWriteInterceptor } from '../../common/company-products/company-product-write.interceptor';
 import { ClientCompanyProductsService } from './services/client-company-products.service';
+import { ClientDataPurgeService } from './services/client-data-purge.service';
+import { FilesModule } from '../../common/files/files.module';
 import { ClientManagedTenantProvisioningService } from './services/client-managed-tenant-provisioning.service';
 import { ClientCompanyProductsScheduler } from './services/client-company-products.scheduler';
 import { ClientCompanyProductsController } from './controllers/client-company-products.controller';
@@ -49,6 +51,7 @@ const AGENCY_CONNECTION = 'agency';
   imports: [
     CompanyLogoRegistryModule,
     CompanyProductsModule,
+    FilesModule,
     AgencyContactsModule,
     FinanceModule,
     NotificationsModule,
@@ -86,6 +89,7 @@ const AGENCY_CONNECTION = 'agency';
   providers: [
     CompanyProductClientAccessGuard,
     ClientCompanyProductsService,
+    ClientDataPurgeService,
     ClientManagedTenantProvisioningService,
     ClientCompanyProductsScheduler,
     { provide: APP_INTERCEPTOR, useClass: CompanyProductWriteInterceptor },

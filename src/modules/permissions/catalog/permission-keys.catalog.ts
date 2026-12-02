@@ -183,7 +183,7 @@ const RAW_PERMISSIONS: RawPermission[] = [
   ['agency.clients.profile.create.admin', MANAGER_UP],
   ['agency.clients.profile.update.assigned', MANAGER_UP],
   ['agency.clients.profile.archive.admin', MANAGER_UP],
-  ['agency.clients.profile.delete.owner_only', ADMIN_UP, true],
+  ['agency.clients.profile.delete.owner_only', OWNER_ONLY, true],
   ['agency.clients.profitability.view.owner_or_finance', ADMIN_UP],
   ['agency.clients.products.view.assigned', ALL_ROLES],
   ['agency.clients.products.manage.admin', ADMIN_UP],

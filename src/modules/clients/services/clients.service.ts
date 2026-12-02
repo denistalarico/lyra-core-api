@@ -28,6 +28,7 @@ import {
 } from '../enums';
 import { AgencyClientLifecycleHooks } from '../agency-client-lifecycle-hooks';
 import { ClientCompanySetupService } from './client-company-setup.service';
+import { disconnectArchivedClientIntegrations } from './client-data-purge';
 import { ClientCostCenterService } from './client-cost-center.service';
 import { ClientNotificationPublisher } from './client-notification.publisher';
 import { ClientsProfitabilityService } from './clients-profitability.service';
@@ -575,6 +576,24 @@ export class ClientsService {
       client.archiveStatus = 'none';
       const saved = await repository.save(client);
       await archiveLinkedActivities(manager, saved, ActivityEntityType.Client);
+      // Archiving skips offboarding: an open onboarding/offboarding ends here.
+      await manager.getRepository(ClientLifecycleProcess).update(
+        {
+          tenantId: context.tenantId,
+          workspaceId: context.workspaceId,
+          clientId: saved.id,
+          status: ClientLifecycleProcessStatus.InProgress,
+        },
+        {
+          status: ClientLifecycleProcessStatus.Cancelled,
+          updatedById: context.userId,
+        },
+      );
+      await disconnectArchivedClientIntegrations(manager, {
+        tenantId: context.tenantId,
+        workspaceId: context.workspaceId,
+        clientId: saved.id,
+      });
       return saved;
     };
     const saved = operation
@@ -611,20 +630,6 @@ export class ClientsService {
     client.archivedAt = null;
 
     return this.clientsRepository.save(client);
-  }
-
-  async remove(context: RequestContext, clientId: string) {
-    const client = await this.findAny(context, clientId);
-
-    if (client.status !== AgencyClientStatus.Archived) {
-      throw new BadRequestException(
-        'Client must be archived before it can be permanently deleted',
-      );
-    }
-
-    await this.clientsRepository.remove(client);
-
-    return { deleted: true };
   }
 
   private async projectCompanySetup(client: AgencyClient) {

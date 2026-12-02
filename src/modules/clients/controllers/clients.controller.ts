@@ -1,6 +1,7 @@
 import { AgencyClientStatus } from '../enums';
 import { ConflictException } from '@nestjs/common';
 import { ClientCompanyProductsService } from '../services/client-company-products.service';
+import { ClientDataPurgeService } from '../services/client-data-purge.service';
 import {
   Body,
   Controller,
@@ -55,6 +56,7 @@ export class ClientsController {
     private readonly clientsService: ClientsService,
     private readonly companyProducts: ClientCompanyProductsService,
     private readonly clientsProfitabilityService: ClientsProfitabilityService,
+    private readonly clientDataPurge: ClientDataPurgeService,
   ) {}
 
   // TODO(permissions): enforce assigned/portfolio client scope once client access
@@ -222,6 +224,6 @@ export class ClientsController {
     @AuthorizedContext() context: AuthorizedRequestContext,
     @Param('clientId') clientId: string,
   ) {
-    return this.clientsService.remove(context, clientId);
+    return this.clientDataPurge.deletePermanently(context, clientId);
   }
 }
