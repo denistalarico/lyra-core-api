@@ -17,7 +17,8 @@ type WorkflowCollaborators = [
  */
 export function approvalWorkflowStubs(): WorkflowCollaborators {
   const pieces = {
-    resolveStep: () => Promise.resolve({ id: randomUUID(), pieceId: randomUUID() }),
+    resolveStep: () =>
+      Promise.resolve({ id: randomUUID(), pieceId: randomUUID() }),
     attachRequest: () => Promise.resolve(undefined),
     afterTransition: () => Promise.resolve(undefined),
     recordRequestEvent: () => Promise.resolve(undefined),
@@ -27,6 +28,7 @@ export function approvalWorkflowStubs(): WorkflowCollaborators {
     canDecideInternal: () => true,
     assertInternalDecider: () => undefined,
     requiredClientApprovers: () => Promise.resolve(null),
+    clientStage: () => Promise.resolve({ requiredIds: null }),
     assertClientDecider: () => Promise.resolve(undefined),
     canDecideClient: () => Promise.resolve(true),
     eligibleClientApprovers: () => Promise.resolve([]),

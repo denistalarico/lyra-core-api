@@ -38,10 +38,7 @@ import {
   SocialDestinationCreativeEntity,
   SocialPlanEntity,
 } from '../social-planner/entities';
-import {
-  APPROVAL_NO_CLIENT_APPROVER,
-  SocialApprovalAuthorityService,
-} from './social-approval-authority.service';
+import { SocialApprovalAuthorityService } from './social-approval-authority.service';
 import { ClientApprovalBoardService } from './client/client-approval-board.service';
 import { ClientApprovalsService } from './client/client-approvals.service';
 import { SelfApprovalsService } from './client/self-approvals.service';
@@ -736,19 +733,19 @@ run('AR1 approval pieces (real PostgreSQL)', () => {
       expect(saved.status).toBe('approved');
     });
 
-    it('company without Owner and without a list refuses the send', async () => {
+    it('company without Owner and without a list: internal approval is final', async () => {
       const { request } = await draftRequest(scopeNoOwner);
       await approvals.submit(scopeNoOwner, request.id, operator);
-      await expect(
-        approvals.approveInternal(scopeNoOwner, request.id, ownerUser, 'owner'),
-      ).rejects.toEqual(expectCode(APPROVAL_NO_CLIENT_APPROVER));
-      expect(
-        (
-          await db
-            .getRepository(SocialApprovalRequestEntity)
-            .findOneByOrFail({ id: request.id })
-        ).status,
-      ).toBe('awaiting_internal_review');
+      const saved = await approvals.approveInternal(
+        scopeNoOwner,
+        request.id,
+        ownerUser,
+        'owner',
+      );
+      expect(saved).toMatchObject({
+        status: 'approved',
+        resolution: 'internal_final',
+      });
     });
 
     it('"first" closes on the first decision and a second is refused', async () => {

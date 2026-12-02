@@ -152,11 +152,29 @@ export class SocialApprovalAuthorityService {
     scope: CompanyAwareScope,
     settings: ApprovalSettingsForAuthority,
   ): Promise<string[] | null> {
+    const stage = await this.clientStage(manager, scope, settings);
+    if (!stage) throw new ApprovalNoClientApproverException();
+    return stage.requiredIds;
+  }
+
+  /**
+   * Same read as `requiredClientApprovers`, without refusing: `null` when the
+   * company has nobody to decide, so the internal decision stands as final
+   * instead of blocking the piece.
+   */
+  async clientStage(
+    manager: EntityManager,
+    scope: CompanyAwareScope,
+    settings: ApprovalSettingsForAuthority,
+  ): Promise<{ requiredIds: string[] | null } | null> {
     const approvers = await this.designated(manager, scope, settings);
-    if (approvers.length === 0) throw new ApprovalNoClientApproverException();
-    return settings.clientDecisionPolicy === 'all'
-      ? approvers.map((approver) => approver.id)
-      : null;
+    if (approvers.length === 0) return null;
+    return {
+      requiredIds:
+        settings.clientDecisionPolicy === 'all'
+          ? approvers.map((approver) => approver.id)
+          : null,
+    };
   }
 
   /** The approved decisions of the round currently open on this request. */

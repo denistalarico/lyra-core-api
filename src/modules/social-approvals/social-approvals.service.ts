@@ -797,12 +797,16 @@ export class SocialApprovalsService {
     // land on the batch's card and notification, and nobody would hear of it.
     if (item.status === 'changes_requested' && !batchId) item.batchId = null;
     const settings = await this.settings.get(scope, manager);
-    const skipInternal =
+    // Internal stage off but nobody on the client side to decide: the piece
+    // goes through the internal stage, whose approval is then final.
+    const clientStage =
       approvalScopeKind(scope) === 'managed_client' &&
-      !settings.internalApprovalEnabled;
-    if (skipInternal) {
-      item.requiredClientApproverIds =
-        await this.authority.requiredClientApprovers(manager, scope, settings);
+      !settings.internalApprovalEnabled
+        ? await this.authority.clientStage(manager, scope, settings)
+        : null;
+    const skipInternal = Boolean(clientStage);
+    if (clientStage) {
+      item.requiredClientApproverIds = clientStage.requiredIds;
       item.status = 'awaiting_client';
       item.currentStage = 'client';
       item.sentToClientAt = new Date();
@@ -961,14 +965,13 @@ export class SocialApprovalsService {
         userId: actor.userId!,
         role,
       });
-      const final = internalApprovalIsFinal(request);
-      const required = final
+      // A managed client with nobody to decide on its side does not block
+      // the piece: the internal approval is the final one.
+      const clientStage = internalApprovalIsFinal(request)
         ? null
-        : await this.authority.requiredClientApprovers(
-            manager,
-            scope,
-            settings,
-          );
+        : await this.authority.clientStage(manager, scope, settings);
+      const final = !clientStage;
+      const required = clientStage?.requiredIds ?? null;
       const note = notes
         ? await this.addCommentEntity(
             manager,
