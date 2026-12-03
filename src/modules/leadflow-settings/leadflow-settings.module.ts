@@ -18,6 +18,9 @@ import { LeadFlowClientSettingsService } from './services/leadflow-client-settin
 import { CompanyContextService } from './services/company-context.service';
 import { InboxDomainOutboxEntity } from '../inbox/entities/inbox-domain-outbox.entity';
 
+import { LeadFlowAgendaSettingsController } from './leadflow-agenda-settings.controller';
+import { LeadFlowAgendaSettingsService } from './services/leadflow-agenda-settings.service';
+
 @Module({
   imports: [
     CompanyProductsModule,
@@ -37,12 +40,14 @@ import { InboxDomainOutboxEntity } from '../inbox/entities/inbox-domain-outbox.e
     LeadFlowAgencySettingsController,
     LeadFlowBusinessModesController,
     LeadFlowClientSettingsController,
+    LeadFlowAgendaSettingsController,
   ],
   providers: [
     LeadFlowCompanyProductParticipant,
     LeadFlowBusinessModeTemplateService,
     LeadFlowBusinessModeTemplateSeederService,
     LeadFlowClientSettingsService,
+    LeadFlowAgendaSettingsService,
     CompanyContextService,
   ],
   exports: [

@@ -8,14 +8,16 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Not, Repository } from 'typeorm';
 import type { CompanyAwareScope } from '../../../common/context/company-aware-scope';
-import type { ClientApprovalBoardQueryDto } from '../dto/social-approval-piece.dto';
+import type {
+  ClientApprovalBoardQueryDto,
+  UpdateApprovalPieceCardDto,
+} from '../dto/social-approval-piece.dto';
 import {
   SocialApprovalPieceEntity,
   SocialApprovalRequestEntity,
   SocialApprovalStepEntity,
   type SocialApprovalBoardColumn,
 } from '../entities';
-import { SocialContentItemEntity } from '../../social-planner/entities';
 import { ApprovalSubjectResolver } from '../subjects/approval-subject-resolver';
 import { approvalScopeWhere } from '../approval-scope';
 import { SocialApprovalPieceSyncService } from '../social-approval-piece-sync.service';
@@ -30,6 +32,7 @@ import {
   buildClientBoardStep,
   CLIENT_BOARD_COLUMNS,
   type ClientBoardColumn,
+  type ClientBoardPlanning,
   type ClientPieceDetail,
 } from './client-approval-board.view';
 import type { ClientApprovalDetail } from './client-approval.view';
@@ -247,6 +250,83 @@ export class ClientApprovalBoardService {
     return this.agencyBoard.archiveCards(cards, actorUserId);
   }
 
+  /**
+   * 2026-12-03 — the planning attributes the Agency card shows (date, plan,
+   * campaign, format, destinations), for the company's own content items.
+   */
+  private async planningOf(itemIds: readonly string[]) {
+    const result = new Map<
+      string,
+      { inCampaign: boolean; planning: ClientBoardPlanning }
+    >();
+    if (!itemIds.length) return result;
+    const rows = await this.pieces.manager.query<
+      Array<{
+        id: string;
+        campaign_instance_id: string | null;
+        planned_date: string | null;
+        content_type: string | null;
+        creative_format: string | null;
+        plan_title: string | null;
+        campaign_name: string | null;
+        destinations: Array<{ channel: string; placement: string }> | null;
+      }>
+    >(
+      `SELECT item.id, item.campaign_instance_id,
+              to_char(item.planned_date, 'YYYY-MM-DD') AS planned_date,
+              item.content_type, item.creative_format,
+              plan.title AS plan_title, campaign.name AS campaign_name,
+              (SELECT COALESCE(json_agg(json_build_object('channel', d.channel, 'placement', d.placement) ORDER BY d.channel, d.placement), '[]'::json)
+                 FROM social_content_destinations d WHERE d.content_item_id = item.id) AS destinations
+         FROM social_content_items item
+         LEFT JOIN social_plans plan ON plan.id = item.plan_id
+         LEFT JOIN social_campaign_instances campaign ON campaign.id = item.campaign_instance_id
+        WHERE item.id = ANY($1::uuid[])`,
+      [itemIds],
+    );
+    for (const row of rows)
+      result.set(row.id, {
+        inCampaign: Boolean(row.campaign_instance_id),
+        planning: {
+          plannedDate: row.planned_date,
+          planTitle: row.plan_title,
+          campaignName: row.campaign_name,
+          contentType: row.content_type,
+          creativeFormat: row.creative_format,
+          destinations: row.destinations ?? [],
+        },
+      });
+    return result;
+  }
+
+  /** 2026-12-03 — color, tags and attributes; never the title. */
+  async updateCardFor(
+    source: ClientBoardSource,
+    pieceId: string,
+    input: UpdateApprovalPieceCardDto,
+  ) {
+    this.requireManage(source);
+    await this.findVisiblePiece(source, pieceId);
+    return this.pieceActions.updateCard(source.scope, pieceId, {
+      ...(input.cardColor ? { cardColor: input.cardColor } : {}),
+      ...(input.tags ? { tags: input.tags } : {}),
+      ...(input.display ? { display: input.display } : {}),
+    });
+  }
+
+  updateCard(
+    scope: CompanyAwareScope,
+    pieceId: string,
+    input: UpdateApprovalPieceCardDto,
+    reader: ClientApprovalReader,
+  ) {
+    return this.updateCardFor(
+      this.companySource(scope, reader),
+      pieceId,
+      input,
+    );
+  }
+
   private requireManage(source: ClientBoardSource) {
     if (!source.canManage)
       throw new BadRequestException({
@@ -306,18 +386,11 @@ export class ClientApprovalBoardService {
         const itemIds = pieces
           .filter((piece) => piece.kind === 'content_item' && piece.sourceId)
           .map((piece) => piece.sourceId as string);
+        const planning = await this.planningOf(itemIds);
         const inCampaign = new Set(
-          itemIds.length
-            ? (
-                await this.pieces.manager.find(SocialContentItemEntity, {
-                  where: {
-                    id: In(itemIds),
-                    campaignInstanceId: Not(IsNull()),
-                  },
-                  select: { id: true },
-                })
-              ).map((item) => item.id)
-            : [],
+          [...planning.entries()]
+            .filter(([, item]) => item.inCampaign)
+            .map(([id]) => id),
         );
         result[column] = {
           items: pieces.map((piece) => {
@@ -329,6 +402,9 @@ export class ClientApprovalBoardService {
               .find((item) => item && thumbnails.has(item.id));
             return buildClientBoardCard(present(piece), pieceSteps, latest, {
               canManage: source.canManage,
+              planning: piece.sourceId
+                ? (planning.get(piece.sourceId)?.planning ?? null)
+                : null,
               inCampaign: Boolean(
                 piece.sourceId && inCampaign.has(piece.sourceId),
               ),

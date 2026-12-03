@@ -856,13 +856,13 @@ run('AR5 conversations and Team Chat (real PostgreSQL)', () => {
       const dedupe = `social.approval.decision:${randomUUID()}`;
       const first = await conversations.publishSystemLine(
         conversationScope(),
-        'Fulana aprovou Post (r1).',
+        'Fulana aprovou Post (versão 1).',
         { decision: { approvalId: randomUUID(), type: 'approved' } },
         dedupe,
       );
       const second = await conversations.publishSystemLine(
         conversationScope(),
-        'Fulana aprovou Post (r1).',
+        'Fulana aprovou Post (versão 1).',
         { decision: { approvalId: randomUUID(), type: 'approved' } },
         dedupe,
       );

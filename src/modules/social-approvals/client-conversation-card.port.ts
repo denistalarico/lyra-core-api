@@ -86,6 +86,8 @@ export type ClientConversationCardPublisher = {
   publishDecisionLine(input: {
     approval: SocialApprovalRequestEntity;
     record: ApprovalDecisionRecord;
+    /** The content's planned date (`YYYY-MM-DD`), when the piece has one. */
+    plannedDate?: string | null;
   }): Promise<void>;
 };
 

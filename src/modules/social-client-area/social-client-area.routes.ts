@@ -454,6 +454,8 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
   // ------------------------------------------------------------ Campaigns
   [`GET ${M}/actions/availability`]: campaigns(),
   [`GET ${M}/actions/policy`]: campaigns({ query: connection }),
+  // 2026-12-03 — the company's Manager/Owner edits the Campaigns settings.
+  [`PATCH ${M}/actions/policy`]: campaigns({ manager: true, body: connection }),
   [`GET ${M}/actions/history`]: campaigns({ query: connection }),
   [`POST ${M}/actions/status/preflight`]: campaigns({
     manager: true,
@@ -493,6 +495,7 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
     body: connection,
   }),
   [`GET ${M}/monitor`]: campaigns({ query: connection }),
+  [`PATCH ${M}/monitor/policy`]: campaigns({ manager: true, body: connection }),
   [`POST ${M}/monitor/evaluate`]: campaigns({
     manager: true,
     body: connection,

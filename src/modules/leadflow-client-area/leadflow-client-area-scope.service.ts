@@ -96,7 +96,7 @@ const unverifiable = ['sourceLeadId', 'senderAgentId'];
 /**
  * Route policies (not field mirrors): the Agency DTO stays the write contract. A client note
  * carries no identity/provider fields (the token is the author) and the Inbox settings row is
- * agency configuration except its quick replies until CA14-B.
+ * agency configuration except its quick replies and UI metadata blob.
  */
 const policyFields: Record<string, readonly string[]> = {
   'POST /inbox/conversations/:id/messages': [
@@ -104,7 +104,13 @@ const policyFields: Record<string, readonly string[]> = {
     'messageType',
     'direction',
   ],
-  'PATCH /inbox/settings': ['quickReplies'],
+  // 2026-12-03: the Manager configures the company Inbox (quick replies, tags,
+  // composer and notifications live in the row's metadata blob).
+  'PATCH /inbox/settings': ['quickReplies', 'metadata'],
+  'PATCH /leadflow/agenda/v1/settings': [
+    'appointmentsCalendar',
+    'businessHours',
+  ],
   // OR4: scope never travels in an Orion turn; the selected agent is proved below.
   'POST /orion/turns': ['text', 'surface', 'agentId', 'clientTurnId'],
 };
@@ -157,6 +163,16 @@ export class LeadFlowClientAreaScopeService implements OnModuleInit {
     )
       return null;
     if (unverifiable.some((field) => body[field] != null)) return null;
+    // The metadata blob the client may write is the Inbox UI configuration only.
+    if (
+      route.path === '/inbox/settings' &&
+      body.metadata !== undefined &&
+      (!object(body.metadata) ||
+        Object.keys(body.metadata).some(
+          (key) => !['composerSendMode', 'agencyInbox'].includes(key),
+        ))
+    )
+      return null;
     if (route.path === '/inbox/channels/bindings/reconcile') {
       // Never the workspace-wide sweep: one company channel, one explicit agent or null.
       if (

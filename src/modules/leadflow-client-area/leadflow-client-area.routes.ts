@@ -17,6 +17,7 @@ export type LeadFlowClientKind =
   | 'opportunity'
   | 'appointment'
   | 'agenda'
+  | 'agenda-settings'
   | 'participant'
   | 'reminder'
   | 'agent'
@@ -160,6 +161,10 @@ agenda(
 agenda('reminder', 'GET', '/appointments/:id/reminders');
 agenda('reminder', 'POST', '/appointments/:id/reminders');
 agenda('reminder', 'POST', '/appointments/:id/reminders/:reminderId/cancel');
+// 2026-12-03: the company's calendar defaults and business hours (read by
+// every level, saved by the Manager).
+agenda('agenda-settings', 'GET', '/settings');
+agenda('agenda-settings', 'PATCH', '/settings');
 const agent = (kind: LeadFlowClientKind, method: string, path: string) =>
   add('leadflow_agents', kind, method, `/leadflow/agents${path}`);
 agent('agent', 'GET', '');

@@ -14,6 +14,7 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   Res,
@@ -36,7 +37,10 @@ import {
   ClientAreaMembershipGuard,
 } from '../../client-area/guards/client-area.guards';
 import { ApprovalClientReviewService } from '../approval-client-review.service';
-import { ClientApprovalBoardQueryDto } from '../dto/social-approval-piece.dto';
+import {
+  ClientApprovalBoardQueryDto,
+  UpdateApprovalPieceCardDto,
+} from '../dto/social-approval-piece.dto';
 import { SocialApprovalPiecesService } from '../social-approval-pieces.service';
 import { ClientApprovalBoardService } from './client-approval-board.service';
 import { ClientApprovalMediaService } from './client-approval-media.service';
@@ -154,6 +158,21 @@ export class ClientAreaApprovalsController {
       toCompanyAwareScope(context),
       pieceId,
       'finish',
+      this.reader(context),
+    );
+  }
+
+  /** 2026-12-03 — color, tags and attributes of the card (Owner). */
+  @Patch('pieces/:pieceId/card')
+  updateCard(
+    @ClientAreaContextData() context: ClientAreaContext,
+    @Param('pieceId', ClientApprovalPieceIdPipe) pieceId: string,
+    @Body() dto: UpdateApprovalPieceCardDto,
+  ) {
+    return this.board.updateCard(
+      toCompanyAwareScope(context),
+      pieceId,
+      dto,
       this.reader(context),
     );
   }

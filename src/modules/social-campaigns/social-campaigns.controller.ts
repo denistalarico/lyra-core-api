@@ -230,6 +230,7 @@ export class SocialCampaignsController {
     );
   }
 
+  @ClientAreaExposed('social_campaigns')
   @Patch('meta/actions/policy')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequireProductEntitlement('social')
@@ -658,6 +659,7 @@ export class SocialCampaignsController {
     return this.monitor.overview(this.requireScope(ctx), query.connectionId);
   }
 
+  @ClientAreaExposed('social_campaigns')
   @Patch('meta/monitor/policy')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequireProductEntitlement('social')

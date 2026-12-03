@@ -15,7 +15,8 @@ export type ProjectClientKind =
   | 'comment'
   | 'event'
   | 'attachment'
-  | 'follower';
+  | 'follower'
+  | 'activity';
 const base = '/agency/projects';
 export const projectClientRoutePath = (path: string) =>
   path.startsWith('/api/') ? path.slice(4) : path;
@@ -40,6 +41,9 @@ export const PROJECT_CLIENT_ROUTES: Record<string, ProjectClientKind> = {
   [`${base}/tasks/:id/attachments`]: 'attachment',
   [`${base}/:projectId/attachments`]: 'attachment',
   [`${base}/:projectId/followers`]: 'follower',
+  // 2026-12-03 — the project's Atividades tab.
+  [`${base}/:projectId/activities`]: 'activity',
+  [`${base}/:projectId/activities/:activityId/complete`]: 'activity',
 };
 const allowedFields: Record<ProjectClientKind, readonly string[]> = {
   project: [
@@ -90,6 +94,7 @@ const allowedFields: Record<ProjectClientKind, readonly string[]> = {
   event: ['kind', 'body', 'dueAt'],
   attachment: [],
   follower: [],
+  activity: ['type', 'summary', 'note', 'dueAt', 'priority', 'feedback'],
   'project-board': [],
   'task-board': [],
 };
@@ -135,6 +140,7 @@ export class ProjectsClientAreaScopeService implements OnModuleInit {
         'personalStageId',
         'assigneeId',
         'ownerId',
+        'activityId',
       ])
         if (data[key] !== undefined && data[key] !== null && !isUuid(data[key]))
           return null;

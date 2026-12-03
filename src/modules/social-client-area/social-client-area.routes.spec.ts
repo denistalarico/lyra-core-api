@@ -23,7 +23,8 @@ describe('CA10 Social routes on the Surface Bridge', () => {
     // +1 (2026-11-20, GA-DET): GET social/campaigns/google/campaigns/:campaignId/details.
     // +7 (2026-11-24, F2): Planner deletes (4) and Studio archive/delete/restore (3).
     // +2 (2026-11-24, F3): Studio retention GET/PUT (Settings › Armazenamento, level manager).
-    expect(ca10).toHaveLength(140);
+    // +2 (2026-12-03): Campaigns settings — action policy and monitor policy (Manager).
+    expect(ca10).toHaveLength(142);
     // +1 (2026-11-20, AN-CRM): GET social/analytics/crm-leads (Owner only).
     expect(analytics).toHaveLength(36);
     expect(
@@ -183,8 +184,6 @@ describe('CA10 Social routes on the Surface Bridge', () => {
       'SocialCampaignsController.searchBoostTargeting',
       'SocialCampaignsController.preflightDelete',
       'SocialCampaignsController.confirmDelete',
-      'SocialCampaignsController.updateActionPolicy',
-      'SocialCampaignsController.updateMonitorPolicy',
       'SocialCampaignsController.create',
       'SocialCampaignsController.update',
     ];

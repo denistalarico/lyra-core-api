@@ -30,6 +30,7 @@ import {
   type EffectiveSocialApprovalSettings,
 } from '../social-approval-settings.service';
 import { SocialApprovalsService } from '../social-approvals.service';
+import { approvalDecisionSubject } from '../approval-decision-subject';
 import type { TeamChatApprovalCardPublisher } from '../team-chat-approval-card.port';
 
 const AGENCY_CONNECTION = 'agency';
@@ -85,9 +86,10 @@ function scopeOf(approval: SocialApprovalRequestEntity): CompanyAwareScope {
 function decisionReply(
   approval: SocialApprovalRequestEntity,
   record: ApprovalDecisionRecord,
+  plannedDate?: string | null,
 ): string {
   const who = record.actorName ?? 'Alguém';
-  const subject = `${approval.title} (${approval.subjectVersionLabel})`;
+  const subject = approvalDecisionSubject(approval, plannedDate);
   if (record.decision === 'agency_override')
     return `${who} aprovou pela agência: ${subject}.`;
   const where = record.stage === 'internal' ? 'internamente ' : '';
@@ -172,6 +174,7 @@ export class TeamChatApprovalCardsService
   async publishDecisionReply(input: {
     approval: SocialApprovalRequestEntity;
     record: ApprovalDecisionRecord;
+    plannedDate?: string | null;
   }): Promise<void> {
     const parent = await this.findCard(input.approval);
     if (!parent?.channelId) return;
@@ -182,7 +185,7 @@ export class TeamChatApprovalCardsService
       parentMessageId: parent.id,
       dedupeKey: `social.approval.decision:${input.record.eventId}`,
       sender: SENDER,
-      body: decisionReply(input.approval, input.record),
+      body: decisionReply(input.approval, input.record, input.plannedDate),
       replyTo: {
         id: parent.id,
         senderDisplayName: parent.senderDisplayName,

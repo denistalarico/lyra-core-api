@@ -13,7 +13,10 @@ import type { ClientAreaSelfContext } from '../../client-area/client-area.types'
 import { approvalScopeWhere } from '../approval-scope';
 import { isTextEditableApproval } from '../approval-content-snapshots';
 import { isApprovalSnapshotMediaRef } from '../approval-snapshot-media-ref';
-import type { ClientApprovalBoardQueryDto } from '../dto/social-approval-piece.dto';
+import type {
+  ClientApprovalBoardQueryDto,
+  UpdateApprovalPieceCardDto,
+} from '../dto/social-approval-piece.dto';
 import {
   SocialApprovalCommentEntity,
   SocialApprovalEventEntity,
@@ -266,6 +269,15 @@ export class SelfApprovalsService {
       action,
       reader.userId,
     );
+  }
+
+  updateCard(
+    scope: CompanyAwareScope,
+    pieceId: string,
+    input: UpdateApprovalPieceCardDto,
+    reader: SelfApprovalReader,
+  ) {
+    return this.board.updateCardFor(this.source(scope, reader), pieceId, input);
   }
 
   archiveColumn(

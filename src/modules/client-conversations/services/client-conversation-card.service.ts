@@ -9,6 +9,7 @@ import { AgencyClientConversationsGateway } from '../gateways/agency-client-conv
 import { ClientConversationsGateway } from '../gateways/client-conversations.gateway';
 import type { ClientConversationScope } from './client-conversation-access';
 import { ClientConversationsService } from './client-conversations.service';
+import { approvalDecisionSubject } from '../../social-approvals/approval-decision-subject';
 
 /**
  * CCOM2 §7/§10/§44 — publishes the approval card into the conversation.
@@ -145,6 +146,7 @@ export class ClientConversationCardService implements ClientConversationCardPubl
   async publishDecisionLine(input: {
     approval: SocialApprovalRequestEntity;
     record: ApprovalDecisionRecord;
+    plannedDate?: string | null;
   }): Promise<void> {
     try {
       const scope = this.scopeOf(input.approval);
@@ -154,7 +156,7 @@ export class ClientConversationCardService implements ClientConversationCardPubl
 
       const result = await this.conversations.publishSystemLine(
         scope,
-        decisionLine(input.approval, input.record),
+        decisionLine(input.approval, input.record, input.plannedDate),
         {
           decision: {
             approvalId: input.approval.id,
@@ -221,8 +223,9 @@ export class ClientConversationCardService implements ClientConversationCardPubl
 function decisionLine(
   approval: SocialApprovalRequestEntity,
   record: ApprovalDecisionRecord,
+  plannedDate?: string | null,
 ): string {
-  const subject = `${approval.title} (${approval.subjectVersionLabel})`;
+  const subject = approvalDecisionSubject(approval, plannedDate);
   if (record.decision === 'agency_override')
     return `Aprovado pela agência: ${subject}.`;
   const who = record.actorName ?? 'Cliente';

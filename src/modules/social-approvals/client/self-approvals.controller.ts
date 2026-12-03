@@ -15,6 +15,7 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   Res,
@@ -35,7 +36,10 @@ import {
   ClientAreaEnabledGuard,
   ClientAreaSelfContextGuard,
 } from '../../client-area/guards/client-area.guards';
-import { ClientApprovalBoardQueryDto } from '../dto/social-approval-piece.dto';
+import {
+  ClientApprovalBoardQueryDto,
+  UpdateApprovalPieceCardDto,
+} from '../dto/social-approval-piece.dto';
 import {
   ClientApprovalCommentDto,
   ClientApprovalEditTextDto,
@@ -125,6 +129,21 @@ export class SelfApprovalsController {
       selfApprovalScope(context),
       pieceId,
       'finish',
+      this.reader(context),
+    );
+  }
+
+  /** 2026-12-03 — color, tags and attributes of the card. */
+  @Patch('pieces/:pieceId/card')
+  updateCard(
+    @ClientAreaSelfContextData() context: ClientAreaSelfContext,
+    @Param('pieceId', ClientApprovalPieceIdPipe) pieceId: string,
+    @Body() dto: UpdateApprovalPieceCardDto,
+  ) {
+    return this.approvals.updateCard(
+      selfApprovalScope(context),
+      pieceId,
+      dto,
       this.reader(context),
     );
   }

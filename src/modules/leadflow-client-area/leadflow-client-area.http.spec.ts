@@ -51,6 +51,7 @@ import { SmsOutboundController } from '../inbox/channels/sms/sms-outbound.contro
 import { CrmController } from '../crm/crm.controller';
 import { AgencyContactsController } from '../agency/agency-contacts.controller';
 import { LeadFlowAgendaController } from '../leadflow-agenda/leadflow-agenda.controller';
+import { LeadFlowAgendaSettingsController } from '../leadflow-settings/leadflow-agenda-settings.controller';
 import { LeadFlowAgentsController } from '../leadflow-agents/leadflow-agents.controller';
 import { LeadFlowAnalyticsController } from '../leadflow-analytics/leadflow-analytics.controller';
 import { LeadFlowAnalyticsDashboardsController } from '../leadflow-analytics/dashboards/leadflow-analytics-dashboards.controller';
@@ -108,6 +109,7 @@ const controllers = [
   CrmController,
   AgencyContactsController,
   LeadFlowAgendaController,
+  LeadFlowAgendaSettingsController,
   LeadFlowAgentsController,
   LeadFlowAnalyticsController,
   // CA-AN1 — the Analytics module.
@@ -495,11 +497,12 @@ describe('CA11 actual product controllers through the real HTTP bridge', () => {
       201,
     );
     await call(remove).expect(200);
-    // Settings > Users: module settings are the Owner's, not a Manager's.
+    // 2026-12-03: module settings belong to the Manager level, Owner or not.
     accountRole = 'client_member';
     calls.length = 0;
-    await call(create).expect(403);
-    expect(calls).toHaveLength(0);
+    await call(create, company, own, { name: 'D+7', stepKey: 'd7' }).expect(
+      201,
+    );
     accountRole = 'client_owner';
     level = 'operator';
     calls.length = 0;

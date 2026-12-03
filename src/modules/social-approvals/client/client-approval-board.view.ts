@@ -88,12 +88,35 @@ export type ClientBoardCard = {
   lastActivityAt: string;
   finishedAt: string | null;
   archivedAt?: string | null;
+  /** 2026-12-03 — the same card attributes as the Agency board. */
+  cardColor?: string | null;
+  tags?: string[];
+  display?: Record<string, boolean>;
+  plannedDate?: string | null;
+  planTitle?: string | null;
+  campaignName?: string | null;
+  contentType?: string | null;
+  creativeFormat?: string | null;
+  destinations?: Array<{ channel: string; placement: string }>;
   actions?: {
     canFinish: boolean;
     canArchive: boolean;
     canDelete: boolean;
     canRemove: boolean;
+    /** Color, tags and attributes of the card (never the title). */
+    canEdit: boolean;
+    canRename: false;
   };
+};
+
+/** Planning attributes of a content item, read with the board page. */
+export type ClientBoardPlanning = {
+  plannedDate: string | null;
+  planTitle: string | null;
+  campaignName: string | null;
+  contentType: string | null;
+  creativeFormat: string | null;
+  destinations: Array<{ channel: string; placement: string }>;
 };
 
 export type ClientPieceDetail = ClientBoardCard & {
@@ -132,6 +155,7 @@ export function buildClientBoardCard(
     inCampaign?: boolean;
     thumbnail?: ClientBoardCard['thumbnail'];
     canManage?: boolean;
+    planning?: ClientBoardPlanning | null;
   } = {},
 ): ClientBoardCard {
   const column = toClientBoardColumn(piece.boardColumn);
@@ -161,6 +185,10 @@ export function buildClientBoardCard(
     ),
     lastActivityAt: piece.updatedAt.toISOString(),
     finishedAt: piece.finishedAt?.toISOString() ?? null,
+    cardColor: piece.cardColor ?? null,
+    tags: piece.tags ?? [],
+    display: { ...(piece.cardDisplay ?? {}) } as Record<string, boolean>,
+    ...(extras.planning ?? {}),
     ...(extras.canManage && {
       archivedAt: piece.archivedAt?.toISOString() ?? null,
       actions: {
@@ -168,6 +196,8 @@ export function buildClientBoardCard(
         canArchive: true,
         canDelete,
         canRemove: canDelete,
+        canEdit: true,
+        canRename: false,
       },
     }),
   };

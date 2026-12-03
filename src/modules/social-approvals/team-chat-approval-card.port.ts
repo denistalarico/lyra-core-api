@@ -21,6 +21,8 @@ export type TeamChatApprovalCardPublisher = {
   publishDecisionReply(input: {
     approval: SocialApprovalRequestEntity;
     record: ApprovalDecisionRecord;
+    /** The content's planned date (`YYYY-MM-DD`), when the piece has one. */
+    plannedDate?: string | null;
   }): Promise<void>;
 
   /** R-21: tells open channels to re-read the card. */

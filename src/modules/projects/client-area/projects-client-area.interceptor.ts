@@ -104,6 +104,21 @@ const fields: Record<ProjectClientKind, readonly string[]> = {
     'createdAt',
   ],
   follower: ['id', 'userId', 'userName', 'createdAt'],
+  activity: [
+    'id',
+    'type',
+    'status',
+    'priority',
+    'summary',
+    'note',
+    'dueAt',
+    'completedAt',
+    'completionFeedback',
+    'createdById',
+    'assignedToId',
+    'createdAt',
+    'updatedAt',
+  ],
   'project-board': [],
   'task-board': [],
 };
@@ -147,8 +162,11 @@ export class ProjectsClientAreaInterceptor implements NestInterceptor {
     const request = execution.switchToHttp().getRequest<ClientAreaRequest>();
     const route = request.route as { path: string };
     const kind = PROJECT_CLIENT_ROUTES[projectClientRoutePath(route.path)];
-    if (!request.clientAreaContext && kind !== 'comment' && kind !== 'event')
-      return next.handle();
+    const named = kind === 'comment' || kind === 'event' || kind === 'activity';
+    // The author's id lives under another key on an activity.
+    const authorKey = kind === 'activity' ? 'createdById' : 'authorId';
+    const nameKey = kind === 'activity' ? 'createdByName' : 'authorName';
+    if (!request.clientAreaContext && !named) return next.handle();
     const tenantId =
       request.clientAreaContext?.tenantId ??
       getAuthorizedContext(request).tenantId;
@@ -157,21 +175,21 @@ export class ProjectsClientAreaInterceptor implements NestInterceptor {
         const projected = request.clientAreaContext
           ? projectClientResponse(value, kind)
           : value;
-        if (kind !== 'comment' && kind !== 'event') return projected;
+        if (!named) return projected;
         const rows = (
           Array.isArray(projected) ? projected : [projected]
         ) as Record<string, unknown>[];
         const names = await this.registry.resolveActorNames(
           tenantId,
           rows.flatMap((row) =>
-            typeof row?.authorId === 'string' ? [row.authorId] : [],
+            typeof row?.[authorKey] === 'string' ? [row[authorKey]] : [],
           ),
         );
-        const named = rows.map((row) => ({
+        const withNames = rows.map((row) => ({
           ...row,
-          authorName: names[String(row.authorId)] ?? 'Usuário',
+          [nameKey]: names[String(row?.[authorKey])] ?? 'Usuário',
         }));
-        return Array.isArray(projected) ? named : named[0];
+        return Array.isArray(projected) ? withNames : withNames[0];
       }),
     );
   }

@@ -354,7 +354,8 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     // +1 (2026-11-20, GA-DET): Google campaign details (view.client, read-only).
     // +7 (2026-11-24, F2): Planner deletes (Owner only) and Studio archive/delete/restore.
     // +2 (2026-11-24, F3): Studio retention GET/PUT (Settings › Armazenamento, level manager).
-    expect(exposed).toHaveLength(140);
+    // +2 (2026-12-03): Campaigns settings — action policy and monitor policy (Manager).
+    expect(exposed).toHaveLength(142);
     levels('viewer');
     for (const route of exposed) {
       const at = `${route.verb} ${route.path}`;

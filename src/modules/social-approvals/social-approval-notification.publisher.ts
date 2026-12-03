@@ -1,4 +1,6 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import type { DataSource } from 'typeorm';
 import type { CompanyAwareScope } from '../../common/context/company-aware-scope';
 import {
   NotificationActorType,
@@ -139,7 +141,31 @@ export class SocialApprovalNotificationPublisher {
     private readonly teamChatCards?: TeamChatApprovalCardRegistry,
     @Optional()
     private readonly settings?: SocialApprovalSettingsService,
+    /** 2026-12-03 — reads the content's planned date for the decision line. */
+    @Optional()
+    @InjectDataSource('agency')
+    private readonly agencyDb?: DataSource,
   ) {}
+
+  /** The planned date of the piece's content item, or null. Never throws. */
+  private async plannedDateOf(
+    approval: SocialApprovalRequestEntity,
+  ): Promise<string | null> {
+    if (!this.agencyDb || !approval.stepId) return null;
+    try {
+      const rows = await this.agencyDb.query<{ planned_date: string | null }[]>(
+        `SELECT to_char(item.planned_date, 'YYYY-MM-DD') AS planned_date
+           FROM social_approval_steps step
+           JOIN social_approval_pieces piece ON piece.id = step.piece_id AND piece.kind = 'content_item'
+           JOIN social_content_items item ON item.id = piece.source_id
+          WHERE step.id = $1 AND step.tenant_id = $2 AND step.workspace_id = $3`,
+        [approval.stepId, approval.tenantId, approval.workspaceId],
+      );
+      return rows[0]?.planned_date ?? null;
+    } catch {
+      return null;
+    }
+  }
 
   /**
    * AR5 — the context's configuration, or null when it cannot be read. Null
@@ -306,17 +332,21 @@ export class SocialApprovalNotificationPublisher {
     const clientVisible =
       Boolean(approval.companyContextId && approval.sentToClientAt) &&
       (record.stage === 'client' || record.decision === 'agency_override');
+    const plannedDate =
+      (clientVisible && conversation) || teamChat
+        ? await this.plannedDateOf(approval)
+        : null;
     await Promise.all([
       conversation &&
       clientVisible &&
       settings?.registerDecisionsInConversation !== false
         ? this.quietly(approval, 'decision line', () =>
-            conversation.publishDecisionLine({ approval, record }),
+            conversation.publishDecisionLine({ approval, record, plannedDate }),
           )
         : Promise.resolve(),
       teamChat
         ? this.quietly(approval, 'Team Chat reply', () =>
-            teamChat.publishDecisionReply({ approval, record }),
+            teamChat.publishDecisionReply({ approval, record, plannedDate }),
           )
         : Promise.resolve(),
     ]);

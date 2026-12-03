@@ -49,6 +49,9 @@ import { TaskNotificationPublisher } from './services/task-notification.publishe
 import { ProjectNotificationPublisher } from './services/project-notification.publisher';
 import { DeadlineNotificationScheduler } from './services/deadline-notification.scheduler';
 
+import { ActivitiesModule } from '../activities/activities.module';
+import { ProjectActivitiesController } from './controllers/project-activities.controller';
+import { ProjectActivitiesService } from './services/project-activities.service';
 const AGENCY_CONNECTION = 'agency';
 
 @Module({
@@ -76,6 +79,7 @@ const AGENCY_CONNECTION = 'agency';
     FilesModule,
     NotificationsModule,
     PermissionsModule,
+    ActivitiesModule,
   ],
   controllers: [
     ProjectsController,
@@ -86,6 +90,7 @@ const AGENCY_CONNECTION = 'agency';
     ProjectSeedsController,
     ProjectSettingsController,
     ProjectEventsController,
+    ProjectActivitiesController,
     ProjectFollowersAttachmentsController,
     ProjectsCrudController,
     ProjectsPublicController,
@@ -93,6 +98,7 @@ const AGENCY_CONNECTION = 'agency';
   providers: [
     ProjectsClientAreaScopeService,
     ProjectsClientAreaInterceptor,
+    ProjectActivitiesService,
     ProjectsService,
     ProjectsCrudService,
     ProjectStagesService,
