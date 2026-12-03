@@ -170,6 +170,7 @@ export function approvalCardBody(title: string, version: string): string {
 /** Stable, machine-readable error codes of this domain. */
 export const CLIENT_CONVERSATION_ERROR_CODES = {
   conversationNotFound: 'client_conversation_not_found',
+  messageNotFound: 'client_conversation_message_not_found',
   notAParticipant: 'client_conversation_not_a_participant',
   attachmentNotFound: 'client_conversation_attachment_not_found',
   conversationArchived: 'client_conversation_archived',

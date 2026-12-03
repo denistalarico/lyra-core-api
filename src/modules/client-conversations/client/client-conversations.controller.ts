@@ -40,6 +40,8 @@ import { toConversationScope } from '../services/client-conversation-access';
 import { ClientConversationsGateway } from '../gateways/client-conversations.gateway';
 import { AgencyClientConversationsGateway } from '../gateways/agency-client-conversations.gateway';
 import {
+  PinClientConversationMessageDto,
+  ReactClientConversationMessageDto,
   SendClientConversationMessageDto,
   UpdateClientConversationDetailsDto,
   UpdateClientConversationNotificationsDto,
@@ -357,6 +359,7 @@ export class ClientAreaConversationsController {
         body: dto.body,
         attachmentIds: dto.attachmentIds,
         metadata: orionMentionMetadata(dto),
+        replyToMessageId: dto.replyToMessageId,
       },
     );
 
@@ -428,6 +431,81 @@ export class ClientAreaConversationsController {
     return state;
   }
 
+  /** 2026-12-03 — the reader's reaction (toggle); both rooms are updated. */
+  @Post(':conversationId/messages/:messageId/reactions')
+  @HttpCode(200)
+  @RequireClientAreaPermission('client_area.conversations.send')
+  async react(
+    @ClientAreaContextData() context: ClientAreaContext,
+    @Param('conversationId') conversationId: string,
+    @Param('messageId') messageId: string,
+    @Body() dto: ReactClientConversationMessageDto,
+  ) {
+    const scope = this.scope(context);
+    const message = await this.conversations.reactToMessage(
+      scope,
+      this.actor(context),
+      conversationId,
+      messageId,
+      dto.emoji,
+    );
+    return { message: await this.broadcastUpdated(scope, message, context) };
+  }
+
+  /** 2026-12-03 — pins/unpins a message for everyone in the conversation. */
+  @Post(':conversationId/messages/:messageId/pin')
+  @HttpCode(200)
+  @RequireClientAreaPermission('client_area.conversations.send')
+  async pin(
+    @ClientAreaContextData() context: ClientAreaContext,
+    @Param('conversationId') conversationId: string,
+    @Param('messageId') messageId: string,
+    @Body() dto: PinClientConversationMessageDto,
+  ) {
+    const scope = this.scope(context);
+    const message = await this.conversations.pinMessage(
+      scope,
+      this.actor(context),
+      conversationId,
+      messageId,
+      dto.pinned,
+    );
+    return { message: await this.broadcastUpdated(scope, message, context) };
+  }
+
+  /** 2026-12-03 — "Marcar como não lido" from this message (own seat only). */
+  @Post(':conversationId/messages/:messageId/unread')
+  @HttpCode(200)
+  @RequireClientAreaPermission('client_area.conversations.view')
+  markUnread(
+    @ClientAreaContextData() context: ClientAreaContext,
+    @Param('conversationId') conversationId: string,
+    @Param('messageId') messageId: string,
+  ) {
+    return this.conversations.markUnreadFrom(
+      this.scope(context),
+      this.actor(context),
+      conversationId,
+      messageId,
+    );
+  }
+
+  /** 2026-12-03 — the pinned messages, for the "Detalhes" column. */
+  @Get(':conversationId/pinned')
+  @RequireClientAreaPermission('client_area.conversations.view')
+  async pinned(
+    @ClientAreaContextData() context: ClientAreaContext,
+    @Param('conversationId') conversationId: string,
+  ) {
+    return {
+      messages: await this.conversations.listPinned(
+        this.scope(context),
+        this.actor(context),
+        conversationId,
+      ),
+    };
+  }
+
   /**
    * Uploads a file and returns only its opaque ref (§14/§15).
    *
@@ -479,6 +557,41 @@ export class ClientAreaConversationsController {
     // vector, which is why Team Chat sets the same header on its own assets.
     response.setHeader('Content-Disposition', 'attachment');
     file.body.pipe(response);
+  }
+
+  /**
+   * 2026-12-03 — a changed message to both rooms (each shaped for its
+   * surface), and the reader's own projection as the response.
+   */
+  private async broadcastUpdated(
+    scope: ReturnType<ClientAreaConversationsController['scope']>,
+    message: ConversationMessageView,
+    context: ClientAreaContext,
+  ): Promise<ConversationMessageView> {
+    const { forClient, forAgency } = await this.conversations.projectForRooms(
+      scope,
+      message,
+    );
+    const base = {
+      tenantId: scope.tenantId,
+      companyContextId: scope.companyContextId,
+      conversationId: message.conversationId,
+    };
+    this.clientRealtime.broadcastMessageUpdated({
+      ...base,
+      message: forClient,
+    });
+    this.agencyRealtime.broadcastMessageUpdated({
+      ...base,
+      message: forAgency,
+    });
+    const [forReader] = await this.conversations.withSenders(
+      scope,
+      message.conversationId,
+      [message],
+      { surface: 'client_area', userId: context.userId },
+    );
+    return forReader;
   }
 
   /**

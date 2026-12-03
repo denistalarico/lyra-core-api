@@ -27,12 +27,17 @@ import { ContactEntity } from '../../contacts/entities/contact.entity';
 import { PermissionsGuard, RequirePermission } from '../../permissions';
 import { AgencyClientConversationAccessService } from '../services/agency-client-conversation-access.service';
 import { ClientConversationAttachmentsService } from '../services/client-conversation-attachments.service';
-import { ClientConversationsService } from '../services/client-conversations.service';
+import {
+  ClientConversationsService,
+  type ConversationMessageView,
+} from '../services/client-conversations.service';
 import { ClientConversationTimelineService } from '../services/client-conversation-timeline.service';
 import { ClientConversationsGateway } from '../gateways/client-conversations.gateway';
 import { AgencyClientConversationsGateway } from '../gateways/agency-client-conversations.gateway';
 import {
   AddClientConversationMembersDto,
+  PinClientConversationMessageDto,
+  ReactClientConversationMessageDto,
   SendClientConversationMessageDto,
   UpdateClientConversationDetailsDto,
   UpdateClientConversationNotificationsDto,
@@ -543,6 +548,7 @@ export class AgencyClientConversationsController {
         body: dto.body,
         attachmentIds: dto.attachmentIds,
         metadata: orionMentionMetadata(dto),
+        replyToMessageId: dto.replyToMessageId,
       },
     );
 
@@ -651,6 +657,142 @@ export class AgencyClientConversationsController {
     this.agencyRealtime.broadcastReadUpdated(payload);
 
     return state;
+  }
+
+  /** 2026-12-03 — the operator's reaction (toggle); both rooms are updated. */
+  @Post(
+    'companies/:companyContextId/conversations/:conversationId/messages/:messageId/reactions',
+  )
+  @HttpCode(200)
+  @RequirePermission(CLIENT_CONVERSATION_SEND_PERMISSION)
+  async react(
+    @AuthenticatedUser() user: AuthTokenPayload,
+    @Param('companyContextId') companyContextId: string,
+    @Param('conversationId') conversationId: string,
+    @Param('messageId') messageId: string,
+    @Body() dto: ReactClientConversationMessageDto,
+  ) {
+    const scope = await this.access.resolveScope(
+      this.actorOf(user),
+      companyContextId,
+    );
+    const message = await this.conversations.reactToMessage(
+      scope,
+      this.participant(user),
+      conversationId,
+      messageId,
+      dto.emoji,
+    );
+    return { message: await this.broadcastUpdated(scope, message, user) };
+  }
+
+  /** 2026-12-03 — pins/unpins a message for everyone in the conversation. */
+  @Post(
+    'companies/:companyContextId/conversations/:conversationId/messages/:messageId/pin',
+  )
+  @HttpCode(200)
+  @RequirePermission(CLIENT_CONVERSATION_SEND_PERMISSION)
+  async pin(
+    @AuthenticatedUser() user: AuthTokenPayload,
+    @Param('companyContextId') companyContextId: string,
+    @Param('conversationId') conversationId: string,
+    @Param('messageId') messageId: string,
+    @Body() dto: PinClientConversationMessageDto,
+  ) {
+    const scope = await this.access.resolveScope(
+      this.actorOf(user),
+      companyContextId,
+    );
+    const message = await this.conversations.pinMessage(
+      scope,
+      this.participant(user),
+      conversationId,
+      messageId,
+      dto.pinned,
+    );
+    return { message: await this.broadcastUpdated(scope, message, user) };
+  }
+
+  /** 2026-12-03 — "Marcar como não lido" from this message (own seat only). */
+  @Post(
+    'companies/:companyContextId/conversations/:conversationId/messages/:messageId/unread',
+  )
+  @HttpCode(200)
+  @RequirePermission(CLIENT_CONVERSATION_VIEW_PERMISSION)
+  async markUnread(
+    @AuthenticatedUser() user: AuthTokenPayload,
+    @Param('companyContextId') companyContextId: string,
+    @Param('conversationId') conversationId: string,
+    @Param('messageId') messageId: string,
+  ) {
+    const scope = await this.access.resolveScope(
+      this.actorOf(user),
+      companyContextId,
+    );
+    return this.conversations.markUnreadFrom(
+      scope,
+      this.participant(user),
+      conversationId,
+      messageId,
+    );
+  }
+
+  /** 2026-12-03 — the pinned messages, for the "Detalhes" column. */
+  @Get('companies/:companyContextId/conversations/:conversationId/pinned')
+  @RequirePermission(CLIENT_CONVERSATION_VIEW_PERMISSION)
+  async pinned(
+    @AuthenticatedUser() user: AuthTokenPayload,
+    @Param('companyContextId') companyContextId: string,
+    @Param('conversationId') conversationId: string,
+  ) {
+    const scope = await this.access.resolveScope(
+      this.actorOf(user),
+      companyContextId,
+    );
+    return {
+      messages: await this.conversations.listPinned(
+        scope,
+        this.participant(user),
+        conversationId,
+      ),
+    };
+  }
+
+  /**
+   * 2026-12-03 — a changed message to both rooms (each shaped for its
+   * surface), and the operator's own projection as the response.
+   */
+  private async broadcastUpdated(
+    scope: Awaited<
+      ReturnType<AgencyClientConversationAccessService['resolveScope']>
+    >,
+    message: ConversationMessageView,
+    user: AuthTokenPayload,
+  ): Promise<ConversationMessageView> {
+    const { forClient, forAgency } = await this.conversations.projectForRooms(
+      scope,
+      message,
+    );
+    const base = {
+      tenantId: scope.tenantId,
+      companyContextId: scope.companyContextId,
+      conversationId: message.conversationId,
+    };
+    this.clientRealtime.broadcastMessageUpdated({
+      ...base,
+      message: forClient,
+    });
+    this.agencyRealtime.broadcastMessageUpdated({
+      ...base,
+      message: forAgency,
+    });
+    const [forReader] = await this.conversations.withSenders(
+      scope,
+      message.conversationId,
+      [message],
+      { surface: 'agency', userId: user.sub },
+    );
+    return forReader;
   }
 
   @Post('companies/:companyContextId/conversations/:conversationId/attachments')

@@ -256,6 +256,29 @@ export class ClientConversationsGateway
   }
 
   /**
+   * 2026-12-03 — a message changed in place (reaction, pin). Same room and
+   * same client-shaped projection as `message-created`; a separate event so a
+   * listener never counts an edit as a new unread message.
+   */
+  broadcastMessageUpdated(input: {
+    tenantId: string;
+    companyContextId: string;
+    conversationId: string;
+    message: unknown;
+  }): void {
+    const room = conversationRoom(
+      'client_area',
+      { tenantId: input.tenantId, companyContextId: input.companyContextId },
+      input.conversationId,
+    );
+
+    this.server?.to(room).emit('client-conversation:message-updated', {
+      conversationId: input.conversationId,
+      message: input.message,
+    });
+  }
+
+  /**
    * CCOM2 §43/§45 — the timeline changed somewhere other than this domain's
    * tables: a client-visible approval comment was written, or a decision moved
    * an approval's status.

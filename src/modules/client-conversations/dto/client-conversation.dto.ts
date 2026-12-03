@@ -1,8 +1,10 @@
 import { Type } from 'class-transformer';
+import { CLIENT_CONVERSATION_REACTIONS } from '../services/client-conversation-message-actions';
 import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsISO8601,
   IsOptional,
@@ -48,6 +50,27 @@ export class SendClientConversationMessageDto {
   @IsOptional()
   @IsIn(['orion'])
   assistantMention?: 'orion';
+
+  /**
+   * 2026-12-03 — "Responder": the message being quoted. The server resolves it
+   * inside the same conversation and stores the quote (`metadata.replyTo`); a
+   * surface never writes the quote itself.
+   */
+  @IsOptional()
+  @IsUUID()
+  replyToMessageId?: string;
+}
+
+/** 2026-12-03 — the reader's reaction (toggle), from the quick picker only. */
+export class ReactClientConversationMessageDto {
+  @IsIn([...CLIENT_CONVERSATION_REACTIONS])
+  emoji!: string;
+}
+
+/** 2026-12-03 — pin or unpin a message for everyone in the conversation. */
+export class PinClientConversationMessageDto {
+  @IsBoolean()
+  pinned!: boolean;
 }
 
 /** TC-CL1 — editable overrides; `null`/`''` clears back to the company. */

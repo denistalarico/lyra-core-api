@@ -39,6 +39,11 @@ import {
   type ClientConversationScope,
 } from './client-conversation-access';
 import { mergeTimelinePage } from './client-conversation-timeline';
+import {
+  replyQuote,
+  setPinned,
+  toggleReaction,
+} from './client-conversation-message-actions';
 
 const AGENCY_CONNECTION = 'agency';
 
@@ -63,6 +68,18 @@ function conversationNotFound() {
     code: CLIENT_CONVERSATION_ERROR_CODES.conversationNotFound,
   });
 }
+
+function messageNotFound() {
+  return new NotFoundException({
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'Message is not available.',
+    code: CLIENT_CONVERSATION_ERROR_CODES.messageNotFound,
+  });
+}
+
+/** How many pinned messages the "Detalhes" column lists. */
+const MAX_PINNED = 50;
 
 export type ConversationActor = {
   surface: ClientConversationSurface;
@@ -1336,6 +1353,8 @@ export class ClientConversationsService {
       kind?: ClientConversationMessageKind;
       metadata?: ClientConversationMessageMetadata | null;
       attachmentIds?: readonly string[];
+      /** 2026-12-03 — "Responder": quoted from this conversation only. */
+      replyToMessageId?: string | null;
     },
   ): Promise<ConversationMessageView> {
     const conversation = await this.findAccessible(scope, conversationId, {
@@ -1343,6 +1362,14 @@ export class ClientConversationsService {
     });
     await this.assertActorEligible(scope, actor);
     const participant = await this.requireParticipant(conversation, actor);
+    const replyTo = input.replyToMessageId
+      ? await this.resolveReplyQuote(
+          scope,
+          conversation.id,
+          participant,
+          input.replyToMessageId,
+        )
+      : null;
 
     const body = normalizeBody(input.body);
     const attachmentIds = (input.attachmentIds ?? []).filter(
@@ -1376,7 +1403,9 @@ export class ClientConversationsService {
         senderUserId: actor.userId,
         body,
         kind,
-        metadata: stripReservedMetadata(input.metadata),
+        metadata: replyTo
+          ? { ...(stripReservedMetadata(input.metadata) ?? {}), replyTo }
+          : stripReservedMetadata(input.metadata),
       }),
     );
 
@@ -1398,6 +1427,225 @@ export class ClientConversationsService {
         : [];
 
     return toMessageView(saved, bound);
+  }
+
+  /**
+   * 2026-12-03 — the quote of a reply. The target must be a message of the
+   * same conversation the actor can still see (after their own "Limpar
+   * canal"); anything else is a 400, never a cross-conversation read.
+   */
+  private async resolveReplyQuote(
+    scope: ClientConversationScope,
+    conversationId: string,
+    seat: ClientConversationParticipantEntity,
+    targetId: string,
+  ) {
+    const target = isUuid(targetId)
+      ? await this.messages.findOne({ where: { id: targetId, conversationId } })
+      : null;
+    if (
+      !target ||
+      (seat.clearedBeforeAt &&
+        target.createdAt.getTime() <= seat.clearedBeforeAt.getTime())
+    ) {
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: 'The quoted message is not available.',
+        code: CLIENT_CONVERSATION_ERROR_CODES.messageNotFound,
+      });
+    }
+    const attachments = this.attachmentsFor
+      ? await this.attachmentsFor([target.id])
+      : new Map<string, ConversationAttachmentView[]>();
+    const [projected] = await this.withSenders(
+      scope,
+      conversationId,
+      [toMessageView(target)],
+      { surface: seat.participantSurface, userId: seat.userId },
+    );
+    const name =
+      projected?.sender?.displayName ??
+      (target.metadata?.assistant === 'orion' ? 'Orion' : null);
+    return replyQuote(
+      {
+        id: target.id,
+        body: target.body,
+        hasAttachments: (attachments.get(target.id)?.length ?? 0) > 0,
+      },
+      name,
+    );
+  }
+
+  /**
+   * 2026-12-03 — changes a message's server-owned metadata (reaction, pin)
+   * under a row lock, so two people reacting at once never lose one another's
+   * reaction. Platform lines (cards, system) take no action.
+   */
+  private async mutateMessageMetadata(
+    scope: ClientConversationScope,
+    actor: ConversationActor,
+    conversationId: unknown,
+    messageId: unknown,
+    mutate: (
+      metadata: ClientConversationMessageMetadata | null,
+      seat: ClientConversationParticipantEntity,
+    ) => ClientConversationMessageMetadata | null,
+  ): Promise<ConversationMessageView> {
+    const conversation = await this.findAccessible(scope, conversationId, {
+      requireActive: true,
+    });
+    await this.assertActorEligible(scope, actor);
+    const seat = await this.requireParticipant(conversation, actor);
+    if (!isUuid(messageId)) throw messageNotFound();
+
+    const row = await this.messages.manager.transaction(async (manager) => {
+      const repository = manager.getRepository(ClientConversationMessageEntity);
+      const current = await repository.findOne({
+        where: { id: messageId, conversationId: conversation.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (
+        !current ||
+        current.kind === 'system' ||
+        (seat.clearedBeforeAt &&
+          current.createdAt.getTime() <= seat.clearedBeforeAt.getTime())
+      ) {
+        throw messageNotFound();
+      }
+      current.metadata = mutate(current.metadata, seat);
+      return repository.save(current);
+    });
+
+    const attachments = this.attachmentsFor
+      ? await this.attachmentsFor([row.id])
+      : new Map<string, ConversationAttachmentView[]>();
+    return toMessageView(row, attachments.get(row.id) ?? []);
+  }
+
+  /** 2026-12-03 — the reader's reaction (one per person; same emoji removes). */
+  reactToMessage(
+    scope: ClientConversationScope,
+    actor: ConversationActor,
+    conversationId: unknown,
+    messageId: unknown,
+    emoji: string,
+  ): Promise<ConversationMessageView> {
+    return this.mutateMessageMetadata(
+      scope,
+      actor,
+      conversationId,
+      messageId,
+      (metadata, seat) => toggleReaction(metadata, seat.id, emoji),
+    );
+  }
+
+  /** 2026-12-03 — pins/unpins a message for everyone in the conversation. */
+  pinMessage(
+    scope: ClientConversationScope,
+    actor: ConversationActor,
+    conversationId: unknown,
+    messageId: unknown,
+    pinned: boolean,
+  ): Promise<ConversationMessageView> {
+    return this.mutateMessageMetadata(
+      scope,
+      actor,
+      conversationId,
+      messageId,
+      (metadata, seat) => setPinned(metadata, pinned, seat.id, new Date()),
+    );
+  }
+
+  /**
+   * 2026-12-03 — "Marcar como não lido": moves the reader's own watermark to
+   * just before this message, so it and everything after it count as unread.
+   * Only the reader's seat changes; nobody is notified.
+   */
+  async markUnreadFrom(
+    scope: ClientConversationScope,
+    actor: ConversationActor,
+    conversationId: unknown,
+    messageId: unknown,
+  ): Promise<{ lastReadAt: Date; unreadCount: number }> {
+    const conversation = await this.findAccessible(scope, conversationId);
+    await this.assertActorEligible(scope, actor);
+    const participant = await this.requireParticipant(conversation, actor);
+    if (!isUuid(messageId)) throw messageNotFound();
+    const message = await this.messages.findOne({
+      where: { id: messageId, conversationId: conversation.id },
+      select: { id: true, createdAt: true },
+    });
+    if (!message) throw messageNotFound();
+
+    const lastReadAt = new Date(message.createdAt.getTime() - 1);
+    await this.participants.update({ id: participant.id }, { lastReadAt });
+    const watermark = latest(lastReadAt, participant.clearedBeforeAt ?? null);
+    return {
+      lastReadAt,
+      unreadCount: await this.countUnread(conversation.id, watermark),
+    };
+  }
+
+  /** 2026-12-03 — the conversation's pinned messages, newest first. */
+  async listPinned(
+    scope: ClientConversationScope,
+    actor: ConversationActor,
+    conversationId: unknown,
+  ): Promise<ConversationMessageView[]> {
+    const conversation = await this.findAccessible(scope, conversationId);
+    await this.assertActorEligible(scope, actor);
+    const participant = await this.requireParticipant(conversation, actor);
+    const builder = this.messages
+      .createQueryBuilder('m')
+      .where('m.conversation_id = :conversationId', {
+        conversationId: conversation.id,
+      })
+      .andWhere("m.metadata ->> 'pinned' = 'true'")
+      .orderBy('m.created_at', 'DESC')
+      .addOrderBy('m.id', 'DESC')
+      .take(MAX_PINNED);
+    if (participant.clearedBeforeAt) {
+      builder.andWhere('m.created_at > :clearedBeforeAt', {
+        clearedBeforeAt: participant.clearedBeforeAt,
+      });
+    }
+    const rows = await builder.getMany();
+    const attachments = this.attachmentsFor
+      ? await this.attachmentsFor(rows.map((row) => row.id))
+      : new Map<string, ConversationAttachmentView[]>();
+    return this.withSenders(
+      scope,
+      conversation.id,
+      rows.map((row) => toMessageView(row, attachments.get(row.id) ?? [])),
+      { surface: actor.surface, userId: actor.userId },
+    );
+  }
+
+  /**
+   * 2026-12-03 — one message shaped for each surface's room (F9/D-11), for a
+   * realtime fan-out. `isReader` is false in both: the payload is shared.
+   */
+  async projectForRooms(
+    scope: ClientConversationScope,
+    message: ConversationMessageView,
+  ): Promise<{
+    forClient: ConversationMessageView;
+    forAgency: ConversationMessageView;
+  }> {
+    const [forClient] = await this.withSenders(
+      scope,
+      message.conversationId,
+      [message],
+      { surface: 'client_area', userId: '' },
+    );
+    const [forAgency] = await this.withSenders(
+      scope,
+      message.conversationId,
+      [message],
+      { surface: 'agency', userId: '' },
+    );
+    return { forClient, forAgency };
   }
 
   private bindAttachments:
@@ -1786,6 +2034,13 @@ const RESERVED_METADATA_KEYS: ReadonlySet<string> = new Set([
   'replyToMessageId',
   // AR5 — the decision line, written by `publishSystemLine` alone.
   'decision',
+  // 2026-12-03 — message actions, written by their own routes alone.
+  'replyTo',
+  'reactions',
+  'reactionUsers',
+  'pinned',
+  'pinnedAt',
+  'pinnedBySeatId',
 ]);
 
 function messageIdForDedupeKey(dedupeKey: string): string {

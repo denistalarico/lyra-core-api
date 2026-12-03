@@ -199,6 +199,30 @@ export class AgencyClientConversationsGateway
       });
   }
 
+  /** 2026-12-03 — a message changed in place (reaction, pin). */
+  broadcastMessageUpdated(input: {
+    tenantId: string;
+    companyContextId: string;
+    conversationId: string;
+    message: unknown;
+  }): void {
+    this.server
+      ?.to(
+        conversationRoom(
+          'agency',
+          {
+            tenantId: input.tenantId,
+            companyContextId: input.companyContextId,
+          },
+          input.conversationId,
+        ),
+      )
+      .emit('agency-client-conversation:message-updated', {
+        conversationId: input.conversationId,
+        message: input.message,
+      });
+  }
+
   /**
    * CCOM2 §43/§45 — same contentless timeline signal as the client gateway,
    * emitted into the `agency:` room so the Team Chat "Clientes" pane re-reads
