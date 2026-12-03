@@ -35,6 +35,7 @@ import { LeadFlowAnalyticsModule } from '../leadflow-analytics/leadflow-analytic
 import { LeadFlowOverviewService } from '../leadflow-analytics/services/leadflow-overview.service';
 import { LeadFlowAnalyticsService } from '../leadflow-analytics/services/leadflow-analytics.service';
 import { LeadFlowTimeseriesService } from '../leadflow-analytics/services/leadflow-timeseries.service';
+import { LeadFlowOperationalAnalyticsService } from '../leadflow-analytics/services/leadflow-operational-analytics.service';
 import { SocialOrganicModule } from '../social-organic/social-organic.module';
 import { SocialOrganicAnalyticsReadService } from '../social-organic/analytics/social-organic-analytics-read.service';
 import type { ClientAreaContext } from '../client-area/client-area.types';
@@ -52,6 +53,7 @@ const dependencies = [
   [LeadFlowAnalyticsModule, LeadFlowAnalyticsService],
   [LeadFlowAnalyticsModule, LeadFlowTimeseriesService],
   [SocialOrganicModule, SocialOrganicAnalyticsReadService],
+  [LeadFlowAnalyticsModule, LeadFlowOperationalAnalyticsService],
 ] as const;
 describe('Client Area Overview registry lifecycle and module boundaries', () => {
   it('imports the domains that actually export each canonical reader', () => {

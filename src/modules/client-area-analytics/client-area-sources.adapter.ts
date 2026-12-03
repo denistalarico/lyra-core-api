@@ -17,6 +17,7 @@ import { LeadFlowAgendaService } from '../leadflow-agenda/leadflow-agenda.servic
 import { LeadFlowOverviewService } from '../leadflow-analytics/services/leadflow-overview.service';
 import { LeadFlowAnalyticsService } from '../leadflow-analytics/services/leadflow-analytics.service';
 import { LeadFlowTimeseriesService } from '../leadflow-analytics/services/leadflow-timeseries.service';
+import { LeadFlowOperationalAnalyticsService } from '../leadflow-analytics/services/leadflow-operational-analytics.service';
 import { SocialOrganicAnalyticsReadService } from '../social-organic/analytics/social-organic-analytics-read.service';
 import {
   ClientAreaSourcesRegistry,
@@ -70,6 +71,31 @@ export function calendarWindow(days: number, now = new Date()) {
     .slice(0, 10);
   return { since, until };
 }
+/** The Overview's 7D/30D toggles: each window with the window right before it. */
+const OVERVIEW_WINDOWS = [7, 30] as const;
+/** `calendarWindow(days)` ending `offsetDays` before today. */
+function calendarRange(days: number, offsetDays = 0, now = new Date()) {
+  return calendarWindow(days, new Date(now.getTime() - offsetDays * 86400000));
+}
+/** Calendar range as instants; the current window ends now. */
+function rangeInstants(
+  range: { since: string; until: string },
+  now = new Date(),
+) {
+  const end = new Date(`${range.until}T23:59:59.999Z`);
+  return {
+    from: `${range.since}T00:00:00.000Z`,
+    to: (end > now ? now : end).toISOString(),
+  };
+}
+function sumNullable(values: Array<number | string | null | undefined>) {
+  const present = values.filter(
+    (value): value is number | string => value !== null && value !== undefined,
+  );
+  return present.length
+    ? present.reduce<number>((total, value) => total + Number(value), 0)
+    : null;
+}
 /** Asset types read for the Overview's social networks card, one per network. */
 const ORGANIC_OVERVIEW_PROVIDERS = new Set([
   'facebook_page',
@@ -104,6 +130,7 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
     private readonly commercial: LeadFlowAnalyticsService,
     private readonly lfTimeseries: LeadFlowTimeseriesService,
     private readonly organic: SocialOrganicAnalyticsReadService,
+    private readonly operational: LeadFlowOperationalAnalyticsService,
   ) {}
   onModuleInit() {
     this.registry.register({
@@ -243,8 +270,8 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
         const connections = await this.paid.listConnections(scope);
         if (!connections.length)
           throw new AnalyticsSourceUnavailable('source_not_configured');
-        // 2026-12-03: 30 days, so the Overview card switches 7D/30D locally
-        // over the campaign's own daily points (metrics cover the 30 days).
+        // 2026-12-03: the campaign is chosen over 30 days; its daily points
+        // cover 60, so the Overview's 7D/30D compares with the window before.
         const period = calendarWindow(30);
         const results = await Promise.all(
           connections.map(async (connection) => {
@@ -267,7 +294,7 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
         const series = await this.paid.timeseries({
           ...scope,
           connectionId: selected.connectionId,
-          since: period.since,
+          since: calendarWindow(60).since,
           until: period.until,
           campaignExternalId: selected.latest.externalId,
         });
@@ -304,17 +331,44 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
       key: 'leadflow.series',
       modules: ['leadflow_inbox'],
       read: async (input) => {
-        const period = analyticsPeriod(input);
-        const result = await this.lfTimeseries.get(
-          analyticsDomainContext(input, 'leadflow'),
-          { from: period.from, to: period.to, metrics: 'conversations' },
-        );
+        // 2026-12-03: 60 days of conversations per day (7D/30D and the window
+        // before) plus the average first response of each window.
+        const ctx = analyticsDomainContext(input, 'leadflow');
+        const [result, firstResponse] = await Promise.all([
+          this.lfTimeseries.get(ctx, {
+            ...rangeInstants(calendarWindow(60)),
+            metrics: 'conversations',
+          }),
+          Promise.all(
+            OVERVIEW_WINDOWS.map(async (days) => {
+              const [current, previous] = await Promise.allSettled(
+                [0, days].map((offset) =>
+                  this.operational.getOverview(
+                    ctx,
+                    rangeInstants(calendarRange(days, offset)),
+                  ),
+                ),
+              );
+              const seconds = (outcome: typeof current) =>
+                outcome.status === 'fulfilled'
+                  ? (outcome.value.messages.summary
+                      .averageFirstResponseSeconds ?? null)
+                  : null;
+              return {
+                days,
+                current: seconds(current),
+                previous: seconds(previous),
+              };
+            }),
+          ),
+        ]);
         return {
           period: { from: result.period.from, to: result.period.to },
           rows: result.rows.map((row) => ({
             day: row.day,
             conversations: row.conversations ?? 0,
           })),
+          firstResponse,
         };
       },
     });
@@ -341,6 +395,47 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
             }),
           ),
         );
+        // 7D/30D for the card's totals, each with the window before. The
+        // per-network list stays on the 30-day read above.
+        const fulfilledTotals = (settled: typeof outcomes) =>
+          settled.flatMap((outcome) =>
+            outcome.status === 'fulfilled' ? [outcome.value.totals] : [],
+          );
+        const totalsFor = async (days: number, offset: number) =>
+          days === 30 && offset === 0
+            ? fulfilledTotals(outcomes)
+            : fulfilledTotals(
+                await Promise.allSettled(
+                  assets.slice(0, 8).map((asset) =>
+                    this.organic.overview({
+                      ...scope,
+                      assetId: asset.id,
+                      ...calendarRange(days, offset),
+                    }),
+                  ),
+                ),
+              );
+        const sums = (rows: Awaited<ReturnType<typeof totalsFor>>) => ({
+          views: sumNullable(
+            rows.map(
+              (row) => row.periodViews ?? row.channelViews ?? row.impressions,
+            ),
+          ),
+          followersGained: sumNullable(rows.map((row) => row.followersGained)),
+        });
+        const windows = await Promise.all(
+          OVERVIEW_WINDOWS.map(async (days) => {
+            const [current, previous] = await Promise.all([
+              totalsFor(days, 0),
+              totalsFor(days, days),
+            ]);
+            return {
+              days,
+              current: sums(current),
+              previous: previous.length ? sums(previous) : null,
+            };
+          }),
+        );
         const items = outcomes.flatMap((outcome, index) => {
           if (outcome.status !== 'fulfilled') return [];
           const asset = assets[index];
@@ -360,7 +455,11 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
             },
           ];
         });
-        return projectSocialAnalyticsData({ period, items });
+        // `windows` holds only sums built here, so it skips the projection.
+        return {
+          ...(projectSocialAnalyticsData({ period, items }) as object),
+          windows,
+        };
       },
     });
     this.registry.register({
@@ -371,9 +470,25 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
           analyticsDomainContext(input, 'leadflow'),
           analyticsPeriod(input),
         );
+        // 2026-12-03: created opportunities per 7D/30D window and the window
+        // before, from the same daily creation cohorts (60 days, one read).
+        const ctx = analyticsDomainContext(input, 'leadflow');
+        const daily = await this.commercial.getCommercialDaily(
+          ctx,
+          rangeInstants(calendarWindow(60)),
+        );
+        const created = (range: { since: string; until: string }) =>
+          daily
+            .filter((row) => row.day >= range.since && row.day <= range.until)
+            .reduce((total, row) => total + row.opportunities_created, 0);
         return {
           period: result.period,
           newOpportunities: result.summary.opportunities,
+          windows: OVERVIEW_WINDOWS.map((days) => ({
+            days,
+            current: created(calendarRange(days)),
+            previous: created(calendarRange(days, days)),
+          })),
         };
       },
     });
