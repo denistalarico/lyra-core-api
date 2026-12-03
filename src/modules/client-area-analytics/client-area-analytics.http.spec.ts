@@ -42,6 +42,7 @@ import {
   type ClientAreaContext,
 } from '../client-area/client-area.types';
 import { ClientAreaOverviewController } from './client-area-analytics.controller';
+import { SocialInsightsService } from '../social-planner/services/social-insights.service';
 import { ClientAreaSourcesRegistry } from './client-area-sources.registry';
 import {
   ClientAreaOverviewService,
@@ -113,6 +114,7 @@ describe('Client Area Overview over real HTTP guards (offline signed sessions)',
         ClientAreaBridgeAuthenticator,
         PermissionsGuard,
         ClientAreaOverviewService,
+        { provide: SocialInsightsService, useValue: {} },
         {
           provide: TenantContextAuthority,
           useValue: new TenantContextAuthority({

@@ -16,6 +16,8 @@ import { InboxService } from '../inbox/inbox.service';
 import { LeadFlowAgendaService } from '../leadflow-agenda/leadflow-agenda.service';
 import { LeadFlowOverviewService } from '../leadflow-analytics/services/leadflow-overview.service';
 import { LeadFlowAnalyticsService } from '../leadflow-analytics/services/leadflow-analytics.service';
+import { LeadFlowTimeseriesService } from '../leadflow-analytics/services/leadflow-timeseries.service';
+import { SocialOrganicAnalyticsReadService } from '../social-organic/analytics/social-organic-analytics-read.service';
 import {
   ClientAreaSourcesRegistry,
   AnalyticsSourceUnavailable,
@@ -60,6 +62,24 @@ function companyScope(input: AnalyticsSourceInput) {
   if (!input.scope) throw new AnalyticsSourceUnavailable('module_unavailable');
   return input.scope;
 }
+/** Calendar days `[today - (days - 1), today]` as YYYY-MM-DD (UTC). */
+export function calendarWindow(days: number, now = new Date()) {
+  const until = now.toISOString().slice(0, 10);
+  const since = new Date(now.getTime() - (days - 1) * 86400000)
+    .toISOString()
+    .slice(0, 10);
+  return { since, until };
+}
+/** Asset types read for the Overview's social networks card, one per network. */
+const ORGANIC_OVERVIEW_PROVIDERS = new Set([
+  'facebook_page',
+  'instagram_professional',
+  'youtube_channel',
+  'tiktok_business_account',
+  'tiktok_account',
+  'linkedin_organization',
+  'threads_account',
+]);
 export function analyticsPeriod(input: AnalyticsSourceInput) {
   const to = input.query.to ? new Date(input.query.to) : new Date();
   const from = input.query.from
@@ -82,6 +102,8 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
     private readonly agenda: LeadFlowAgendaService,
     private readonly lfOverview: LeadFlowOverviewService,
     private readonly commercial: LeadFlowAnalyticsService,
+    private readonly lfTimeseries: LeadFlowTimeseriesService,
+    private readonly organic: SocialOrganicAnalyticsReadService,
   ) {}
   onModuleInit() {
     this.registry.register({
@@ -221,23 +243,40 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
         const connections = await this.paid.listConnections(scope);
         if (!connections.length)
           throw new AnalyticsSourceUnavailable('source_not_configured');
-        const period = analyticsPeriod(input);
+        // 2026-12-03: 30 days, so the Overview card switches 7D/30D locally
+        // over the campaign's own daily points (metrics cover the 30 days).
+        const period = calendarWindow(30);
         const results = await Promise.all(
-          connections.map((connection) =>
-            this.paid.latestCampaign({
+          connections.map(async (connection) => {
+            const latest = await this.paid.latestCampaign({
               ...scope,
               connectionId: connection.id,
-              since: period.from.slice(0, 10),
-              until: period.to.slice(0, 10),
-            }),
-          ),
+              since: period.since,
+              until: period.until,
+            });
+            return latest ? { connectionId: connection.id, latest } : null;
+          }),
         );
-        const latest =
+        const selected =
           results
             .filter((row): row is NonNullable<typeof row> => row !== null)
-            .sort((a, b) => b.selectedAt.localeCompare(a.selectedAt))[0] ??
-          null;
-        return { campaign: projectSocialAnalyticsData(latest) };
+            .sort((a, b) =>
+              b.latest.selectedAt.localeCompare(a.latest.selectedAt),
+            )[0] ?? null;
+        if (!selected) return { campaign: projectSocialAnalyticsData(null) };
+        const series = await this.paid.timeseries({
+          ...scope,
+          connectionId: selected.connectionId,
+          since: period.since,
+          until: period.until,
+          campaignExternalId: selected.latest.externalId,
+        });
+        return {
+          campaign: projectSocialAnalyticsData({
+            ...selected.latest,
+            points: series.points,
+          }),
+        };
       },
     });
     this.registry.register({
@@ -259,6 +298,69 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
             lastMessageAt: row.lastMessageAt,
           })),
         };
+      },
+    });
+    this.registry.register({
+      key: 'leadflow.series',
+      modules: ['leadflow_inbox'],
+      read: async (input) => {
+        const period = analyticsPeriod(input);
+        const result = await this.lfTimeseries.get(
+          analyticsDomainContext(input, 'leadflow'),
+          { from: period.from, to: period.to, metrics: 'conversations' },
+        );
+        return {
+          period: { from: result.period.from, to: result.period.to },
+          rows: result.rows.map((row) => ({
+            day: row.day,
+            conversations: row.conversations ?? 0,
+          })),
+        };
+      },
+    });
+    this.registry.register({
+      key: 'social.organic',
+      modules: ['analytics'],
+      read: async (input) => {
+        const scope = companyScope(input);
+        const period = calendarWindow(30);
+        const assets = (await this.organic.listAssets(scope)).filter(
+          (asset) =>
+            ORGANIC_OVERVIEW_PROVIDERS.has(asset.assetType) &&
+            asset.status !== 'disconnected',
+        );
+        if (!assets.length)
+          throw new AnalyticsSourceUnavailable('source_not_configured');
+        const outcomes = await Promise.allSettled(
+          assets.slice(0, 8).map((asset) =>
+            this.organic.overview({
+              ...scope,
+              assetId: asset.id,
+              since: period.since,
+              until: period.until,
+            }),
+          ),
+        );
+        const items = outcomes.flatMap((outcome, index) => {
+          if (outcome.status !== 'fulfilled') return [];
+          const asset = assets[index];
+          const totals = outcome.value.totals;
+          return [
+            {
+              assetId: asset.id,
+              provider: asset.provider,
+              assetType: asset.assetType,
+              displayName: asset.displayName,
+              username: asset.username,
+              views:
+                totals.periodViews ?? totals.channelViews ?? totals.impressions,
+              followersCount: totals.followersCount,
+              followersGained: totals.followersGained,
+              followersLost: totals.followersLost,
+            },
+          ];
+        });
+        return projectSocialAnalyticsData({ period, items });
       },
     });
     this.registry.register({

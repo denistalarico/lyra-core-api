@@ -39,6 +39,8 @@ describe('CA13 Overview source isolation', () => {
       'leadflow.leads',
       'leadflow.appointments',
       'leadflow.kpis',
+      'leadflow.series',
+      'social.organic',
     ])
       registry.register({
         key,

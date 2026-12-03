@@ -672,7 +672,13 @@ export class SocialAnalyticsReadService {
    * logic is exercised by the same unit tests as everything else.
    */
   async timeseries(
-    input: SocialAdAnalyticsOverviewInput,
+    input: SocialAdAnalyticsOverviewInput & {
+      /**
+       * One campaign instead of the account: its campaign-level facts, same
+       * continuous calendar. Used by the Client Area Overview's last campaign.
+       */
+      campaignExternalId?: string;
+    },
   ): Promise<SocialAdAnalyticsSeriesView> {
     const period = parseAnalyticsPeriod({
       since: input.since,
@@ -681,7 +687,7 @@ export class SocialAnalyticsReadService {
 
     const connection = await this.findInScope(input);
 
-    const rows = await this.metricsRepository
+    const query = this.metricsRepository
       .createQueryBuilder('fact')
       .select(`to_char(fact.metric_date, 'YYYY-MM-DD')`, 'metric_date')
       .addSelect('SUM(fact.spend)', 'spend')
@@ -722,7 +728,11 @@ export class SocialAnalyticsReadService {
       .where('fact.connection_id = :connectionId', {
         connectionId: connection.id,
       })
-      .andWhere('fact.entity_level = :level', { level: OVERVIEW_ENTITY_LEVEL })
+      .andWhere('fact.entity_level = :level', {
+        level: input.campaignExternalId
+          ? CAMPAIGN_ENTITY_LEVEL
+          : OVERVIEW_ENTITY_LEVEL,
+      })
       .andWhere('fact.source = :source', { source: OVERVIEW_SOURCE })
       .andWhere('fact.attribution_setting = :attribution', {
         attribution: ANALYTICS_ATTRIBUTION,
@@ -730,7 +740,12 @@ export class SocialAnalyticsReadService {
       .andWhere('fact.metric_date BETWEEN :since AND :until', {
         since: period.since,
         until: period.until,
-      })
+      });
+    if (input.campaignExternalId)
+      query.andWhere('fact.campaign_external_id = :campaignExternalId', {
+        campaignExternalId: input.campaignExternalId,
+      });
+    const rows = await query
       .groupBy('fact.metric_date')
       .orderBy('fact.metric_date', 'ASC')
       .getRawMany<

@@ -157,6 +157,8 @@ import { SocialInsightsScheduler } from './services/social-insights.scheduler';
     SocialContentProductionStatusService,
     // Planner Visual References: the Creative Studio reads them through this.
     SocialContentReferenceService,
+    // Client Area Overview (2026-12-03): news ticker, trends and dates.
+    SocialInsightsService,
   ],
 })
 export class SocialPlannerModule {}

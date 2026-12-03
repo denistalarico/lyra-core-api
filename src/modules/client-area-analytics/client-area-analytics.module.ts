@@ -9,6 +9,7 @@ import { SocialIntegrationsModule } from '../social-integrations/social-integrat
 import { InboxModule } from '../inbox/inbox.module';
 import { LeadFlowAgendaModule } from '../leadflow-agenda/leadflow-agenda.module';
 import { LeadFlowAnalyticsModule } from '../leadflow-analytics/leadflow-analytics.module';
+import { SocialOrganicModule } from '../social-organic/social-organic.module';
 import { ClientAreaSourcesRegistry } from './client-area-sources.registry';
 import { ClientAreaSourcesAdapter } from './client-area-sources.adapter';
 import { ClientAreaOverviewService } from './client-area-overview.service';
@@ -29,6 +30,7 @@ import {
     InboxModule,
     LeadFlowAgendaModule,
     LeadFlowAnalyticsModule,
+    SocialOrganicModule,
   ],
   controllers: [ClientAreaOverviewController, ClientAreaSelfOverviewController],
   providers: [

@@ -21,6 +21,8 @@ export const OVERVIEW_SOURCES = [
   'leadflow.leads',
   'leadflow.appointments',
   'leadflow.kpis',
+  'leadflow.series',
+  'social.organic',
 ] as const;
 export type OverviewSlice =
   | { status: 'available'; data: unknown }

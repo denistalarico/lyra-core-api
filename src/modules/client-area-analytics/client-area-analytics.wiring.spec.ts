@@ -34,6 +34,9 @@ import { LeadFlowAgendaService } from '../leadflow-agenda/leadflow-agenda.servic
 import { LeadFlowAnalyticsModule } from '../leadflow-analytics/leadflow-analytics.module';
 import { LeadFlowOverviewService } from '../leadflow-analytics/services/leadflow-overview.service';
 import { LeadFlowAnalyticsService } from '../leadflow-analytics/services/leadflow-analytics.service';
+import { LeadFlowTimeseriesService } from '../leadflow-analytics/services/leadflow-timeseries.service';
+import { SocialOrganicModule } from '../social-organic/social-organic.module';
+import { SocialOrganicAnalyticsReadService } from '../social-organic/analytics/social-organic-analytics-read.service';
 import type { ClientAreaContext } from '../client-area/client-area.types';
 jest.mock('otplib', () => ({ verify: jest.fn() }));
 const dependencies = [
@@ -47,6 +50,8 @@ const dependencies = [
   [LeadFlowAgendaModule, LeadFlowAgendaService],
   [LeadFlowAnalyticsModule, LeadFlowOverviewService],
   [LeadFlowAnalyticsModule, LeadFlowAnalyticsService],
+  [LeadFlowAnalyticsModule, LeadFlowTimeseriesService],
+  [SocialOrganicModule, SocialOrganicAnalyticsReadService],
 ] as const;
 describe('Client Area Overview registry lifecycle and module boundaries', () => {
   it('imports the domains that actually export each canonical reader', () => {
