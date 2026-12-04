@@ -59,6 +59,38 @@ describe('LeadFlow channel default layouts', () => {
     },
   );
 
+  it('concatenates the frozen sections of several fixed channels (D-AR-7)', () => {
+    const layout = defaultLeadFlowLayout(['service', 'commercial']);
+
+    expect(layout.sections).toEqual([
+      ...leadFlowChannelDefaultLayout('service').sections,
+      ...leadFlowChannelDefaultLayout('commercial').sections,
+    ]);
+    expect(parseDashboardLayout(layout)).toEqual(layout);
+  });
+
+  it('keeps the catalog rule for Resumo and Sugestões next to fixed channels', () => {
+    // Every channel but one, so the complete-overview shortcut does not apply.
+    const channels = DASHBOARD_CHANNEL_IDS.filter((id) => id !== 'automations');
+    const layout = defaultLeadFlowLayout(channels);
+    const section = (channel: string) =>
+      layout.sections.find((entry) => entry.channel === channel);
+
+    expect(layout.sections.map((entry) => entry.channel)).toEqual(channels);
+    expect(section('overview')).toEqual(
+      defaultLeadFlowLayout(['overview']).sections[0],
+    );
+    expect(section('recommendations')).toEqual(
+      defaultLeadFlowLayout(['recommendations']).sections[0],
+    );
+    expect(section('service')).toEqual(
+      leadFlowChannelDefaultLayout('service').sections[0],
+    );
+    // The contract refuses repeated section ids and repeated card ids within a
+    // section, sub-blocks included.
+    expect(() => parseDashboardLayout(layout)).not.toThrow();
+  });
+
   it('returns a clone so one dashboard cannot mutate the next scope default', () => {
     const first = leadFlowChannelDefaultLayout('service');
     first.sections[0].cards.length = 0;

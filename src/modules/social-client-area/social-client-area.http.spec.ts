@@ -628,15 +628,15 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
       }
     });
 
-    it('lets Operator and a non-Owner Manager read and export, never write', async () => {
+    it('lets Operator and a non-Owner Manager read, export and write dashboards (D-AR-11)', async () => {
       for (const level of ['operator', 'manager'] as const) {
         access(level);
         for (const route of analytics) {
           const at = `${level} ${route.verb} ${route.path}`;
           const response = await call(verb(route), target(route));
-          if (isRead(route) && !ownerOnlyRead(route))
-            expect([at, passed(response)]).toEqual([at, true]);
-          else expect([at, response.status]).toEqual([at, 403]);
+          if (ownerOnlyRead(route))
+            expect([at, response.status]).toEqual([at, 403]);
+          else expect([at, passed(response)]).toEqual([at, true]);
         }
       }
     });

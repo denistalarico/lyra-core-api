@@ -16,6 +16,7 @@ import {
   type DashboardLayout,
 } from './dashboard-layout.contract';
 import {
+  SOCIAL_CHANNEL_DEFAULT_SECTIONS,
   socialChannelDefaultLayout,
   type SocialChannelDefaultId,
 } from './defaults/social-channel-default-layouts';
@@ -177,7 +178,7 @@ export class SocialAnalyticsDashboardsService {
       name,
       isDefault: false,
       channels,
-      layout: emptyDashboardLayout(channels),
+      layout: reportLayoutFor(channels),
       createdById: actorId,
       clientAreaOwnerUserId: owner,
     });
@@ -200,7 +201,7 @@ export class SocialAnalyticsDashboardsService {
     principal: AnalyticsDashboardPrincipal = AGENCY_PRINCIPAL,
   ): Promise<SocialAnalyticsDashboardView> {
     const dashboard = await this.find(scope, id, principal);
-    assertClientAreaMayChange(dashboard, principal, dto);
+    assertClientAreaMayChange(dashboard, principal);
 
     if (dto.name !== undefined) {
       const name = dto.name.trim();
@@ -258,7 +259,7 @@ export class SocialAnalyticsDashboardsService {
     principal: AnalyticsDashboardPrincipal = AGENCY_PRINCIPAL,
   ): Promise<void> {
     const dashboard = await this.find(scope, id, principal);
-    assertClientAreaMayChange(dashboard, principal, null);
+    assertClientAreaMayChange(dashboard, principal);
 
     // The built-in dashboard is the one every scope is guaranteed to have, and
     // the frontend routes to it whenever no other is selected. Deleting it
@@ -485,4 +486,26 @@ export class SocialAnalyticsDashboardsService {
       updatedAt: row.updatedAt.toISOString(),
     };
   }
+}
+
+/**
+ * D-AR-7 — a new report is born filled: each channel takes its frozen default
+ * section, and `summary` takes the Resumo block of the built-in dashboard.
+ */
+export function reportLayoutFor(
+  channels: DashboardChannelId[],
+): DashboardLayout {
+  const summary = socialOverviewDefaultLayout().sections.find(
+    (section) => section.channel === 'summary',
+  );
+  const layout = emptyDashboardLayout(channels);
+  return {
+    ...layout,
+    sections: layout.sections.map((empty) => {
+      if (empty.channel === 'summary') return summary ?? empty;
+      return structuredClone(
+        SOCIAL_CHANNEL_DEFAULT_SECTIONS[empty.channel] ?? empty,
+      );
+    }),
+  };
 }

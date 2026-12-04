@@ -1,7 +1,11 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { IsNull, QueryFailedError } from 'typeorm';
 import type { CompanyAwareScope } from '../../common/context/company-aware-scope';
-import { DASHBOARD_LAYOUT_VERSION } from './dashboard-layout.contract';
+import {
+  DASHBOARD_CHANNEL_IDS,
+  DASHBOARD_LAYOUT_VERSION,
+  parseDashboardLayout,
+} from './dashboard-layout.contract';
 import {
   SOCIAL_CHANNEL_DEFAULT_SECTIONS,
   socialChannelDefaultLayout,
@@ -188,6 +192,45 @@ describe('SocialAnalyticsDashboardsService', () => {
         'instagram',
       ]);
       expect(saved.isDefault).toBe(false);
+    });
+
+    it('is born filled with the default section of each channel (D-AR-7)', async () => {
+      const { service } = buildService([]);
+
+      const created = await service.create(scope, null, {
+        name: 'Novo',
+        channels: ['meta_ads', 'instagram'],
+      });
+
+      expect(created.layout.sections).toEqual([
+        SOCIAL_CHANNEL_DEFAULT_SECTIONS.instagram,
+        SOCIAL_CHANNEL_DEFAULT_SECTIONS.meta_ads,
+      ]);
+      expect(created.layout.sections[0]).not.toBe(
+        SOCIAL_CHANNEL_DEFAULT_SECTIONS.instagram,
+      );
+    });
+
+    it('fills every channel at once into a valid layout, Resumo included', async () => {
+      const { service } = buildService([]);
+
+      const { layout } = await service.create(scope, null, {
+        name: 'Tudo',
+        channels: [...DASHBOARD_CHANNEL_IDS],
+      });
+
+      expect(layout.sections.map((s) => s.channel)).toEqual([
+        ...DASHBOARD_CHANNEL_IDS,
+      ]);
+      expect(layout.sections.every((s) => s.cards.length > 0)).toBe(true);
+      expect(layout.sections[0]).toEqual(
+        socialOverviewDefaultLayout().sections.find(
+          (s) => s.channel === 'summary',
+        ),
+      );
+      // The contract refuses repeated section ids and repeated card ids within
+      // a section, sub-blocks included.
+      expect(() => parseDashboardLayout(layout)).not.toThrow();
     });
 
     it('never creates a second default', async () => {

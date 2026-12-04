@@ -31,7 +31,6 @@ import {
   LEADFLOW_FIXED_CHANNEL_IDS,
   leadFlowChannelDefaultLayout,
   leadFlowOverviewDefaultLayout,
-  type LeadFlowFixedChannelId,
 } from './leadflow-channel-default-layouts';
 
 /** Stable alias for the scope's built-in dashboard, resolved before writes. */
@@ -187,7 +186,7 @@ export class LeadFlowAnalyticsDashboardsService {
     principal: AnalyticsDashboardPrincipal = AGENCY_PRINCIPAL,
   ): Promise<LeadFlowAnalyticsDashboardView> {
     const dashboard = await this.find(scope, id, principal);
-    assertClientAreaMayChange(dashboard, principal, dto);
+    assertClientAreaMayChange(dashboard, principal);
 
     if (dto.name !== undefined) {
       if (typeof dto.name !== 'string')
@@ -247,7 +246,7 @@ export class LeadFlowAnalyticsDashboardsService {
     principal: AnalyticsDashboardPrincipal = AGENCY_PRINCIPAL,
   ): Promise<void> {
     const dashboard = await this.find(scope, id, principal);
-    assertClientAreaMayChange(dashboard, principal, null);
+    assertClientAreaMayChange(dashboard, principal);
 
     // The built-in dashboard is the one every scope is guaranteed to have, and
     // the frontend routes to it whenever no other is selected. Deleting it
@@ -484,15 +483,14 @@ export function defaultLeadFlowLayout(
     DASHBOARD_CHANNEL_IDS.every((channel) => channels.includes(channel));
   if (isCompleteOverview) return leadFlowOverviewDefaultLayout();
 
-  if (
-    channels.length === 1 &&
-    LEADFLOW_FIXED_CHANNEL_IDS.includes(channels[0] as LeadFlowFixedChannelId)
-  ) {
-    return leadFlowChannelDefaultLayout(channels[0] as LeadFlowFixedChannelId);
-  }
-
   const layout = emptyDashboardLayout(channels);
-  for (const section of layout.sections) {
+  layout.sections = layout.sections.map((section) => {
+    // D-AR-7 — a fixed channel takes its frozen default section.
+    const fixed = LEADFLOW_FIXED_CHANNEL_IDS.find(
+      (channel) => channel === section.channel,
+    );
+    if (fixed) return leadFlowChannelDefaultLayout(fixed).sections[0];
+
     section.cards = LEADFLOW_METRIC_CATALOG.filter(
       (metric) => metric.section === section.channel,
     ).map((metric) => ({
@@ -524,6 +522,7 @@ export function defaultLeadFlowLayout(
             ? { metricIds: [metric.id], chartType: 'line' }
             : { metric: metric.id }),
     }));
-  }
+    return section;
+  });
   return layout;
 }

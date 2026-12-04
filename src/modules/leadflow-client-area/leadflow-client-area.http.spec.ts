@@ -648,8 +648,6 @@ describe('CA11 actual product controllers through the real HTTP bridge', () => {
             other.path === route.path,
         ),
     );
-    const isRead = (route: LeadFlowClientRoute) =>
-      route.method === 'GET' || /\/reports\/(preview|pdf)$/.test(route.path);
     // Through the guards: only the evaluator's 404 counts as a refusal.
     const passed = ({ status, body }: { status: number; body: unknown }) =>
       ![401, 403].includes(status) &&
@@ -699,15 +697,13 @@ describe('CA11 actual product controllers through the real HTTP bridge', () => {
         ]);
     });
 
-    it('lets Operator and a non-Owner Manager read and export, never write', async () => {
+    it('lets Operator and a non-Owner Manager read, export and write (D-AR-11)', async () => {
       accountRole = 'client_member';
       for (const value of ['operator', 'manager'] as const) {
         analyticsLevel = value;
         for (const route of analytics) {
           const at = `${value} ${route.method} ${route.path}`;
-          const response = await call(route);
-          if (isRead(route)) expect([at, passed(response)]).toEqual([at, true]);
-          else expect([at, response.status]).toEqual([at, 403]);
+          expect([at, passed(await call(route))]).toEqual([at, true]);
         }
       }
     });

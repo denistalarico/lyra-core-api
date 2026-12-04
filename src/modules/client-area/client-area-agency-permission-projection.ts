@@ -240,24 +240,17 @@ function projectSocialPermissions(
 }
 
 /**
- * CA-AN1 (D-AN-13) — the Analytics module over the LeadFlow/Social pages.
- * Viewer never gets here (`resolveMemberAccess` makes the module unavailable).
- * Operator and Manager read: the dashboards, the data behind them and the
- * report archive, plus `POST` for preview/PDF (the route table decides which
- * POSTs carry the key). Only the company's Owner edits, by account role, not
- * by level: a Manager who is not the Owner reads exactly like an Operator.
+ * CA-AN1 (D-AN-13), D-AR-11 — the Analytics module over the LeadFlow/Social
+ * pages. Viewer never gets here (`resolveMemberAccess` makes the module
+ * unavailable). Operator, Manager and Owner read, export and write dashboards,
+ * by level and not by account role; the dashboards service limits writes to the
+ * rows the principal created (`assertClientAreaMayChange`).
  */
-function projectAnalyticsPermissions(
-  accountRole: ClientAreaAccountRole | undefined,
-): readonly ClientAreaAgencyGrant[] {
-  const reads = [
+function projectAnalyticsPermissions(): readonly ClientAreaAgencyGrant[] {
+  return [
     grant('social.analytics.reports.view.operational', [...read, 'POST']),
     grant('social.analytics.organic.view.operational', read),
     grant('leadflow.analytics.reports.view.operational', [...read, 'POST']),
-  ];
-  if (accountRole !== 'client_owner') return reads;
-  return [
-    ...reads,
     grant('social.analytics.dashboards.manage.admin_or_explicit', [
       'POST',
       'PATCH',
@@ -276,7 +269,7 @@ export function projectAgencyPermissions(
 ): readonly ClientAreaAgencyGrant[] {
   if (!level) return [];
   if (module === 'analytics')
-    return level === 'viewer' ? [] : projectAnalyticsPermissions(accountRole);
+    return level === 'viewer' ? [] : projectAnalyticsPermissions();
   if (module.startsWith('leadflow_'))
     return projectLeadFlowPermissions(module, level);
   if (module !== 'agency_projects')

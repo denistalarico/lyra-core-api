@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
 import { IsNull } from 'typeorm';
 import type { CompanyAwareScope } from '../../common/context/company-aware-scope';
 import { LeadFlowAnalyticsDashboardsService } from '../leadflow-analytics/dashboards/leadflow-analytics-dashboards.service';
@@ -145,50 +145,36 @@ describe.each(products)(
       ).resolves.toMatchObject({ ownedByMe: false });
     });
 
-    it('refuses the Visão Geral to the Client Area with analytics_overview_agency_owned', async () => {
-      const { service } = setup(row({ isDefault: true }));
-      for (const action of [
-        () =>
-          service.update(
-            scope,
-            'id',
-            { layout: { version: 1, sections: [] } } as never,
-            client,
-          ),
-        () => service.remove(scope, 'id', client),
-      ])
-        await expect(action()).rejects.toMatchObject({
-          response: { code: 'analytics_overview_agency_owned' },
-        });
-    });
+    it.each([
+      ['the Visão Geral', { isDefault: true }],
+      ['a channel screen', { channelKey: channel, name: 'Canal' }],
+      ['an agency report', {}],
+      ["another user's report", { clientAreaOwnerUserId: ownerB }],
+    ])(
+      'refuses the Client Area any change to %s, layout included (D-AR-11)',
+      async (_label, overrides) => {
+        const { service, repository } = setup(row(overrides));
+        for (const action of [
+          () =>
+            service.update(
+              scope,
+              'id',
+              { layout: { version: 1, sections: [] } } as never,
+              client,
+            ),
+          () => service.update(scope, 'id', { name: 'Novo' } as never, client),
+          () => service.remove(scope, 'id', client),
+        ])
+          await expect(action()).rejects.toMatchObject({
+            status: 403,
+            response: { code: 'analytics_dashboard_agency_owned' },
+          });
+        expect(repository.save).not.toHaveBeenCalled();
+        expect(repository.remove).not.toHaveBeenCalled();
+      },
+    );
 
-    it('lets the Owner change only the layout of a channel screen', async () => {
-      const { service } = setup(row({ channelKey: channel, name: 'Canal' }));
-      await expect(
-        service.update(
-          scope,
-          'id',
-          { layout: { version: 1, sections: [] } } as never,
-          client,
-        ),
-      ).resolves.toMatchObject({ channelKey: channel });
-      await expect(
-        service.update(scope, 'id', { description: 'x' } as never, client),
-      ).rejects.toMatchObject({
-        response: { code: 'analytics_dashboard_agency_owned' },
-      });
-      await expect(service.remove(scope, 'id', client)).rejects.toBeInstanceOf(
-        ForbiddenException,
-      );
-    });
-
-    it("refuses an agency-made company dashboard; edits and deletes the Owner's own", async () => {
-      const shared = setup(row());
-      await expect(
-        shared.service.update(scope, 'id', { name: 'Novo' } as never, client),
-      ).rejects.toMatchObject({
-        response: { code: 'analytics_dashboard_agency_owned' },
-      });
+    it("edits and deletes the principal's own row", async () => {
       const own = setup(row({ clientAreaOwnerUserId: ownerA }));
       await expect(
         own.service.update(scope, 'id', { name: 'Novo' } as never, client),

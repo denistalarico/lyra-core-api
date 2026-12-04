@@ -13,7 +13,7 @@ describe('CA10 Social routes on the Surface Bridge', () => {
   const routes = socialRoutes();
   const exposed = routes.filter((route) => route.exposed);
   // CA-AN1: one entry per module; the CA10 modules keep their own checks and
-  // the Analytics module is checked below with its Owner rule.
+  // the Analytics module is checked below with its own rule.
   const ca10 = exposed.filter((route) =>
     (SOCIAL_CLIENT_AREA_MODULES as readonly string[]).includes(route.module),
   );
@@ -38,35 +38,21 @@ describe('CA10 Social routes on the Surface Bridge', () => {
     );
   });
 
-  it('reaches Analytics reads with Operator, writes only with the Owner, nothing with Viewer (D-AN-13)', () => {
-    const reaches = (
-      route: (typeof analytics)[number],
-      level: 'viewer' | 'operator' | 'manager',
-      role: 'client_owner' | 'client_member',
-    ) =>
-      projectAgencyPermissions('analytics', level, role).some(
-        (grant) =>
-          grant.methods.includes(route.verb) &&
-          route.permissions.includes(grant.key),
-      );
+  it('reaches every Analytics route with Operator and up, nothing with Viewer (D-AR-11)', () => {
     for (const route of analytics) {
       const at = `${route.verb} ${route.path}`;
-      const read =
-        route.verb === 'GET' || /\/reports\/(preview|pdf)$/.test(route.path);
-      expect([at, reaches(route, 'viewer', 'client_member')]).toEqual([
-        at,
-        false,
-      ]);
-      for (const level of ['operator', 'manager'] as const)
-        expect([at, level, reaches(route, level, 'client_member')]).toEqual([
-          at,
-          level,
-          read,
-        ]);
-      expect([at, reaches(route, 'manager', 'client_owner')]).toEqual([
-        at,
-        true,
-      ]);
+      for (const level of ['viewer', 'operator', 'manager'] as const)
+        for (const role of ['client_owner', 'client_member'] as const)
+          expect([
+            at,
+            level,
+            role,
+            projectAgencyPermissions('analytics', level, role).some(
+              (grant) =>
+                grant.methods.includes(route.verb) &&
+                route.permissions.includes(grant.key),
+            ),
+          ]).toEqual([at, level, role, level !== 'viewer']);
     }
   });
 
