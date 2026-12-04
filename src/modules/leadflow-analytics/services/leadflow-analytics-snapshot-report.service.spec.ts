@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { In, Not } from 'typeorm';
 import { Readable } from 'stream';
 import type { RequestContext } from '../../../common/context/request-context.interface';
 import { REPORT_SNAPSHOT_VERSION } from '../../analytics-reports/report-snapshot.contract';
@@ -59,7 +60,12 @@ function request(overrides: Record<string, unknown> = {}) {
 function fixture() {
   const reports = {
     create: jest.fn((value: unknown) => value),
-    save: jest.fn().mockResolvedValue(undefined),
+    save: jest.fn((value: Record<string, unknown>) =>
+      Promise.resolve({
+        ...value,
+        createdAt: new Date('2026-10-01T12:00:00Z'),
+      }),
+    ),
     count: jest.fn().mockResolvedValue(1),
     find: jest.fn().mockResolvedValue([]),
     findOne: jest.fn(),
@@ -94,15 +100,28 @@ function fixture() {
     getPrivateAsset: jest.fn(),
     deleteObject: jest.fn().mockResolvedValue(undefined),
   };
+  const shares = {
+    activeReportIds: jest.fn().mockResolvedValue([]),
+    revokeForReport: jest.fn().mockResolvedValue(undefined),
+  };
   const service = new LeadFlowAnalyticsSnapshotReportService(
     reports as never,
     profiles as never,
     letterheads as never,
     pdfRenderer as never,
     files as never,
+    shares as never,
   );
 
-  return { service, reports, profiles, letterheads, pdfRenderer, files };
+  return {
+    service,
+    reports,
+    profiles,
+    letterheads,
+    pdfRenderer,
+    files,
+    shares,
+  };
 }
 
 describe('LeadFlowAnalyticsSnapshotReportService — validation', () => {
@@ -224,20 +243,58 @@ describe('LeadFlowAnalyticsSnapshotReportService — rendering and archive', () 
     );
   });
 
-  it('removes the stored object when the row cannot be saved', async () => {
+  it('AR-2: stores, next to the PDF, the exact HTML it was printed from', async () => {
+    const { service, reports, files, pdfRenderer } = fixture();
+
+    const result = await service.renderPdf(companyCtx, request());
+
+    const [printed] = pdfRenderer.renderHtmlToPdf.mock.calls[0] as [string];
+    const [pdf, html] = (
+      files.uploadPrivateBuffer.mock.calls as Array<
+        [{ path: string; body: Buffer; contentType: string }]
+      >
+    ).map(([upload]) => upload);
+    expect(html.contentType).toBe('text/html; charset=utf-8');
+    expect(html.body.equals(Buffer.from(printed, 'utf8'))).toBe(true);
+    expect(html.path).toBe(pdf.path.replace(/\.pdf$/, '.html'));
+    expect(reports.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        storageKey: pdf.path,
+        htmlStorageKey: html.path,
+      }),
+    );
+    expect(result.report).toEqual(
+      expect.objectContaining({
+        title: 'Resultados de setembro',
+        createdAt: '2026-10-01T12:00:00.000Z',
+        fileAvailable: true,
+      }),
+    );
+  });
+
+  it('a preview returns no archived report', async () => {
+    const { service } = fixture();
+
+    await expect(
+      service.renderPdf(companyCtx, request({ persist: false })),
+    ).resolves.toEqual(expect.objectContaining({ report: null }));
+  });
+
+  it('removes both stored objects when the row cannot be saved', async () => {
     const { service, reports, files } = fixture();
     reports.save.mockRejectedValueOnce(new Error('db down'));
 
     await expect(service.renderPdf(companyCtx, request())).rejects.toThrow(
       'db down',
     );
-    const uploaded = (
-      files.uploadPrivateBuffer.mock.calls[0] as [{ path: string }]
-    )[0].path;
-    expect(files.deleteObject).toHaveBeenCalledWith({
-      bucket: 'private',
-      path: uploaded,
-    });
+    for (const [upload] of files.uploadPrivateBuffer.mock.calls as Array<
+      [{ path: string }]
+    >)
+      expect(files.deleteObject).toHaveBeenCalledWith({
+        bucket: 'private',
+        path: upload.path,
+      });
+    expect(files.deleteObject).toHaveBeenCalledTimes(2);
   });
 
   it('prunes the scope down to 200 emissions, oldest first', async () => {
@@ -258,6 +315,27 @@ describe('LeadFlowAnalyticsSnapshotReportService — rendering and archive', () 
       path: 'leadflow-analytics-reports/old-1.pdf',
     });
     expect(reports.remove).toHaveBeenCalledTimes(2);
+  });
+
+  it('AR-2: never prunes a report with a live public link', async () => {
+    const { service, reports, shares } = fixture();
+    reports.count.mockResolvedValue(201);
+    shares.activeReportIds.mockResolvedValue(['shared-1']);
+
+    await service.renderPdf(companyCtx, request());
+
+    expect(shares.activeReportIds).toHaveBeenCalledWith(
+      companyScope,
+      'leadflow',
+    );
+    expect(reports.find).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: Not(In(['shared-1'])),
+        }) as unknown,
+        take: 1,
+      }),
+    );
   });
 });
 
@@ -333,22 +411,32 @@ describe('LeadFlowAnalyticsSnapshotReportService — scope', () => {
     );
   });
 
-  it('removes the stored object and the row, and ignores unknown ids', async () => {
-    const { service, reports, files } = fixture();
-    reports.findOne.mockResolvedValueOnce({
+  it('removes both stored objects and the row, revokes its links, and ignores unknown ids', async () => {
+    const { service, reports, files, shares } = fixture();
+    const row = {
       id: 'r1',
+      tenantId: TENANT,
+      workspaceId: WORKSPACE,
       storageKey: 'leadflow-analytics-reports/r1.pdf',
-    });
+      htmlStorageKey: 'leadflow-analytics-reports/r1.html',
+    };
+    reports.findOne.mockResolvedValueOnce(row);
 
     await service.remove(companyScope, 'r1');
+    expect(shares.revokeForReport).toHaveBeenCalledWith('leadflow', row);
     expect(files.deleteObject).toHaveBeenCalledWith({
       bucket: 'private',
       path: 'leadflow-analytics-reports/r1.pdf',
+    });
+    expect(files.deleteObject).toHaveBeenCalledWith({
+      bucket: 'private',
+      path: 'leadflow-analytics-reports/r1.html',
     });
     expect(reports.remove).toHaveBeenCalledTimes(1);
 
     reports.findOne.mockResolvedValueOnce(null);
     await service.remove(companyScope, 'other');
     expect(reports.remove).toHaveBeenCalledTimes(1);
+    expect(shares.revokeForReport).toHaveBeenCalledTimes(1);
   });
 });

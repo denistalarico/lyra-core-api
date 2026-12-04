@@ -615,7 +615,8 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
       );
 
     it('refuses a Viewer on every Analytics route (D-AN-13)', async () => {
-      expect(analytics).toHaveLength(36);
+      // +4 (AR-2): public report links.
+      expect(analytics).toHaveLength(40);
       access('viewer');
       expect(context.memberAccess!.analytics).toMatchObject({
         available: false,

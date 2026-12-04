@@ -26,7 +26,9 @@ describe('CA10 Social routes on the Surface Bridge', () => {
     // +2 (2026-12-03): Campaigns settings — action policy and monitor policy (Manager).
     expect(ca10).toHaveLength(142);
     // +1 (2026-11-20, AN-CRM): GET social/analytics/crm-leads (Owner only).
-    expect(analytics).toHaveLength(36);
+    // +4 (2026-12-04, AR-2): public report links — share, :id/shares (POST/GET)
+    // and the revoke DELETE reports/shares/:shareId.
+    expect(analytics).toHaveLength(40);
     expect(
       exposed.map((route) => `${route.key} ${route.module}`).sort(),
     ).toEqual(
@@ -191,10 +193,11 @@ describe('CA10 Social routes on the Surface Bridge', () => {
           route.handler === 'CreativeProductionController.view',
         ]);
     // Superseded by F2 (2026-11-24): + Planner plan/content deletes and the
-    // Studio asset delete.
+    // Studio asset delete. AR-2 (2026-12-04): + revoking a public report link
+    // (the link only; the emission itself stays agency-only, below).
     for (const route of exposed)
       expect(route.verb === 'DELETE' ? route.path : 'ok').toMatch(
-        /^ok$|\/references\/:referenceId$|\/destinations\/:destinationId\/creative$|^\/social\/analytics\/dashboards\/:id$|^\/social\/planner\/plans\/:planId$|^\/social\/planner\/content\/:contentId(\/discard)?$|^\/social\/creative-studio\/assets\/:id$/,
+        /^ok$|\/references\/:referenceId$|\/destinations\/:destinationId\/creative$|^\/social\/analytics\/dashboards\/:id$|^\/social\/analytics\/reports\/shares\/:shareId$|^\/social\/planner\/plans\/:planId$|^\/social\/planner\/content\/:contentId(\/discard)?$|^\/social\/creative-studio\/assets\/:id$/,
       );
     // CA-AN1: the report archive is deleted by the agency only; the Orion
     // insights stay out.

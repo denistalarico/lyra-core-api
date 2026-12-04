@@ -10,6 +10,7 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  Req,
   Res,
   ServiceUnavailableException,
   UseGuards,
@@ -17,6 +18,12 @@ import {
 import type { Response } from 'express';
 import { resolveCompanyAwareScope } from '../../common/context/company-aware-scope';
 import { ClientAreaExposed } from '../client-area/client-area.decorators';
+import type { ClientAreaRequest } from '../client-area/client-area.types';
+import {
+  analyticsReportShareActor,
+  analyticsReportShareCompanyName,
+  AnalyticsReportSharesService,
+} from '../analytics-reports/analytics-report-shares.service';
 import { RequestContextData } from '../../common/context/request-context.decorator';
 import type { RequestContext } from '../../common/context/request-context.interface';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -53,6 +60,7 @@ export class LeadFlowAnalyticsReportsController {
 
   constructor(
     private readonly service: LeadFlowAnalyticsSnapshotReportService,
+    private readonly shares: AnalyticsReportSharesService,
   ) {}
 
   @ClientAreaExposed('analytics')
@@ -137,6 +145,88 @@ export class LeadFlowAnalyticsReportsController {
       'Cache-Control': 'private, no-store',
     });
     report.body.pipe(response);
+  }
+
+  /**
+   * AR-2 (D-AR-9) — emits like `pdf` and makes a public link to that emission.
+   * Making or revoking a link takes the full key (D-AR-11); the token is in
+   * this answer only, the database keeps its hash.
+   */
+  @ClientAreaExposed('analytics')
+  @Post('share')
+  @RequirePermission(LEADFLOW_ANALYTICS_PERMISSIONS.fullView)
+  async emitAndShare(
+    @RequestContextData() ctx: RequestContext,
+    @Req() request: ClientAreaRequest,
+    @Body() dto: CreateLeadFlowAnalyticsReportDto,
+  ) {
+    const { report } = await this.render(ctx, dto, { persist: true });
+    const { share, token } = await this.shares.create(
+      resolveCompanyAwareScope(ctx),
+      'leadflow',
+      report!.id,
+      analyticsReportShareActor(ctx, request),
+      analyticsReportShareCompanyName(ctx),
+    );
+
+    return { report, share, token };
+  }
+
+  /** A public link to an emission already in the archive. */
+  @ClientAreaExposed('analytics')
+  @Post(':id/shares')
+  @RequirePermission(LEADFLOW_ANALYTICS_PERMISSIONS.fullView)
+  createShare(
+    @RequestContextData() ctx: RequestContext,
+    @Req() request: ClientAreaRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.shares.create(
+      resolveCompanyAwareScope(ctx),
+      'leadflow',
+      id,
+      analyticsReportShareActor(ctx, request),
+      analyticsReportShareCompanyName(ctx),
+    );
+  }
+
+  /** The links of an emission, never their tokens; on the Client Area, only the caller's. */
+  @ClientAreaExposed('analytics')
+  @Get(':id/shares')
+  @RequireAnyPermission(
+    LEADFLOW_ANALYTICS_PERMISSIONS.operationalView,
+    LEADFLOW_ANALYTICS_PERMISSIONS.fullView,
+  )
+  async listShares(
+    @RequestContextData() ctx: RequestContext,
+    @Req() request: ClientAreaRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    const items = await this.shares.list(
+      resolveCompanyAwareScope(ctx),
+      'leadflow',
+      id,
+      analyticsReportShareActor(ctx, request),
+    );
+
+    return { items, total: items.length };
+  }
+
+  @ClientAreaExposed('analytics')
+  @Delete('shares/:shareId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission(LEADFLOW_ANALYTICS_PERMISSIONS.fullView)
+  async revokeShare(
+    @RequestContextData() ctx: RequestContext,
+    @Req() request: ClientAreaRequest,
+    @Param('shareId', new ParseUUIDPipe()) shareId: string,
+  ) {
+    await this.shares.revoke(
+      resolveCompanyAwareScope(ctx),
+      'leadflow',
+      shareId,
+      analyticsReportShareActor(ctx, request),
+    );
   }
 
   @Delete(':id')

@@ -15,9 +15,14 @@ import * as socialProjectWorkEntities from '../modules/social-project-work/entit
 import { agencyEntities, getAgencyTypeOrmConfig } from './typeorm.config';
 
 import { SocialChannelPreferenceEntity } from '../modules/social-channel-preferences/social-channel-preference.entity';
+import { AnalyticsReportShareEntity } from '../modules/analytics-reports/analytics-report-share.entity';
 describe('Agency TypeORM configuration', () => {
   it('registers the Social channel preferences entity', () => {
     expect(agencyEntities).toContain(SocialChannelPreferenceEntity);
+  });
+
+  it('registers the Analytics report shares entity (AR-2)', () => {
+    expect(agencyEntities).toContain(AnalyticsReportShareEntity);
   });
 
   it('registers the canonical user profile used by the Client Area', () => {

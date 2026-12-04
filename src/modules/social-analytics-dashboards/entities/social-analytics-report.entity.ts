@@ -64,6 +64,10 @@ export class SocialAnalyticsReportEntity {
   @Column({ name: 'storage_key', type: 'text', nullable: true })
   storageKey!: string | null;
 
+  /** AR-2: the exact HTML the PDF was printed from, private, for the public link. */
+  @Column({ name: 'html_storage_key', type: 'text', nullable: true })
+  htmlStorageKey!: string | null;
+
   @Column({ name: 'file_name', type: 'varchar', length: 180, nullable: true })
   fileName!: string | null;
 

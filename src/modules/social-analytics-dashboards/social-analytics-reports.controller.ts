@@ -10,6 +10,7 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  Req,
   Res,
   ServiceUnavailableException,
   UseGuards,
@@ -17,6 +18,12 @@ import {
 import type { Response } from 'express';
 import { resolveCompanyAwareScope } from '../../common/context/company-aware-scope';
 import { ClientAreaExposed } from '../client-area/client-area.decorators';
+import type { ClientAreaRequest } from '../client-area/client-area.types';
+import {
+  analyticsReportShareActor,
+  analyticsReportShareCompanyName,
+  AnalyticsReportSharesService,
+} from '../analytics-reports/analytics-report-shares.service';
 import { RequestContextData } from '../../common/context/request-context.decorator';
 import type { RequestContext } from '../../common/context/request-context.interface';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -58,7 +65,10 @@ const MANAGE_PERMISSION =
 export class SocialAnalyticsReportsController {
   private readonly logger = new Logger(SocialAnalyticsReportsController.name);
 
-  constructor(private readonly service: SocialAnalyticsReportService) {}
+  constructor(
+    private readonly service: SocialAnalyticsReportService,
+    private readonly shares: AnalyticsReportSharesService,
+  ) {}
 
   @ClientAreaExposed('analytics')
   @Get()
@@ -145,6 +155,95 @@ export class SocialAnalyticsReportsController {
       'Cache-Control': 'private, no-store',
     });
     report.body.pipe(response);
+  }
+
+  /**
+   * AR-2 (D-AR-9) — emits like `pdf` and makes a public link to that emission.
+   * The token is in this answer only; the database keeps its hash.
+   */
+  @ClientAreaExposed('analytics')
+  @Post('share')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequireProductEntitlement('social')
+  @RequirePermission(MANAGE_PERMISSION)
+  async emitAndShare(
+    @RequestContextData() ctx: RequestContext,
+    @Req() request: ClientAreaRequest,
+    @Body() dto: CreateSocialAnalyticsReportDto,
+  ) {
+    const { report } = await this.render(ctx, dto, { persist: true });
+    const { share, token } = await this.shares.create(
+      resolveCompanyAwareScope(ctx),
+      'social',
+      report!.id,
+      analyticsReportShareActor(ctx, request),
+      analyticsReportShareCompanyName(ctx),
+    );
+
+    return { report, share, token };
+  }
+
+  /** A public link to an emission already in the archive. */
+  @ClientAreaExposed('analytics')
+  @Post(':id/shares')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequireProductEntitlement('social')
+  @RequirePermission(MANAGE_PERMISSION)
+  createShare(
+    @RequestContextData() ctx: RequestContext,
+    @Req() request: ClientAreaRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.shares.create(
+      resolveCompanyAwareScope(ctx),
+      'social',
+      id,
+      analyticsReportShareActor(ctx, request),
+      analyticsReportShareCompanyName(ctx),
+    );
+  }
+
+  /**
+   * The links of an emission, never their tokens. A read, like the archive it
+   * belongs to; on the Client Area only the caller's own links.
+   */
+  @ClientAreaExposed('analytics')
+  @Get(':id/shares')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequireProductEntitlement('social')
+  @RequirePermission(READ_PERMISSION)
+  async listShares(
+    @RequestContextData() ctx: RequestContext,
+    @Req() request: ClientAreaRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    const items = await this.shares.list(
+      resolveCompanyAwareScope(ctx),
+      'social',
+      id,
+      analyticsReportShareActor(ctx, request),
+    );
+
+    return { items, total: items.length };
+  }
+
+  @ClientAreaExposed('analytics')
+  @Delete('shares/:shareId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequireProductEntitlement('social')
+  @RequirePermission(MANAGE_PERMISSION)
+  async revokeShare(
+    @RequestContextData() ctx: RequestContext,
+    @Req() request: ClientAreaRequest,
+    @Param('shareId', new ParseUUIDPipe()) shareId: string,
+  ) {
+    await this.shares.revoke(
+      resolveCompanyAwareScope(ctx),
+      'social',
+      shareId,
+      analyticsReportShareActor(ctx, request),
+    );
   }
 
   @Delete(':id')

@@ -25,7 +25,16 @@ const READ_KEYS = [
   'leadflow.analytics.reports.view.full',
 ];
 
-type Handler = 'list' | 'preview' | 'renderPdf' | 'file' | 'remove';
+type Handler =
+  | 'list'
+  | 'preview'
+  | 'renderPdf'
+  | 'file'
+  | 'remove'
+  | 'emitAndShare'
+  | 'createShare'
+  | 'listShares'
+  | 'revokeShare';
 
 function handler(name: Handler): object {
   return Object.getOwnPropertyDescriptor(
@@ -43,10 +52,22 @@ function build() {
     getFile: jest.fn(),
     remove: jest.fn().mockResolvedValue(undefined),
   };
+  const shares = {
+    create: jest.fn().mockResolvedValue({
+      share: { id: 'share-1', createdAt: '2026-10-01T12:00:00.000Z' },
+      token: 'token',
+    }),
+    list: jest.fn().mockResolvedValue([]),
+    revoke: jest.fn().mockResolvedValue(undefined),
+  };
   const response = { set: jest.fn(), send: jest.fn() };
   return {
-    controller: new LeadFlowAnalyticsReportsController(service as never),
+    controller: new LeadFlowAnalyticsReportsController(
+      service as never,
+      shares as never,
+    ),
     service,
+    shares,
     response,
   };
 }
@@ -126,6 +147,42 @@ describe('LeadFlowAnalyticsReportsController — route metadata', () => {
     },
   );
 
+  it.each(['emitAndShare', 'createShare', 'revokeShare'] as const)(
+    'AR-2: %s takes the full key (D-AR-11) and is exposed to the Client Area',
+    (name) => {
+      expect(Reflect.getMetadata(PERMISSION_KEY_METADATA, handler(name))).toBe(
+        'leadflow.analytics.reports.view.full',
+      );
+      expect(
+        Reflect.getMetadata(CLIENT_AREA_EXPOSED_METADATA, handler(name)),
+      ).toEqual(['analytics']);
+    },
+  );
+
+  it('AR-2: listing links is a read', () => {
+    expect(
+      Reflect.getMetadata(ANY_PERMISSION_KEYS_METADATA, handler('listShares')),
+    ).toEqual(READ_KEYS);
+    expect(
+      Reflect.getMetadata(CLIENT_AREA_EXPOSED_METADATA, handler('listShares')),
+    ).toEqual(['analytics']);
+  });
+
+  it('AR-2: share routes keep their paths', () => {
+    expect(Reflect.getMetadata(PATH_METADATA, handler('emitAndShare'))).toBe(
+      'share',
+    );
+    expect(Reflect.getMetadata(PATH_METADATA, handler('createShare'))).toBe(
+      ':id/shares',
+    );
+    expect(Reflect.getMetadata(PATH_METADATA, handler('listShares'))).toBe(
+      ':id/shares',
+    );
+    expect(Reflect.getMetadata(PATH_METADATA, handler('revokeShare'))).toBe(
+      'shares/:shareId',
+    );
+  });
+
   it('remove stays agency-only (CA-AN1, Q-AN-9)', () => {
     expect(
       Reflect.getMetadata(CLIENT_AREA_EXPOSED_METADATA, handler('remove')),
@@ -196,6 +253,72 @@ describe('LeadFlowAnalyticsReportsController — scope and requests', () => {
       expect.objectContaining({
         'Content-Disposition': 'attachment; filename="r.pdf"',
       }),
+    );
+  });
+
+  it('AR-2: emits, then shares that emission in the company scope', async () => {
+    const { controller, service, shares } = build();
+    const report = { id: REPORT, title: 'Relatório' };
+    service.renderPdf.mockResolvedValueOnce({
+      buffer: Buffer.from('%PDF'),
+      filename: 'r.pdf',
+      report,
+    });
+    const clientCtx = {
+      ...companyCtx,
+      managedContext: {
+        ...companyCtx.managedContext!,
+        companyName: ' Padaria Central ',
+      },
+    } as RequestContext;
+
+    await expect(
+      controller.emitAndShare(
+        clientCtx,
+        { clientAreaContext: { userId: 'ca-user' } } as never,
+        dto,
+      ),
+    ).resolves.toEqual({
+      report,
+      share: { id: 'share-1', createdAt: '2026-10-01T12:00:00.000Z' },
+      token: 'token',
+    });
+    expect(service.renderPdf).toHaveBeenCalledWith(
+      clientCtx,
+      expect.objectContaining({ persist: true }),
+    );
+    expect(shares.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agencyClientId: CLIENT,
+        companyContextId: COMPANY,
+      }),
+      'leadflow',
+      REPORT,
+      { userId: 'u', clientAreaUserId: 'ca-user' },
+      'Padaria Central',
+    );
+  });
+
+  it('AR-2: lists and revokes as the Agency (no Client Area principal)', async () => {
+    const { controller, shares } = build();
+
+    await expect(
+      controller.listShares(companyCtx, {} as never, REPORT),
+    ).resolves.toEqual({ items: [], total: 0 });
+    await controller.revokeShare(companyCtx, {} as never, 'share-1');
+
+    const actor = { userId: 'u', clientAreaUserId: null };
+    expect(shares.list).toHaveBeenCalledWith(
+      expect.objectContaining({ companyContextId: COMPANY }),
+      'leadflow',
+      REPORT,
+      actor,
+    );
+    expect(shares.revoke).toHaveBeenCalledWith(
+      expect.objectContaining({ companyContextId: COMPANY }),
+      'leadflow',
+      'share-1',
+      actor,
     );
   });
 

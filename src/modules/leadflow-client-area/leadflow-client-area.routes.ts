@@ -28,6 +28,7 @@ export type LeadFlowClientKind =
   | 'analytics'
   | 'analytics-dashboard'
   | 'analytics-report'
+  | 'analytics-report-share'
   | 'orion';
 export type LeadFlowClientRoute = {
   method: string;
@@ -191,9 +192,11 @@ for (const path of ['commercial-journey', 'operational-overview'])
 // AI-cost action (operator/manager, company AI switch on).
 add('leadflow_agents', 'orion', 'GET', '/orion/status');
 add('leadflow_agents', 'orion', 'POST', '/orion/turns');
-// CA-AN1: the Analytics module (D-AN-13). Reads for Operator/Manager, PDF
-// preview/export as a read; dashboard writes carry Owner-only grants. Not
-// exposed: report deletion (agency only), recommendation actions, `views*`.
+// CA-AN1: the Analytics module (D-AN-13). PDF preview/export is a read;
+// dashboard writes and public report links go to every level but Viewer
+// (AR-1/AR-2, D-AR-11), and the services keep each Client Area user to their
+// own rows and links. Not exposed: report deletion (agency only),
+// recommendation actions, `views*`.
 const analytics = (kind: LeadFlowClientKind, method: string, path: string) =>
   add('analytics', kind, method, `/leadflow/analytics${path}`);
 for (const path of [
@@ -212,6 +215,12 @@ analytics('analytics-report', 'GET', '/reports');
 analytics('analytics-report', 'GET', '/reports/:id/file');
 analytics('analytics-report', 'POST', '/reports/preview');
 analytics('analytics-report', 'POST', '/reports/pdf');
+// AR-2: public links. `:id` is the emission (an Operator shares only their
+// own); a link answers only to the Client Area user who created it.
+analytics('analytics-report', 'POST', '/reports/share');
+analytics('analytics-report', 'POST', '/reports/:id/shares');
+analytics('analytics-report', 'GET', '/reports/:id/shares');
+analytics('analytics-report-share', 'DELETE', '/reports/shares/:shareId');
 
 /**
  * Closed method+template contract (D-02 item 8). Controller opt-ins and the frontend transport

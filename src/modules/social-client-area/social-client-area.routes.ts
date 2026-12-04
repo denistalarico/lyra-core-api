@@ -58,6 +58,8 @@ export type SocialClientAreaRef =
   | 'brandKitAsset'
   | 'analyticsDashboard'
   | 'analyticsReport'
+  /** AR-2 — a public report link the Client Area user created. */
+  | 'analyticsReportShare'
   /** G3 — a GA4 property selected for the company (numeric id, not a uuid). */
   | 'ga4Property';
 
@@ -96,9 +98,10 @@ const campaigns = (rule: Omit<SocialClientAreaRule, 'module'> = {}) => ({
 });
 /**
  * CA-AN1 — the Analytics module (D-AN-13): data, dashboards and the report
- * archive. Reads for Operator/Manager (PDF preview/export is a read); dashboard
- * writes carry Owner-only grants. Not exposed: report deletion (agency only),
- * the Orion insights, `/social/analytics/insights*`.
+ * archive. PDF preview/export is a read; dashboard writes and public report
+ * links go to every level but Viewer (AR-1/AR-2, D-AR-11), and the services
+ * keep each Client Area user to their own rows and links. Not exposed: report
+ * deletion (agency only), the Orion insights, `/social/analytics/insights*`.
  */
 const analytics = (rule: Omit<SocialClientAreaRule, 'module'> = {}) => ({
   module: 'analytics' as const,
@@ -584,6 +587,20 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
   }),
   [`POST ${SA}/reports/preview`]: analytics({ body: reportDashboard }),
   [`POST ${SA}/reports/pdf`]: analytics({ body: reportDashboard }),
+  // AR-2: public links. Sharing an existing emission is the Operator's own
+  // (the service also holds Manager/Owner to emissions they issued); a link
+  // answers only to the Client Area user who created it.
+  [`POST ${SA}/reports/share`]: analytics({ body: reportDashboard }),
+  [`POST ${SA}/reports/:id/shares`]: analytics({
+    subject: { ref: 'analyticsReport', param: 'id' },
+    operatorOwn: true,
+  }),
+  [`GET ${SA}/reports/:id/shares`]: analytics({
+    subject: { ref: 'analyticsReport', param: 'id' },
+  }),
+  [`DELETE ${SA}/reports/shares/:shareId`]: analytics({
+    subject: { ref: 'analyticsReportShare', param: 'shareId' },
+  }),
 };
 
 /** The modules a rule serves. */

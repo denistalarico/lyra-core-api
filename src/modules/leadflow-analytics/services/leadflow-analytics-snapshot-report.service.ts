@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
+import { In, IsNull, Not, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import type { Readable } from 'stream';
 import { FilesService } from '../../../common/files/files.service';
@@ -17,6 +17,7 @@ import type { RequestContext } from '../../../common/context/request-context.int
 import { DocumentPdfRendererService } from '../../document-layouts/document-pdf-renderer.service';
 import { AgencyUserProfileEntity } from '../../agency/entities/agency-settings.entities';
 import { AnalyticsReportLetterheadService } from '../../analytics-reports/analytics-report-letterhead.service';
+import { AnalyticsReportSharesService } from '../../analytics-reports/analytics-report-shares.service';
 import { buildAnalyticsReportHtml } from '../../analytics-reports/analytics-report.renderer';
 import {
   analyticsReportFilename,
@@ -87,6 +88,7 @@ export class LeadFlowAnalyticsSnapshotReportService {
     private readonly letterheads: AnalyticsReportLetterheadService,
     private readonly pdfRenderer: DocumentPdfRendererService,
     private readonly files: FilesService,
+    private readonly shares: AnalyticsReportSharesService,
   ) {}
 
   async list(scope: CompanyAwareScope): Promise<LeadFlowAnalyticsReportView[]> {
@@ -152,7 +154,12 @@ export class LeadFlowAnalyticsSnapshotReportService {
   async renderPdf(
     ctx: RequestContext,
     request: RenderLeadFlowReportRequest,
-  ): Promise<{ buffer: Buffer; filename: string }> {
+  ): Promise<{
+    buffer: Buffer;
+    filename: string;
+    /** The archived emission; null for a preview. */
+    report: LeadFlowAnalyticsReportView | null;
+  }> {
     const scope = resolveCompanyAwareScope(ctx);
     const { html, title, logoUrl } = await this.build(ctx, request);
     const filename = analyticsReportFilename(
@@ -171,18 +178,19 @@ export class LeadFlowAnalyticsSnapshotReportService {
       },
     });
 
-    if (request.persist) {
-      await this.record(
-        scope,
-        ctx.userId ?? null,
-        request,
-        title,
-        buffer,
-        filename,
-      );
-    }
+    const report = request.persist
+      ? await this.record(
+          scope,
+          ctx.userId ?? null,
+          request,
+          title,
+          buffer,
+          html,
+          filename,
+        )
+      : null;
 
-    return { buffer, filename };
+    return { buffer, filename, report };
   }
 
   private async record(
@@ -191,10 +199,12 @@ export class LeadFlowAnalyticsSnapshotReportService {
     request: RenderLeadFlowReportRequest,
     title: string,
     buffer: Buffer,
+    html: string,
     filename: string,
-  ): Promise<void> {
+  ): Promise<LeadFlowAnalyticsReportView> {
     const id = randomUUID();
     const storageKey = this.storageKey(scope, id);
+    const htmlStorageKey = this.storageKey(scope, id, 'html');
     const issuedByName = await this.resolveActorName(scope.tenantId, actorId);
     const issuedTimezone = normalizeReportTimezone(request.issuedTimezone);
 
@@ -204,8 +214,16 @@ export class LeadFlowAnalyticsSnapshotReportService {
       contentType: 'application/pdf',
     });
 
+    let saved: LeadFlowAnalyticsReportEntity;
     try {
-      await this.reports.save(
+      // AR-2: the public link shows this HTML; it is the very string the PDF
+      // was printed from, stored byte for byte.
+      await this.files.uploadPrivateBuffer({
+        body: Buffer.from(html, 'utf8'),
+        path: htmlStorageKey,
+        contentType: 'text/html; charset=utf-8',
+      });
+      saved = await this.reports.save(
         this.reports.create({
           id,
           tenantId: scope.tenantId,
@@ -220,6 +238,7 @@ export class LeadFlowAnalyticsSnapshotReportService {
           pageMode: request.pageMode,
           fileUrl: null,
           storageKey,
+          htmlStorageKey,
           fileName: filename,
           createdById: actorId,
           issuedByName,
@@ -227,9 +246,8 @@ export class LeadFlowAnalyticsSnapshotReportService {
         }),
       );
     } catch (error) {
-      await this.files
-        .deleteObject({ bucket: 'private', path: storageKey })
-        .catch((cleanupError) =>
+      await this.deleteObjects([storageKey, htmlStorageKey]).catch(
+        (cleanupError) =>
           this.logger.error(
             `Failed to clean up LeadFlow Analytics report ${id}: ${
               cleanupError instanceof Error
@@ -237,7 +255,7 @@ export class LeadFlowAnalyticsSnapshotReportService {
                 : String(cleanupError)
             }`,
           ),
-        );
+      );
       throw error;
     }
 
@@ -250,6 +268,8 @@ export class LeadFlowAnalyticsSnapshotReportService {
         }`,
       ),
     );
+
+    return this.toView(saved);
   }
 
   async getFile(
@@ -287,13 +307,9 @@ export class LeadFlowAnalyticsSnapshotReportService {
 
     if (!report) return;
 
-    if (report.storageKey) {
-      await this.files.deleteObject({
-        bucket: 'private',
-        path: report.storageKey,
-      });
-    }
-
+    // D-AR-10: a deleted emission takes its public links with it.
+    await this.shares.revokeForReport('leadflow', report);
+    await this.deleteObjects([report.storageKey, report.htmlStorageKey]);
     await this.reports.remove(report);
   }
 
@@ -301,20 +317,26 @@ export class LeadFlowAnalyticsSnapshotReportService {
     const total = await this.reports.count({ where: this.where(scope) });
     if (total <= MAX_REPORTS_PER_SCOPE) return;
 
+    // D-AR-10: a report with a live public link is never pruned. It still
+    // counts toward the cap, so the excess comes out of the unshared ones.
+    const shared = await this.shares.activeReportIds(scope, 'leadflow');
     const oldest = await this.reports.find({
-      where: this.where(scope),
+      where: shared.length
+        ? { ...this.where(scope), id: Not(In(shared)) }
+        : this.where(scope),
       order: { createdAt: 'ASC' },
       take: total - MAX_REPORTS_PER_SCOPE,
     });
 
     for (const report of oldest) {
-      if (report.storageKey) {
-        await this.files.deleteObject({
-          bucket: 'private',
-          path: report.storageKey,
-        });
-      }
+      await this.deleteObjects([report.storageKey, report.htmlStorageKey]);
       await this.reports.remove(report);
+    }
+  }
+
+  private async deleteObjects(keys: Array<string | null>): Promise<void> {
+    for (const path of keys) {
+      if (path) await this.files.deleteObject({ bucket: 'private', path });
     }
   }
 
@@ -336,14 +358,18 @@ export class LeadFlowAnalyticsSnapshotReportService {
     );
   }
 
-  private storageKey(scope: CompanyAwareScope, id: string): string {
+  private storageKey(
+    scope: CompanyAwareScope,
+    id: string,
+    extension: 'pdf' | 'html' = 'pdf',
+  ): string {
     return [
       'leadflow-analytics-reports',
       scope.tenantId,
       scope.workspaceId,
       scope.agencyClientId ?? 'agency',
       scope.companyContextId ?? 'root',
-      `${id}.pdf`,
+      `${id}.${extension}`,
     ].join('/');
   }
 

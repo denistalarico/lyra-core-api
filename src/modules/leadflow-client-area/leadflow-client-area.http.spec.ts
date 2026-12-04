@@ -683,13 +683,14 @@ describe('CA11 actual product controllers through the real HTTP bridge', () => {
       expect(actual.sort()).toEqual(
         analytics.map((r) => `${r.method} ${r.path}`).sort(),
       );
-      expect(analytics).toHaveLength(13);
+      // +4 (AR-2): public report links (share, :id/shares ×2, shares/:shareId).
+      expect(analytics).toHaveLength(17);
     });
 
     it('refuses a Viewer on every Analytics route (D-AN-13)', async () => {
       analyticsLevel = 'viewer';
       accountRole = 'client_member';
-      expect(analyticsOnly).toHaveLength(11);
+      expect(analyticsOnly).toHaveLength(15);
       for (const route of analyticsOnly)
         expect([route.path, (await call(route)).status]).toEqual([
           route.path,

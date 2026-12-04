@@ -33,6 +33,7 @@ import {
   SocialAnalyticsReportEntity,
 } from '../modules/social-analytics-dashboards/entities';
 import { AnalyticsOverviewHeaderEntity } from '../modules/analytics-overview/analytics-overview-header.entity';
+import { AnalyticsReportShareEntity } from '../modules/analytics-reports/analytics-report-share.entity';
 import {
   SocialApprovalCommentEntity,
   SocialApprovalEventEntity,
@@ -528,6 +529,8 @@ export const agencyEntities = [
   LeadFlowAnalyticsReportEntity,
   // AN-HDR: Visão Geral header shared by LeadFlow and Social.
   AnalyticsOverviewHeaderEntity,
+  // AR-2: public links of emitted reports (both products).
+  AnalyticsReportShareEntity,
   SocialApprovalRequestEntity,
   SocialApprovalCommentEntity,
   SocialApprovalStageDecisionEntity,
