@@ -1,5 +1,9 @@
 import 'reflect-metadata';
-import { ServiceUnavailableException, ValidationPipe } from '@nestjs/common';
+import {
+  ForbiddenException,
+  ServiceUnavailableException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { GUARDS_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { CLIENT_AREA_EXPOSED_METADATA } from '../../common/client-area-bridge/client-area-bridge.registry';
 import type { RequestContext } from '../../common/context/request-context.interface';
@@ -57,8 +61,9 @@ function build() {
       share: { id: 'share-1', createdAt: '2026-10-01T12:00:00.000Z' },
       token: 'token',
     }),
-    list: jest.fn().mockResolvedValue([]),
+    list: jest.fn().mockResolvedValue({ items: [], total: 0 }),
     revoke: jest.fn().mockResolvedValue(undefined),
+    assertMayShareFrom: jest.fn().mockResolvedValue(undefined),
   };
   const response = { set: jest.fn(), send: jest.fn() };
   return {
@@ -297,6 +302,33 @@ describe('LeadFlowAnalyticsReportsController — scope and requests', () => {
       { userId: 'u', clientAreaUserId: 'ca-user' },
       'Padaria Central',
     );
+    // D-AR-11 is checked before anything is emitted.
+    expect(shares.assertMayShareFrom).toHaveBeenCalledWith(
+      expect.objectContaining({ companyContextId: COMPANY }),
+      'leadflow',
+      null,
+      { userId: 'u', clientAreaUserId: 'ca-user' },
+    );
+    expect(shares.assertMayShareFrom.mock.invocationCallOrder[0]).toBeLessThan(
+      service.renderPdf.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('AR-2: a refused share emits nothing', async () => {
+    const { controller, service, shares } = build();
+    shares.assertMayShareFrom.mockRejectedValueOnce(
+      new ForbiddenException('no'),
+    );
+
+    await expect(
+      controller.emitAndShare(
+        companyCtx,
+        { clientAreaContext: { userId: 'ca-user' } } as never,
+        dto,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(service.renderPdf).not.toHaveBeenCalled();
+    expect(shares.create).not.toHaveBeenCalled();
   });
 
   it('AR-2: lists and revokes as the Agency (no Client Area principal)', async () => {

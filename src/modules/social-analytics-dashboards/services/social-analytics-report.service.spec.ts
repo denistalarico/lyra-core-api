@@ -1,5 +1,4 @@
 import { Readable } from 'stream';
-import { In, Not } from 'typeorm';
 import { SocialAnalyticsReportService } from './social-analytics-report.service';
 
 const scope = {
@@ -48,8 +47,8 @@ function fixture() {
     deleteObject: jest.fn().mockResolvedValue(undefined),
   };
   const shares = {
-    activeReportIds: jest.fn().mockResolvedValue([]),
-    revokeForReport: jest.fn().mockResolvedValue(undefined),
+    pruneReports: jest.fn().mockResolvedValue([]),
+    deleteReport: jest.fn().mockResolvedValue(null),
   };
   const service = new SocialAnalyticsReportService(
     reports as never,
@@ -119,27 +118,33 @@ describe('SocialAnalyticsReportService stored files', () => {
     );
   });
 
-  it('AR-2: retention skips reports with a live public link', async () => {
-    const { service, reports, shares } = fixture();
-    reports.count.mockResolvedValue(203);
-    shares.activeReportIds.mockResolvedValue(['shared-1', 'shared-2']);
+  it('AR-2: retention runs under the shares lock and spares the emission being recorded', async () => {
+    const { service, files, shares } = fixture();
+    shares.pruneReports.mockResolvedValue([
+      {
+        id: 'old-1',
+        storageKey: 'social-analytics-reports/old-1.pdf',
+        htmlStorageKey: null,
+      },
+    ]);
 
-    await service['prune'](scope);
+    await service['prune'](scope, 'new-report');
 
-    expect(shares.activeReportIds).toHaveBeenCalledWith(scope, 'social');
-    expect(reports.find).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          id: Not(In(['shared-1', 'shared-2'])),
-        }),
-        order: { createdAt: 'ASC' },
-        take: 3,
-      }),
+    expect(shares.pruneReports).toHaveBeenCalledWith(
+      scope,
+      'social',
+      'new-report',
+      200,
     );
+    expect(files.deleteObject).toHaveBeenCalledTimes(1);
+    expect(files.deleteObject).toHaveBeenCalledWith({
+      bucket: 'private',
+      path: 'social-analytics-reports/old-1.pdf',
+    });
   });
 
-  it('AR-2: removing an emission revokes its links and deletes both objects', async () => {
-    const { service, reports, files, shares } = fixture();
+  it('AR-2: removing an emission drops the row and links first, then both objects', async () => {
+    const { service, files, shares } = fixture();
     const row = {
       id: 'report-1',
       tenantId: 'tenant-1',
@@ -147,11 +152,17 @@ describe('SocialAnalyticsReportService stored files', () => {
       storageKey: 'social-analytics-reports/r.pdf',
       htmlStorageKey: 'social-analytics-reports/r.html',
     };
-    reports.findOne.mockResolvedValue(row);
+    shares.deleteReport.mockResolvedValue(row);
+    // The PDF fails to go: the HTML is still attempted and nothing throws.
+    files.deleteObject.mockRejectedValueOnce(new Error('s3 down'));
 
-    await service.remove(scope, 'report-1');
+    await expect(service.remove(scope, 'report-1')).resolves.toBeUndefined();
 
-    expect(shares.revokeForReport).toHaveBeenCalledWith('social', row);
+    expect(shares.deleteReport).toHaveBeenCalledWith(
+      scope,
+      'social',
+      'report-1',
+    );
     expect(files.deleteObject).toHaveBeenCalledWith({
       bucket: 'private',
       path: 'social-analytics-reports/r.pdf',
@@ -160,7 +171,6 @@ describe('SocialAnalyticsReportService stored files', () => {
       bucket: 'private',
       path: 'social-analytics-reports/r.html',
     });
-    expect(reports.remove).toHaveBeenCalledWith(row);
   });
 
   it('reads only a file row inside the resolved report scope', async () => {

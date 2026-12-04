@@ -171,12 +171,21 @@ export class SocialAnalyticsReportsController {
     @Req() request: ClientAreaRequest,
     @Body() dto: CreateSocialAnalyticsReportDto,
   ) {
+    const scope = resolveCompanyAwareScope(ctx);
+    const actor = analyticsReportShareActor(ctx, request);
+    // Refused before anything is emitted (D-AR-11 on the Client Area).
+    await this.shares.assertMayShareFrom(
+      scope,
+      'social',
+      dto.dashboardId ?? null,
+      actor,
+    );
     const { report } = await this.render(ctx, dto, { persist: true });
     const { share, token } = await this.shares.create(
-      resolveCompanyAwareScope(ctx),
+      scope,
       'social',
       report!.id,
-      analyticsReportShareActor(ctx, request),
+      actor,
       analyticsReportShareCompanyName(ctx),
     );
 
@@ -212,19 +221,17 @@ export class SocialAnalyticsReportsController {
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequireProductEntitlement('social')
   @RequirePermission(READ_PERMISSION)
-  async listShares(
+  listShares(
     @RequestContextData() ctx: RequestContext,
     @Req() request: ClientAreaRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
-    const items = await this.shares.list(
+    return this.shares.list(
       resolveCompanyAwareScope(ctx),
       'social',
       id,
       analyticsReportShareActor(ctx, request),
     );
-
-    return { items, total: items.length };
   }
 
   @ClientAreaExposed('analytics')

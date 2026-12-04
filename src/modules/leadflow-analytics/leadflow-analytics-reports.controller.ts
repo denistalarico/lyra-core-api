@@ -160,12 +160,21 @@ export class LeadFlowAnalyticsReportsController {
     @Req() request: ClientAreaRequest,
     @Body() dto: CreateLeadFlowAnalyticsReportDto,
   ) {
+    const scope = resolveCompanyAwareScope(ctx);
+    const actor = analyticsReportShareActor(ctx, request);
+    // Refused before anything is emitted (D-AR-11 on the Client Area).
+    await this.shares.assertMayShareFrom(
+      scope,
+      'leadflow',
+      dto.dashboardId ?? null,
+      actor,
+    );
     const { report } = await this.render(ctx, dto, { persist: true });
     const { share, token } = await this.shares.create(
-      resolveCompanyAwareScope(ctx),
+      scope,
       'leadflow',
       report!.id,
-      analyticsReportShareActor(ctx, request),
+      actor,
       analyticsReportShareCompanyName(ctx),
     );
 
@@ -197,19 +206,17 @@ export class LeadFlowAnalyticsReportsController {
     LEADFLOW_ANALYTICS_PERMISSIONS.operationalView,
     LEADFLOW_ANALYTICS_PERMISSIONS.fullView,
   )
-  async listShares(
+  listShares(
     @RequestContextData() ctx: RequestContext,
     @Req() request: ClientAreaRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
-    const items = await this.shares.list(
+    return this.shares.list(
       resolveCompanyAwareScope(ctx),
       'leadflow',
       id,
       analyticsReportShareActor(ctx, request),
     );
-
-    return { items, total: items.length };
   }
 
   @ClientAreaExposed('analytics')

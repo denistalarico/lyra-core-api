@@ -1,5 +1,4 @@
 import { BadRequestException } from '@nestjs/common';
-import { In, Not } from 'typeorm';
 import { Readable } from 'stream';
 import type { RequestContext } from '../../../common/context/request-context.interface';
 import { REPORT_SNAPSHOT_VERSION } from '../../analytics-reports/report-snapshot.contract';
@@ -101,8 +100,8 @@ function fixture() {
     deleteObject: jest.fn().mockResolvedValue(undefined),
   };
   const shares = {
-    activeReportIds: jest.fn().mockResolvedValue([]),
-    revokeForReport: jest.fn().mockResolvedValue(undefined),
+    pruneReports: jest.fn().mockResolvedValue([]),
+    deleteReport: jest.fn().mockResolvedValue(null),
   };
   const service = new LeadFlowAnalyticsSnapshotReportService(
     reports as never,
@@ -297,45 +296,52 @@ describe('LeadFlowAnalyticsSnapshotReportService — rendering and archive', () 
     expect(files.deleteObject).toHaveBeenCalledTimes(2);
   });
 
-  it('prunes the scope down to 200 emissions, oldest first', async () => {
-    const { service, reports, files } = fixture();
-    reports.count.mockResolvedValue(202);
-    reports.find.mockResolvedValue([
-      { id: 'old-1', storageKey: 'leadflow-analytics-reports/old-1.pdf' },
-      { id: 'old-2', storageKey: null },
+  it('AR-2: prunes under the shares lock, sparing the new emission, then deletes the objects', async () => {
+    const { service, reports, files, shares } = fixture();
+    shares.pruneReports.mockResolvedValue([
+      {
+        id: 'old-1',
+        storageKey: 'leadflow-analytics-reports/old-1.pdf',
+        htmlStorageKey: 'leadflow-analytics-reports/old-1.html',
+      },
+      { id: 'old-2', storageKey: null, htmlStorageKey: null },
     ]);
 
     await service.renderPdf(companyCtx, request());
 
-    expect(reports.find).toHaveBeenCalledWith(
-      expect.objectContaining({ order: { createdAt: 'ASC' }, take: 2 }),
+    const [saved] = reports.save.mock.calls[0] as [{ id: string }];
+    expect(shares.pruneReports).toHaveBeenCalledWith(
+      companyScope,
+      'leadflow',
+      saved.id,
+      200,
     );
     expect(files.deleteObject).toHaveBeenCalledWith({
       bucket: 'private',
       path: 'leadflow-analytics-reports/old-1.pdf',
     });
-    expect(reports.remove).toHaveBeenCalledTimes(2);
+    expect(files.deleteObject).toHaveBeenCalledWith({
+      bucket: 'private',
+      path: 'leadflow-analytics-reports/old-1.html',
+    });
+    expect(files.deleteObject).toHaveBeenCalledTimes(2);
   });
 
-  it('AR-2: never prunes a report with a live public link', async () => {
-    const { service, reports, shares } = fixture();
-    reports.count.mockResolvedValue(201);
-    shares.activeReportIds.mockResolvedValue(['shared-1']);
+  it('AR-2: a failed object deletion after pruning never fails the emission', async () => {
+    const { service, files, shares } = fixture();
+    shares.pruneReports.mockResolvedValue([
+      {
+        id: 'old-1',
+        storageKey: 'leadflow-analytics-reports/old-1.pdf',
+        htmlStorageKey: 'leadflow-analytics-reports/old-1.html',
+      },
+    ]);
+    files.deleteObject.mockRejectedValueOnce(new Error('s3 down'));
 
-    await service.renderPdf(companyCtx, request());
-
-    expect(shares.activeReportIds).toHaveBeenCalledWith(
-      companyScope,
-      'leadflow',
-    );
-    expect(reports.find).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          id: Not(In(['shared-1'])),
-        }) as unknown,
-        take: 1,
-      }),
-    );
+    await expect(
+      service.renderPdf(companyCtx, request()),
+    ).resolves.toMatchObject({ report: expect.anything() as unknown });
+    expect(files.deleteObject).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -411,8 +417,8 @@ describe('LeadFlowAnalyticsSnapshotReportService — scope', () => {
     );
   });
 
-  it('removes both stored objects and the row, revokes its links, and ignores unknown ids', async () => {
-    const { service, reports, files, shares } = fixture();
+  it('removes the row with its links (shares lock) before both objects; unknown ids do nothing', async () => {
+    const { service, files, shares } = fixture();
     const row = {
       id: 'r1',
       tenantId: TENANT,
@@ -420,10 +426,17 @@ describe('LeadFlowAnalyticsSnapshotReportService — scope', () => {
       storageKey: 'leadflow-analytics-reports/r1.pdf',
       htmlStorageKey: 'leadflow-analytics-reports/r1.html',
     };
-    reports.findOne.mockResolvedValueOnce(row);
+    shares.deleteReport.mockResolvedValueOnce(row);
 
     await service.remove(companyScope, 'r1');
-    expect(shares.revokeForReport).toHaveBeenCalledWith('leadflow', row);
+    expect(shares.deleteReport).toHaveBeenCalledWith(
+      companyScope,
+      'leadflow',
+      'r1',
+    );
+    expect(shares.deleteReport.mock.invocationCallOrder[0]).toBeLessThan(
+      files.deleteObject.mock.invocationCallOrder[0],
+    );
     expect(files.deleteObject).toHaveBeenCalledWith({
       bucket: 'private',
       path: 'leadflow-analytics-reports/r1.pdf',
@@ -432,11 +445,24 @@ describe('LeadFlowAnalyticsSnapshotReportService — scope', () => {
       bucket: 'private',
       path: 'leadflow-analytics-reports/r1.html',
     });
-    expect(reports.remove).toHaveBeenCalledTimes(1);
 
-    reports.findOne.mockResolvedValueOnce(null);
     await service.remove(companyScope, 'other');
-    expect(reports.remove).toHaveBeenCalledTimes(1);
-    expect(shares.revokeForReport).toHaveBeenCalledTimes(1);
+    expect(files.deleteObject).toHaveBeenCalledTimes(2);
+  });
+
+  it('a failed PDF deletion still deletes the HTML and never fails the removal', async () => {
+    const { service, files, shares } = fixture();
+    shares.deleteReport.mockResolvedValueOnce({
+      id: 'r1',
+      storageKey: 'leadflow-analytics-reports/r1.pdf',
+      htmlStorageKey: 'leadflow-analytics-reports/r1.html',
+    });
+    files.deleteObject.mockRejectedValueOnce(new Error('s3 down'));
+
+    await expect(service.remove(companyScope, 'r1')).resolves.toBeUndefined();
+    expect(files.deleteObject).toHaveBeenLastCalledWith({
+      bucket: 'private',
+      path: 'leadflow-analytics-reports/r1.html',
+    });
   });
 });

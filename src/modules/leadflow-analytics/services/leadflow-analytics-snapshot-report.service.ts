@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, Not, Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import type { Readable } from 'stream';
 import { FilesService } from '../../../common/files/files.service';
@@ -261,7 +261,7 @@ export class LeadFlowAnalyticsSnapshotReportService {
 
     // Retention must not turn a successfully archived emission into a failed
     // download; a later emission retries the cleanup.
-    await this.prune(scope).catch((error) =>
+    await this.prune(scope, saved.id).catch((error) =>
       this.logger.error(
         `Failed to prune LeadFlow Analytics reports for tenant=${scope.tenantId}: ${
           error instanceof Error ? error.message : String(error)
@@ -301,43 +301,53 @@ export class LeadFlowAnalyticsSnapshotReportService {
   }
 
   async remove(scope: CompanyAwareScope, id: string): Promise<void> {
-    const report = await this.reports.findOne({
-      where: { ...this.where(scope), id },
-    });
-
-    if (!report) return;
-
-    // D-AR-10: a deleted emission takes its public links with it.
-    await this.shares.revokeForReport('leadflow', report);
-    await this.deleteObjects([report.storageKey, report.htmlStorageKey]);
-    await this.reports.remove(report);
+    // D-AR-10: the row goes with its public links, under the lock link creation
+    // also takes. The objects follow; a failure there leaves an orphan object,
+    // never a history row pointing at a missing file.
+    const report = await this.shares.deleteReport(scope, 'leadflow', id);
+    if (report) await this.deleteObjectsQuietly([report]);
   }
 
-  private async prune(scope: CompanyAwareScope): Promise<void> {
-    const total = await this.reports.count({ where: this.where(scope) });
-    if (total <= MAX_REPORTS_PER_SCOPE) return;
-
-    // D-AR-10: a report with a live public link is never pruned. It still
-    // counts toward the cap, so the excess comes out of the unshared ones.
-    const shared = await this.shares.activeReportIds(scope, 'leadflow');
-    const oldest = await this.reports.find({
-      where: shared.length
-        ? { ...this.where(scope), id: Not(In(shared)) }
-        : this.where(scope),
-      order: { createdAt: 'ASC' },
-      take: total - MAX_REPORTS_PER_SCOPE,
-    });
-
-    for (const report of oldest) {
-      await this.deleteObjects([report.storageKey, report.htmlStorageKey]);
-      await this.reports.remove(report);
-    }
+  /** The emission being recorded (`keepId`) is never its own victim. */
+  private async prune(scope: CompanyAwareScope, keepId: string): Promise<void> {
+    const removed = await this.shares.pruneReports(
+      scope,
+      'leadflow',
+      keepId,
+      MAX_REPORTS_PER_SCOPE,
+    );
+    await this.deleteObjectsQuietly(removed);
   }
 
   private async deleteObjects(keys: Array<string | null>): Promise<void> {
     for (const path of keys) {
       if (path) await this.files.deleteObject({ bucket: 'private', path });
     }
+  }
+
+  /** After the rows are gone: each object on its own, failures only logged. */
+  private async deleteObjectsQuietly(
+    rows: Array<{ storageKey: string | null; htmlStorageKey: string | null }>,
+  ): Promise<void> {
+    const keys = rows.flatMap((row) => [row.storageKey, row.htmlStorageKey]);
+    const results = await Promise.allSettled(
+      keys.map((path) =>
+        path
+          ? this.files.deleteObject({ bucket: 'private', path })
+          : Promise.resolve(),
+      ),
+    );
+    results.forEach((result, index) => {
+      if (result.status === 'rejected') {
+        this.logger.error(
+          `Failed to delete LeadFlow Analytics report object ${keys[index]}: ${
+            result.reason instanceof Error
+              ? result.reason.message
+              : String(result.reason)
+          }`,
+        );
+      }
+    });
   }
 
   private async resolveActorName(

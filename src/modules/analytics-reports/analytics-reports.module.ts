@@ -4,8 +4,6 @@ import { FilesModule } from '../../common/files/files.module';
 import { AgencyUserProfileEntity } from '../agency/entities/agency-settings.entities';
 import { BrandKitModule } from '../brand-kit/brand-kit.module';
 import { DocumentLayoutsModule } from '../document-layouts/document-layouts.module';
-import { LeadFlowAnalyticsReportEntity } from '../leadflow-analytics/entities/leadflow-analytics-report.entity';
-import { SocialAnalyticsReportEntity } from '../social-analytics-dashboards/entities/social-analytics-report.entity';
 import { AnalyticsReportShareEntity } from './analytics-report-share.entity';
 import { AnalyticsReportSharesService } from './analytics-report-shares.service';
 import { AnalyticsReportLetterheadService } from './analytics-report-letterhead.service';
@@ -32,12 +30,7 @@ import { PublicAnalyticsReportsController } from './public-analytics-reports.con
     BrandKitModule,
     FilesModule,
     TypeOrmModule.forFeature(
-      [
-        AnalyticsReportShareEntity,
-        SocialAnalyticsReportEntity,
-        LeadFlowAnalyticsReportEntity,
-        AgencyUserProfileEntity,
-      ],
+      [AnalyticsReportShareEntity, AgencyUserProfileEntity],
       'agency',
     ),
   ],

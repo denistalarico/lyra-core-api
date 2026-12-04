@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { ForbiddenException } from '@nestjs/common';
 import { GUARDS_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { CLIENT_AREA_EXPOSED_METADATA } from '../../common/client-area-bridge/client-area-bridge.registry';
 import type { RequestContext } from '../../common/context/request-context.interface';
@@ -77,6 +78,7 @@ describe('SocialAnalyticsReportsController — AR-2 share routes', () => {
       }),
     };
     const shares = {
+      assertMayShareFrom: jest.fn().mockResolvedValue(undefined),
       create: jest.fn().mockResolvedValue({
         share: { id: 's', createdAt: 'x' },
         token: 'tok',
@@ -93,6 +95,7 @@ describe('SocialAnalyticsReportsController — AR-2 share routes', () => {
         {} as never,
         {
           title: 'R',
+          dashboardId: 'dashboard-1',
           channels: ['meta_ads'],
           since: '2026-09-01',
           until: '2026-09-30',
@@ -121,5 +124,43 @@ describe('SocialAnalyticsReportsController — AR-2 share routes', () => {
       { userId: 'u', clientAreaUserId: null },
       'Cliente',
     );
+    expect(shares.assertMayShareFrom).toHaveBeenCalledWith(
+      expect.objectContaining({ companyContextId: 'co' }),
+      'social',
+      'dashboard-1',
+      { userId: 'u', clientAreaUserId: null },
+    );
+  });
+
+  it('a share refused on the Client Area (D-AR-11) emits nothing', async () => {
+    const service = { renderPdf: jest.fn() };
+    const shares = {
+      assertMayShareFrom: jest
+        .fn()
+        .mockRejectedValue(new ForbiddenException('no')),
+      create: jest.fn(),
+    };
+    const controller = new SocialAnalyticsReportsController(
+      service as never,
+      shares as never,
+    );
+
+    await expect(
+      controller.emitAndShare(
+        ctx,
+        { clientAreaContext: { userId: 'ca-user' } } as never,
+        {
+          title: 'R',
+          dashboardId: 'agency-dashboard',
+          channels: ['meta_ads'],
+          since: '2026-09-01',
+          until: '2026-09-30',
+          pageMode: 'paginated',
+          snapshot: {},
+        } as unknown as CreateSocialAnalyticsReportDto,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(service.renderPdf).not.toHaveBeenCalled();
+    expect(shares.create).not.toHaveBeenCalled();
   });
 });
