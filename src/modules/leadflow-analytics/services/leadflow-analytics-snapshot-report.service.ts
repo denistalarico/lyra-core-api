@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
+import { In, IsNull, Not, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import type { Readable } from 'stream';
 import { FilesService } from '../../../common/files/files.service';
@@ -25,6 +25,10 @@ import {
   normalizeReportTimezone,
 } from '../../analytics-reports/analytics-report.helpers';
 import {
+  AGENCY_DASHBOARD_PRINCIPAL,
+  type AnalyticsDashboardPrincipal,
+} from '../../analytics-overview/analytics-dashboard-client-area.policy';
+import {
   parseReportSnapshot,
   ReportSnapshotError,
   type ReportOrientation,
@@ -32,6 +36,7 @@ import {
   type ReportSnapshot,
 } from '../../analytics-reports/report-snapshot.contract';
 import type { DashboardChannelId } from '../dashboards/dashboard-layout.contract';
+import { LeadFlowAnalyticsDashboardEntity } from '../dashboards/leadflow-analytics-dashboard.entity';
 import { LeadFlowAnalyticsReportEntity } from '../entities';
 
 export type LeadFlowAnalyticsReportView = {
@@ -91,14 +96,19 @@ export class LeadFlowAnalyticsSnapshotReportService {
     private readonly shares: AnalyticsReportSharesService,
   ) {}
 
-  async list(scope: CompanyAwareScope): Promise<LeadFlowAnalyticsReportView[]> {
+  async list(
+    scope: CompanyAwareScope,
+    principal: AnalyticsDashboardPrincipal = AGENCY_DASHBOARD_PRINCIPAL,
+  ): Promise<LeadFlowAnalyticsReportView[]> {
     const rows = await this.reports.find({
       where: this.where(scope),
       order: { createdAt: 'DESC' },
-      take: 60,
+      take: MAX_REPORTS_PER_SCOPE,
     });
 
-    return rows.map((row) => this.toView(row));
+    return (await this.visibleTo(scope, rows, principal)).map((row) =>
+      this.toView(row),
+    );
   }
 
   /** The preview and the export both go through here and through `renderPdf`. */
@@ -275,12 +285,16 @@ export class LeadFlowAnalyticsSnapshotReportService {
   async getFile(
     scope: CompanyAwareScope,
     id: string,
+    principal: AnalyticsDashboardPrincipal = AGENCY_DASHBOARD_PRINCIPAL,
   ): Promise<{ body: Readable; contentType: string; filename: string }> {
     const report = await this.reports.findOne({
       where: { ...this.where(scope), id },
     });
 
-    if (!report?.storageKey) {
+    if (
+      !report?.storageKey ||
+      (await this.visibleTo(scope, [report], principal)).length === 0
+    ) {
       throw new NotFoundException(
         'O arquivo deste relatório não está disponível.',
       );
@@ -298,6 +312,42 @@ export class LeadFlowAnalyticsSnapshotReportService {
           report.periodUntil,
         ),
     };
+  }
+
+  private async visibleTo(
+    scope: CompanyAwareScope,
+    rows: LeadFlowAnalyticsReportEntity[],
+    principal: AnalyticsDashboardPrincipal,
+  ): Promise<LeadFlowAnalyticsReportEntity[]> {
+    const viewer = principal.clientAreaUserId;
+    if (!viewer) return rows;
+
+    const sourceIds = new Set<string>();
+    for (const row of rows) {
+      if (row.dashboardId && row.createdById !== viewer) {
+        sourceIds.add(row.dashboardId);
+      }
+    }
+    if (!sourceIds.size) return rows;
+
+    // `<>` excludes NULL, so agency reports remain visible in the Client Area.
+    const privateSources = await this.reports.manager
+      .getRepository(LeadFlowAnalyticsDashboardEntity)
+      .find({
+        where: {
+          ...this.where(scope),
+          id: In([...sourceIds]),
+          clientAreaOwnerUserId: Not(viewer),
+        },
+        select: { id: true },
+      });
+    const hidden = new Set(privateSources.map(({ id }) => id));
+    return rows.filter(
+      (row) =>
+        row.createdById === viewer ||
+        !row.dashboardId ||
+        !hidden.has(row.dashboardId),
+    );
   }
 
   async remove(scope: CompanyAwareScope, id: string): Promise<void> {

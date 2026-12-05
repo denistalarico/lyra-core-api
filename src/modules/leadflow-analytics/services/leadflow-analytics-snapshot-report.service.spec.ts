@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { Readable } from 'stream';
+import { In, Not } from 'typeorm';
 import type { RequestContext } from '../../../common/context/request-context.interface';
 import { REPORT_SNAPSHOT_VERSION } from '../../analytics-reports/report-snapshot.contract';
 import { LeadFlowAnalyticsSnapshotReportService } from './leadflow-analytics-snapshot-report.service';
@@ -57,6 +58,7 @@ function request(overrides: Record<string, unknown> = {}) {
 }
 
 function fixture() {
+  const dashboards = { find: jest.fn().mockResolvedValue([]) };
   const reports = {
     create: jest.fn((value: unknown) => value),
     save: jest.fn((value: Record<string, unknown>) =>
@@ -69,6 +71,7 @@ function fixture() {
     find: jest.fn().mockResolvedValue([]),
     findOne: jest.fn(),
     remove: jest.fn().mockResolvedValue(undefined),
+    manager: { getRepository: jest.fn().mockReturnValue(dashboards) },
   };
   const profiles = {
     findOne: jest
@@ -115,6 +118,7 @@ function fixture() {
   return {
     service,
     reports,
+    dashboards,
     profiles,
     letterheads,
     pdfRenderer,
@@ -346,7 +350,7 @@ describe('LeadFlowAnalyticsSnapshotReportService — rendering and archive', () 
 });
 
 describe('LeadFlowAnalyticsSnapshotReportService — scope', () => {
-  it('lists at most 60 emissions of the scope, newest first', async () => {
+  it('lists up to the retention limit in the agency scope, newest first', async () => {
     const { service, reports } = fixture();
     reports.find.mockResolvedValue([
       {
@@ -378,8 +382,70 @@ describe('LeadFlowAnalyticsSnapshotReportService — scope', () => {
         companyContextId: COMPANY,
       },
       order: { createdAt: 'DESC' },
-      take: 60,
+      take: 200,
     });
+    expect(reports.manager.getRepository).not.toHaveBeenCalled();
+  });
+
+  it('excludes another Client Area user’s private source, preserving the issuer and shared reports', async () => {
+    const { service, reports, dashboards } = fixture();
+    const rows = [
+      { id: 'hidden', dashboardId: 'private-other', createdById: 'other' },
+      { id: 'issued-here', dashboardId: 'private-other', createdById: USER },
+      { id: 'own', dashboardId: 'private-mine', createdById: 'other' },
+      { id: 'shared', dashboardId: 'agency', createdById: 'agency' },
+      { id: 'legacy', dashboardId: null, createdById: 'agency' },
+    ];
+    reports.find.mockResolvedValue(
+      rows.map((row) => ({
+        ...row,
+        createdAt: new Date('2026-10-01T12:00:00Z'),
+      })),
+    );
+    dashboards.find.mockResolvedValue([{ id: 'private-other' }]);
+
+    const visible = await service.list(companyScope, {
+      clientAreaUserId: USER,
+    });
+
+    expect(visible.map(({ id }) => id)).toEqual([
+      'issued-here',
+      'own',
+      'shared',
+      'legacy',
+    ]);
+    expect(dashboards.find).toHaveBeenCalledWith({
+      where: {
+        ...companyScope,
+        id: In(['private-other', 'private-mine', 'agency']),
+        clientAreaOwnerUserId: Not(USER),
+      },
+      select: { id: true },
+    });
+  });
+
+  it('does not open private storage for a different Client Area user', async () => {
+    const { service, reports, dashboards, files } = fixture();
+    reports.findOne.mockResolvedValue({
+      dashboardId: 'private-source',
+      createdById: 'issuer',
+      storageKey: 'private.pdf',
+      fileName: 'relatorio.pdf',
+    });
+    dashboards.find.mockResolvedValue([{ id: 'private-source' }]);
+
+    await expect(
+      service.getFile(companyScope, 'r1', { clientAreaUserId: USER }),
+    ).rejects.toThrow('O arquivo deste relatório não está disponível.');
+    expect(files.getPrivateAsset).not.toHaveBeenCalled();
+
+    files.getPrivateAsset.mockResolvedValue({
+      body: Readable.from('%PDF'),
+      contentType: 'application/pdf',
+    });
+    await expect(
+      service.getFile(companyScope, 'r1', { clientAreaUserId: 'issuer' }),
+    ).resolves.toMatchObject({ filename: 'relatorio.pdf' });
   });
 
   it('serves a file only from the resolved scope', async () => {

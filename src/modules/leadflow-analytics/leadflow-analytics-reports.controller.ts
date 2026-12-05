@@ -19,6 +19,7 @@ import type { Response } from 'express';
 import { resolveCompanyAwareScope } from '../../common/context/company-aware-scope';
 import { ClientAreaExposed } from '../client-area/client-area.decorators';
 import type { ClientAreaRequest } from '../client-area/client-area.types';
+import { analyticsDashboardPrincipal } from '../analytics-overview/analytics-dashboard-client-area.policy';
 import {
   analyticsReportShareActor,
   analyticsReportShareCompanyName,
@@ -69,8 +70,14 @@ export class LeadFlowAnalyticsReportsController {
     LEADFLOW_ANALYTICS_PERMISSIONS.operationalView,
     LEADFLOW_ANALYTICS_PERMISSIONS.fullView,
   )
-  async list(@RequestContextData() ctx: RequestContext) {
-    const items = await this.service.list(resolveCompanyAwareScope(ctx));
+  async list(
+    @RequestContextData() ctx: RequestContext,
+    @Req() request: ClientAreaRequest,
+  ) {
+    const items = await this.service.list(
+      resolveCompanyAwareScope(ctx),
+      analyticsDashboardPrincipal(request),
+    );
 
     return { items, total: items.length };
   }
@@ -131,11 +138,13 @@ export class LeadFlowAnalyticsReportsController {
     @RequestContextData() ctx: RequestContext,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Query('disposition') disposition: string | undefined,
+    @Req() request: ClientAreaRequest,
     @Res({ passthrough: false }) response: Response,
   ) {
     const report = await this.service.getFile(
       resolveCompanyAwareScope(ctx),
       id,
+      analyticsDashboardPrincipal(request),
     );
     const inline = disposition === 'inline';
 

@@ -196,19 +196,45 @@ describe('LeadFlowAnalyticsReportsController — route metadata', () => {
 });
 
 describe('LeadFlowAnalyticsReportsController — scope and requests', () => {
-  it('lists the company-aware scope', async () => {
+  it('lists the company-aware scope for the authenticated Client Area user', async () => {
     const { controller, service } = build();
+    const request = { clientAreaContext: { userId: 'client-user' } } as never;
 
-    await expect(controller.list(companyCtx)).resolves.toEqual({
+    await expect(controller.list(companyCtx, request)).resolves.toEqual({
       items: [],
       total: 0,
     });
-    expect(service.list).toHaveBeenCalledWith({
-      tenantId: TENANT,
-      workspaceId: WORKSPACE,
-      agencyClientId: CLIENT,
-      companyContextId: COMPANY,
-    });
+    expect(service.list).toHaveBeenCalledWith(
+      {
+        tenantId: TENANT,
+        workspaceId: WORKSPACE,
+        agencyClientId: CLIENT,
+        companyContextId: COMPANY,
+      },
+      { clientAreaUserId: 'client-user' },
+    );
+  });
+
+  it('passes the same authenticated Client Area user when opening a file', async () => {
+    const { controller, service, response } = build();
+    const request = { clientAreaContext: { userId: 'client-user' } } as never;
+    const pipe = jest.fn();
+    service.getFile.mockResolvedValue({ body: { pipe }, filename: 'r.pdf' });
+
+    await controller.file(
+      companyCtx,
+      REPORT,
+      'inline',
+      request,
+      response as never,
+    );
+
+    expect(service.getFile).toHaveBeenCalledWith(
+      expect.objectContaining({ companyContextId: COMPANY }),
+      REPORT,
+      { clientAreaUserId: 'client-user' },
+    );
+    expect(pipe).toHaveBeenCalledWith(response);
   });
 
   it('removes inside the company-aware scope', async () => {
