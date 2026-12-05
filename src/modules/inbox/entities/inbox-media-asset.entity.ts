@@ -12,7 +12,9 @@ export type InboxMediaIngestionStatus =
   | 'pending'
   | 'processing'
   | 'available'
-  | 'failed';
+  | 'failed'
+  /** Erased by the sensitive-media retention (file and derivatives gone). */
+  | 'expired';
 
 @Entity('inbox_media_assets')
 @Index('idx_inbox_media_scope', ['tenantId', 'workspaceId'])

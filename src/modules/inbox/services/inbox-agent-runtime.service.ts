@@ -2196,7 +2196,11 @@ export class InboxAgentRuntimeService {
     media: InboxMediaAssetEntity[],
     derivatives: InboxMediaDerivativeEntity[],
   ) {
-    const needed = media.filter((item) => item.kind === 'audio');
+    // An audio erased by the sensitive-media retention is gone for good: it
+    // must not hold the conversation's next replies waiting for it.
+    const needed = media.filter(
+      (item) => item.kind === 'audio' && item.status !== 'expired',
+    );
     if (!needed.length) return 'complete';
     if (needed.some((asset) => asset.status !== 'available')) return 'blocked';
     return needed.every((asset) =>

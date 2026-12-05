@@ -128,6 +128,7 @@ import { SocialAdStoryLookupRegistry } from './comments/social-ad-story-lookup.p
 import { SmsChannelController } from './channels/sms/sms-channel.controller';
 import { SmsChannelService } from './channels/sms/sms-channel.service';
 import { SmsMediaIngestionWorker } from './channels/sms/sms-media-ingestion.worker';
+import { InboxSensitiveMediaRetentionWorker } from './services/inbox-sensitive-media-retention.worker';
 import { SmsOutboundController } from './channels/sms/sms-outbound.controller';
 import { SmsOutboundService } from './channels/sms/sms-outbound.service';
 import { SmsProviderRegistry } from './channels/sms/sms-provider.registry';
@@ -276,6 +277,7 @@ import { TelnyxSmsProvider } from './channels/sms/telnyx/telnyx-sms.provider';
     SmsChannelService,
     SmsWebhookService,
     SmsMediaIngestionWorker,
+    InboxSensitiveMediaRetentionWorker,
   ],
   exports: [
     InboxChannelLifecycleService,

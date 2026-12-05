@@ -9,3 +9,4 @@ export * from './privacy-overview';
 export * from './privacy-contribution';
 export * from './privacy-actor-names';
 export * from './privacy-legal-references';
+export * from './privacy-sensitive-data';
