@@ -13,6 +13,8 @@
  * renders it as an em dash rather than a `0`.
  */
 
+import type { ResultType } from "./meta-result-types";
+
 export type SocialAdReachGranularity = "daily";
 
 /** KPIs derived by the API. The frontend never computes these. */
@@ -55,7 +57,8 @@ export type SocialAdAnalyticsTotals = SocialAdKpis & {
   /**
    * AR-11 — Ads Manager's "Resultados": on Meta, each ad set's optimization
    * event; elsewhere, `conversions`. Null when nothing in the period has a
-   * mapped goal. Absent from APIs older than AR-11.
+   * mapped goal. Absent from APIs older than AR-11. AR-13: on the totals and
+   * the series only the lead kinds (`META_LEAD_RESULT_TYPES`) are added up.
    */
   results?: string | null;
   costPerResult?: string | null;
@@ -437,9 +440,15 @@ export type SocialAdCampaignRow = SocialAdKpis & {
   videoViews: string;
   reach: string | null;
   hasPartialData: boolean;
-  /** AR-11 — as in the totals; absent from APIs older than AR-11. */
+  /**
+   * AR-11 — Ads Manager's result for this row; absent from APIs older than
+   * AR-11. AR-13: any kind the row reports (ThruPlays included), named by
+   * `resultType`, not only the lead kinds the cards add up.
+   */
   results?: string | null;
   costPerResult?: string | null;
+  /** AR-13 — the kind of `results`; null outside Meta or without a result. */
+  resultType?: ResultType | null;
 };
 
 export type SocialAdAnalyticsCampaigns = {
@@ -496,9 +505,11 @@ export type SocialAdAdSetRow = SocialAdKpis & {
   /** Null for any period longer than a day. Reach is never summed. */
   reach: string | null;
   hasPartialData: boolean;
-  /** AR-12 — as in the totals; absent from APIs older than AR-12. */
+  /** AR-12 — as on a campaign row; absent from APIs older than AR-12. */
   results?: string | null;
   costPerResult?: string | null;
+  /** AR-13 — the kind of `results`, as on a campaign row. */
+  resultType?: ResultType | null;
 };
 
 export type SocialAdAnalyticsAdSets = {
@@ -562,9 +573,11 @@ export type SocialAdAdRow = SocialAdKpis & {
   /** Null for any period longer than a day. Reach is never summed. */
   reach: string | null;
   hasPartialData: boolean;
-  /** AR-12 — as in the totals; absent from APIs older than AR-12. */
+  /** AR-12 — as on a campaign row; absent from APIs older than AR-12. */
   results?: string | null;
   costPerResult?: string | null;
+  /** AR-13 — the kind of `results`, as on a campaign row. */
+  resultType?: ResultType | null;
 };
 
 export type SocialAdAnalyticsAds = {

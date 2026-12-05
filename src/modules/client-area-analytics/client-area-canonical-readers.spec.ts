@@ -87,4 +87,20 @@ describe('CA13 canonical read projections', () => {
       ],
     });
   });
+  it('AR-13 keeps the results by objective, their cost and their kind', () => {
+    const row = {
+      results: '45',
+      costPerResult: '2.970000',
+      resultType: 'messaging_conversations',
+    };
+    expect(
+      projectSocialAnalyticsData({
+        totals: { results: '45', costPerResult: '2.970000' },
+        items: [{ ...row, metrics: row }],
+      }),
+    ).toEqual({
+      totals: { results: '45', costPerResult: '2.970000' },
+      items: [{ ...row, metrics: row }],
+    });
+  });
 });

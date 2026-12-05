@@ -24,6 +24,7 @@ function queryBuilder(result: {
     'addSelect',
     'groupBy',
     'addGroupBy',
+    'leftJoin',
   ]) {
     builder[method] = jest.fn(() => builder);
   }
@@ -122,14 +123,40 @@ describe('MetaCampaignHierarchyReadService', () => {
         .mockReturnValueOnce(childrenQuery)
         .mockReturnValueOnce(freshnessQuery),
     };
-    const metrics = { createQueryBuilder: jest.fn(() => metricsQuery) };
+    // AR-13: the metrics, then the results of campaigns, ad sets and ads.
+    const result = (key: string, type: string) => ({
+      key,
+      result_type: type,
+      results: '7',
+      cost_per_result: '3.571429',
+      result_rows: '3',
+    });
+    const metrics = {
+      createQueryBuilder: jest
+        .fn()
+        .mockReturnValueOnce(metricsQuery)
+        .mockReturnValueOnce(
+          queryBuilder({
+            rawMany: [
+              result('campaign-1', 'messaging_conversations'),
+              result('campaign-1', 'thruplays'),
+            ],
+          }),
+        )
+        .mockReturnValueOnce(
+          queryBuilder({
+            rawMany: [result('adset-1', 'messaging_conversations')],
+          }),
+        )
+        .mockReturnValueOnce(queryBuilder({ rawMany: [] })),
+    };
     const service = new MetaCampaignHierarchyReadService(
       connections as unknown as Repository<SocialAdAccountConnectionEntity>,
       entities as unknown as Repository<SocialAdEntity>,
       metrics as unknown as Repository<SocialAdMetricDailyEntity>,
     );
 
-    const result = await service.read({
+    const view = await service.read({
       tenantId: '00000000-0000-4000-8000-000000000001',
       workspaceId: '00000000-0000-4000-8000-000000000002',
       agencyClientId: null,
@@ -138,23 +165,37 @@ describe('MetaCampaignHierarchyReadService', () => {
       until: '2026-09-15',
     });
 
-    expect(result.pagination).toEqual({
+    expect(view.pagination).toEqual({
       page: 1,
       limit: 25,
       total: 1,
       totalPages: 1,
     });
-    expect(result.items[0].adSets[0].ads[0].externalId).toBe('ad-1');
-    expect(result.items[0].metrics.spend).toBe('25.000000');
-    expect(result.items[0].adSets[0].metrics.hasData).toBe(true);
-    expect(result.items[0].adSets[0].ads[0].metrics).toEqual({
+    expect(view.items[0].adSets[0].ads[0].externalId).toBe('ad-1');
+    expect(view.items[0].metrics.spend).toBe('25.000000');
+    expect(view.items[0].adSets[0].metrics.hasData).toBe(true);
+    expect(view.items[0].adSets[0].ads[0].metrics).toEqual({
       hasData: false,
       spend: null,
       impressions: null,
       clicks: null,
       leads: null,
       conversions: null,
+      results: null,
+      costPerResult: null,
+      resultType: null,
       hasPartialData: false,
+    });
+    // AR-13: an ad set's own kind; a campaign with two kinds is "mixed".
+    expect(view.items[0].adSets[0].metrics).toMatchObject({
+      results: '7',
+      costPerResult: '3.571429',
+      resultType: 'messaging_conversations',
+    });
+    expect(view.items[0].metrics).toMatchObject({
+      results: null,
+      costPerResult: null,
+      resultType: 'mixed',
     });
   });
 });

@@ -21,7 +21,12 @@ import {
   isGroupedActionType,
   readActionGroup,
 } from '../analytics/meta-action-type-catalog';
-import { metaResultSql } from '../analytics/meta-ad-results';
+import { metaResultSql, metaResultTypeSql } from '../analytics/meta-ad-results';
+import { joinMetaResultHierarchy } from '../analytics/meta-ad-results.query';
+import {
+  META_LEAD_RESULT_TYPES,
+  type ResultType,
+} from '../../../common/analytics-contracts/meta-result-types';
 import type { MetaActionBreakdown } from '../sync/meta-action-mapping';
 import {
   SocialAdAnalyticsPeriod,
@@ -894,7 +899,7 @@ export class SocialAnalyticsReadService {
         connection,
         rows.map((row) => row.campaign_external_id),
       ),
-      this.aggregateResults(connection, period, { by: 'campaign' }),
+      this.aggregateRowResults(connection, period, { by: 'campaign' }),
     ]);
 
     return {
@@ -907,7 +912,7 @@ export class SocialAnalyticsReadService {
       items: sortByResults(
         rows.map((row) => ({
           ...this.toCampaignRow(row, identities.get(row.campaign_external_id)),
-          ...toResults(row, results, row.campaign_external_id),
+          ...toRowResults(row, results, row.campaign_external_id),
         })),
         results && sort === 'conversions' ? direction : null,
       ),
@@ -1008,7 +1013,7 @@ export class SocialAnalyticsReadService {
         connection,
         rows.map((row) => row.entity_external_id),
       ),
-      this.aggregateResults(connection, period, { by: 'entity' }),
+      this.aggregateRowResults(connection, period, { by: 'entity' }),
     ]);
 
     return {
@@ -1021,7 +1026,7 @@ export class SocialAnalyticsReadService {
       items: sortByResults(
         rows.map((row) => ({
           ...this.toAdSetRow(row, identities.get(row.entity_external_id)),
-          ...toResults(row, results, row.entity_external_id),
+          ...toRowResults(row, results, row.entity_external_id),
         })),
         results && sort === 'conversions' ? direction : null,
       ),
@@ -1129,7 +1134,7 @@ export class SocialAnalyticsReadService {
         connection,
         rows.map((row) => row.entity_external_id),
       ),
-      this.aggregateResults(connection, period, {
+      this.aggregateRowResults(connection, period, {
         by: 'entity',
         level: AD_ENTITY_LEVEL,
       }),
@@ -1145,7 +1150,7 @@ export class SocialAnalyticsReadService {
       items: sortByResults(
         rows.map((row) => ({
           ...this.toAdRow(row, identities.get(row.entity_external_id)),
-          ...toResults(row, results, row.entity_external_id),
+          ...toRowResults(row, results, row.entity_external_id),
         })),
         results && sort === 'conversions' ? direction : null,
       ),
@@ -1567,80 +1572,32 @@ export class SocialAnalyticsReadService {
   /**
    * AR-11 — Meta results by each ad set's optimization goal (see
    * `meta-ad-results.ts`), over the ad-set facts of the period: the account
-   * total under `ACCOUNT_RESULTS`, or one entry per campaign, per day or (AR-12)
-   * per ad set. At `level: 'ad'` it reads the ad facts instead, each under the
-   * goal of its ad set in the mirror, one entry per ad.
+   * total under `ACCOUNT_RESULTS`, or one entry per day. AR-13: only the lead
+   * kinds (`META_LEAD_RESULT_TYPES`) — these feed the "Resultados" and CPR
+   * cards, which never add a ThruPlay to a conversation.
    *
    * Null for the other providers, whose results are their `conversions`.
-   * The hierarchy is joined under the full five-part identity, as in
-   * `findCampaignIdentities`; an unmirrored ad set falls back to its campaign's
-   * objective, and with neither it has no result.
    */
   private async aggregateResults(
     connection: Pick<SocialAdAccountConnectionEntity, 'id' | 'provider'>,
     period: SocialAdAnalyticsPeriod,
     {
       by = 'account',
-      level = ADSET_ENTITY_LEVEL,
       campaignExternalId,
-    }: {
-      by?: 'account' | 'campaign' | 'day' | 'entity';
-      level?: typeof ADSET_ENTITY_LEVEL | typeof AD_ENTITY_LEVEL;
-      campaignExternalId?: string;
-    } = {},
+    }: { by?: 'account' | 'day'; campaignExternalId?: string } = {},
   ): Promise<Map<string, ResultRow> | null> {
     if (connection.provider !== 'meta_ads') return null;
-
-    const identity = (alias: string, level: string, externalId: string) =>
-      [
-        `${alias}.tenant_id = fact.tenant_id`,
-        `${alias}.workspace_id = fact.workspace_id`,
-        `${alias}.connection_id = fact.connection_id`,
-        `${alias}.entity_level = '${level}'`,
-        `${alias}.external_id = ${externalId}`,
-      ].join(' AND ');
     const result = metaResultSql(
       'fact',
       'adset.optimization_goal',
       'campaign.objective',
+      META_LEAD_RESULT_TYPES,
     );
-
-    const key = {
-      account: `'${ACCOUNT_RESULTS}'`,
-      campaign: 'fact.campaign_external_id',
-      day: `to_char(fact.metric_date, 'YYYY-MM-DD')`,
-      entity: 'fact.entity_external_id',
-    }[by];
-
-    const query = this.metricsRepository.createQueryBuilder('fact');
-    if (level === AD_ENTITY_LEVEL)
-      query
-        .leftJoin(
-          SocialAdEntity,
-          'ad',
-          identity('ad', AD_ENTITY_LEVEL, 'fact.entity_external_id'),
-        )
-        .leftJoin(
-          SocialAdEntity,
-          'adset',
-          identity('adset', ADSET_ENTITY_LEVEL, 'ad.parent_external_id'),
-        );
-    else
-      query.leftJoin(
-        SocialAdEntity,
-        'adset',
-        identity('adset', ADSET_ENTITY_LEVEL, 'fact.entity_external_id'),
-      );
-    query
-      .leftJoin(
-        SocialAdEntity,
-        'campaign',
-        identity(
-          'campaign',
-          CAMPAIGN_ENTITY_LEVEL,
-          'fact.campaign_external_id',
-        ),
-      )
+    const key =
+      by === 'day'
+        ? `to_char(fact.metric_date, 'YYYY-MM-DD')`
+        : `'${ACCOUNT_RESULTS}'`;
+    const query = this.resultQuery(connection, period, ADSET_ENTITY_LEVEL)
       .select(key, 'key')
       .addSelect(`SUM(${result})`, 'results')
       .addSelect(
@@ -1650,7 +1607,86 @@ export class SocialAnalyticsReadService {
       .addSelect(
         `COUNT(*) FILTER (WHERE (${result}) IS NOT NULL)`,
         'result_rows',
+      );
+    if (campaignExternalId)
+      query.andWhere('fact.campaign_external_id = :campaignExternalId', {
+        campaignExternalId,
+      });
+    if (by !== 'account') query.groupBy(key);
+
+    const rows = await query.getRawMany<ResultRow & { key: string }>();
+    return new Map(rows.map((row) => [row.key, row]));
+  }
+
+  /**
+   * AR-12/AR-13 — the result of each row of a table: one entry per campaign
+   * or per ad set, and at `level: 'ad'` per ad, read from the ad facts under
+   * the goal of the ad's ad set in the mirror. Every kind, each under its own
+   * name; a campaign whose ad sets report two kinds gets two entries, which
+   * `toRowResults` turns into "mixed".
+   */
+  private async aggregateRowResults(
+    connection: Pick<SocialAdAccountConnectionEntity, 'id' | 'provider'>,
+    period: SocialAdAnalyticsPeriod,
+    {
+      by,
+      level = ADSET_ENTITY_LEVEL,
+    }: {
+      by: 'campaign' | 'entity';
+      level?: typeof ADSET_ENTITY_LEVEL | typeof AD_ENTITY_LEVEL;
+    },
+  ): Promise<Map<string, TypedResultRow[]> | null> {
+    if (connection.provider !== 'meta_ads') return null;
+    const result = metaResultSql(
+      'fact',
+      'adset.optimization_goal',
+      'campaign.objective',
+    );
+    const type = metaResultTypeSql(
+      'adset.optimization_goal',
+      'campaign.objective',
+    );
+    const key =
+      by === 'campaign'
+        ? 'fact.campaign_external_id'
+        : 'fact.entity_external_id';
+    const rows = await this.resultQuery(connection, period, level)
+      .select(key, 'key')
+      .addSelect(type, 'result_type')
+      .addSelect(`SUM(${result})`, 'results')
+      .addSelect(
+        `SUM(fact.spend) FILTER (WHERE (${result}) IS NOT NULL)`,
+        'result_spend',
       )
+      .addSelect(
+        `COUNT(*) FILTER (WHERE (${result}) IS NOT NULL)`,
+        'result_rows',
+      )
+      .andWhere(`(${type}) IS NOT NULL`)
+      .andWhere(`${key} IS NOT NULL`)
+      .groupBy(key)
+      .addGroupBy(type)
+      .getRawMany<TypedResultRow & { key: string }>();
+
+    const byKey = new Map<string, TypedResultRow[]>();
+    for (const row of rows)
+      byKey.set(row.key, [...(byKey.get(row.key) ?? []), row]);
+    return byKey;
+  }
+
+  /**
+   * The facts `aggregateResults` and `aggregateRowResults` read, joined to
+   * their ad set and campaign by `joinMetaResultHierarchy`.
+   */
+  private resultQuery(
+    connection: Pick<SocialAdAccountConnectionEntity, 'id'>,
+    period: SocialAdAnalyticsPeriod,
+    level: typeof ADSET_ENTITY_LEVEL | typeof AD_ENTITY_LEVEL,
+  ) {
+    return joinMetaResultHierarchy(
+      this.metricsRepository.createQueryBuilder('fact'),
+      level,
+    )
       .where('fact.connection_id = :connectionId', {
         connectionId: connection.id,
       })
@@ -1663,16 +1699,6 @@ export class SocialAnalyticsReadService {
         since: period.since,
         until: period.until,
       });
-    if (campaignExternalId)
-      query.andWhere('fact.campaign_external_id = :campaignExternalId', {
-        campaignExternalId,
-      });
-    if (by === 'campaign')
-      query.andWhere('fact.campaign_external_id IS NOT NULL');
-    if (by !== 'account') query.groupBy(key);
-
-    const rows = await query.getRawMany<ResultRow & { key: string }>();
-    return new Map(rows.map((row) => [row.key, row]));
   }
 
   private async aggregate(
@@ -2179,6 +2205,43 @@ function toResults(
     costPerResult: formatDerived(
       divideScaled(toAmount(entry.result_spend), toAmount(entry.results)),
     ),
+  };
+}
+
+/** One `aggregateRowResults` entry: a row's results of one kind. */
+type TypedResultRow = ResultRow & { result_type: ResultType };
+
+/**
+ * AR-13 — `results`, `costPerResult` and `resultType` of a table row.
+ *
+ * Without a Meta map they are the row's conversions and CPA, with no kind.
+ * With one, the row's single kind gives its sum and cost; a campaign whose ad
+ * sets report two kinds is `mixed`, with no number, as in Ads Manager; and a
+ * row with no kind has no result.
+ */
+function toRowResults(
+  row: AggregateRow,
+  results: Map<string, TypedResultRow[]> | null,
+  key: string,
+): {
+  results: string | null;
+  costPerResult: string | null;
+  resultType: ResultType | null;
+} {
+  if (!results) return { ...toResults(row, null, key), resultType: null };
+  const entries = (results.get(key) ?? []).filter(
+    (entry) => toCount(entry.result_rows) > 0n,
+  );
+  if (entries.length > 1)
+    return { results: null, costPerResult: null, resultType: 'mixed' };
+  const [entry] = entries;
+  if (!entry) return { results: null, costPerResult: null, resultType: null };
+  return {
+    results: formatAmountText(entry.results),
+    costPerResult: formatDerived(
+      divideScaled(toAmount(entry.result_spend), toAmount(entry.results)),
+    ),
+    resultType: entry.result_type,
   };
 }
 

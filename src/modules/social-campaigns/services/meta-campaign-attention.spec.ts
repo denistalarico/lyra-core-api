@@ -8,6 +8,9 @@ const metrics = {
   clicks: '0',
   leads: '0',
   conversions: '0',
+  results: null,
+  costPerResult: null,
+  resultType: null,
   hasPartialData: false,
 };
 

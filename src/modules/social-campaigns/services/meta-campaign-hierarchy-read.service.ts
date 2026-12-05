@@ -17,6 +17,12 @@ import type {
 } from '../views/meta-campaign-hierarchy.view';
 import type { SocialCampaignsScope } from './social-boost-template.service';
 import { deriveMetaCampaignAttentionReasons } from './meta-campaign-attention';
+import {
+  metaResultSql,
+  metaResultTypeSql,
+} from '../../social-integrations/analytics/meta-ad-results';
+import { joinMetaResultHierarchy } from '../../social-integrations/analytics/meta-ad-results.query';
+import type { ResultType } from '../../../common/analytics-contracts/meta-result-types';
 
 const META_PROVIDER = 'meta_ads';
 /** G2: the mirror is shared; only the provider filter differs (D-G6). */
@@ -34,7 +40,23 @@ const EMPTY_METRICS: MetaCampaignNodeMetrics = {
   clicks: null,
   leads: null,
   conversions: null,
+  results: null,
+  costPerResult: null,
+  resultType: null,
   hasPartialData: false,
+};
+
+type NodeResults = Pick<
+  MetaCampaignNodeMetrics,
+  'results' | 'costPerResult' | 'resultType'
+>;
+
+type ResultsRow = {
+  key: string;
+  result_type: ResultType;
+  results: string | null;
+  cost_per_result: string | null;
+  result_rows: string;
 };
 
 type MetricsRow = {
@@ -289,7 +311,40 @@ export class MetaCampaignHierarchyReadService {
     const result = new Map<string, MetaCampaignNodeMetrics>();
     if (!campaignIds.length) return result;
 
-    const rows = await this.metrics
+    const [rows, results] = await Promise.all([
+      this.readMetricRows(connectionId, scope, period, campaignIds, provider),
+      provider === META_PROVIDER
+        ? this.readResults(connectionId, scope, period, campaignIds)
+        : new Map<string, NodeResults>(),
+    ]);
+
+    rows.forEach((row) => {
+      const key = metricKey(row.entity_level, row.entity_external_id);
+      result.set(key, {
+        hasData: true,
+        spend: row.spend ?? '0',
+        impressions: row.impressions ?? '0',
+        clicks: row.clicks ?? '0',
+        leads: row.leads ?? '0',
+        conversions: row.conversions ?? '0',
+        results: null,
+        costPerResult: null,
+        resultType: null,
+        ...results.get(key),
+        hasPartialData: Number(row.partial_days ?? '0') > 0,
+      });
+    });
+    return result;
+  }
+
+  private readMetricRows(
+    connectionId: string,
+    scope: SocialCampaignsScope,
+    period: { since: string; until: string },
+    campaignIds: string[],
+    provider: CampaignHierarchyProvider,
+  ) {
+    return this.metrics
       .createQueryBuilder('fact')
       .select('fact.entity_level', 'entity_level')
       .addSelect('fact.entity_external_id', 'entity_external_id')
@@ -320,19 +375,85 @@ export class MetaCampaignHierarchyReadService {
       .groupBy('fact.entity_level')
       .addGroupBy('fact.entity_external_id')
       .getRawMany<MetricsRow>();
+  }
 
-    rows.forEach((row) => {
-      result.set(metricKey(row.entity_level, row.entity_external_id), {
-        hasData: true,
-        spend: row.spend ?? '0',
-        impressions: row.impressions ?? '0',
-        clicks: row.clicks ?? '0',
-        leads: row.leads ?? '0',
-        conversions: row.conversions ?? '0',
-        hasPartialData: Number(row.partial_days ?? '0') > 0,
-      });
-    });
-    return result;
+  /**
+   * AR-13 — each node's result, by its ad set's optimization goal (see
+   * `meta-ad-results.ts`), keyed like the metrics: campaigns and ad sets from
+   * the ad-set facts, ads from the ad facts under their ad set's goal. The
+   * cost divides only the spend of the days with a result, in Postgres.
+   */
+  private async readResults(
+    connectionId: string,
+    scope: SocialCampaignsScope,
+    period: { since: string; until: string },
+    campaignIds: string[],
+  ): Promise<Map<string, NodeResults>> {
+    const value = metaResultSql(
+      'fact',
+      'adset.optimization_goal',
+      'campaign.objective',
+    );
+    const type = metaResultTypeSql(
+      'adset.optimization_goal',
+      'campaign.objective',
+    );
+    const read = (level: 'adset' | 'ad', key: string) =>
+      joinMetaResultHierarchy(this.metrics.createQueryBuilder('fact'), level)
+        .select(key, 'key')
+        .addSelect(type, 'result_type')
+        .addSelect(`SUM(${value})`, 'results')
+        .addSelect(
+          `ROUND(SUM(fact.spend) FILTER (WHERE (${value}) IS NOT NULL) / NULLIF(SUM(${value}), 0), 6)`,
+          'cost_per_result',
+        )
+        .addSelect(
+          `COUNT(*) FILTER (WHERE (${value}) IS NOT NULL)`,
+          'result_rows',
+        )
+        .where('fact.tenant_id = :tenantId', { tenantId: scope.tenantId })
+        .andWhere('fact.workspace_id = :workspaceId', {
+          workspaceId: scope.workspaceId,
+        })
+        .andWhere(
+          'fact.agency_client_id IS NOT DISTINCT FROM :agencyClientId',
+          { agencyClientId: scope.agencyClientId },
+        )
+        .andWhere('fact.connection_id = :connectionId', { connectionId })
+        .andWhere('fact.provider = :provider', { provider: META_PROVIDER })
+        .andWhere('fact.source = :source', { source: PAID_SOURCE })
+        .andWhere('fact.attribution_setting = :attribution', {
+          attribution: ACCOUNT_DEFAULT_ATTRIBUTION,
+        })
+        .andWhere('fact.entity_level = :level', { level })
+        .andWhere('fact.campaign_external_id IN (:...campaignIds)', {
+          campaignIds,
+        })
+        .andWhere('fact.metric_date BETWEEN :since AND :until', period)
+        .andWhere(`(${type}) IS NOT NULL`)
+        .groupBy(key)
+        .addGroupBy(type)
+        .getRawMany<ResultsRow>();
+
+    const [campaigns, adSets, ads] = await Promise.all([
+      read('adset', 'fact.campaign_external_id'),
+      read('adset', 'fact.entity_external_id'),
+      read('ad', 'fact.entity_external_id'),
+    ]);
+    const results = new Map<string, NodeResults>();
+    const collect = (level: string, rows: ResultsRow[]) => {
+      const byKey = groupBy(
+        rows.filter((row) => row.result_rows !== '0'),
+        (row) => row.key,
+      );
+      byKey.forEach((entries, key) =>
+        results.set(metricKey(level, key), toNodeResults(entries)),
+      );
+    };
+    collect('campaign', campaigns);
+    collect('adset', adSets);
+    collect('ad', ads);
+    return results;
   }
 
   private async readHierarchyFreshness(
@@ -399,6 +520,18 @@ export class MetaCampaignHierarchyReadService {
       }),
     };
   }
+}
+
+/** One kind is the node's result; two are `mixed`, as in Ads Manager. */
+function toNodeResults(entries: ResultsRow[]): NodeResults {
+  if (entries.length > 1)
+    return { results: null, costPerResult: null, resultType: 'mixed' };
+  const [entry] = entries;
+  return {
+    results: entry.results,
+    costPerResult: entry.cost_per_result,
+    resultType: entry.result_type,
+  };
 }
 
 function metricKey(level: string, externalId: string) {

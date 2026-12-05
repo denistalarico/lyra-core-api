@@ -1,3 +1,5 @@
+import type { ResultType } from '../../../common/analytics-contracts/meta-result-types';
+
 export type MetaCampaignAttentionReason =
   | 'archived'
   | 'budget_exhausted'
@@ -15,6 +17,15 @@ export type MetaCampaignNodeMetrics = {
   clicks: string | null;
   leads: string | null;
   conversions: string | null;
+  /**
+   * AR-13 — Meta only: the node's result as Ads Manager shows it, any kind
+   * (ThruPlays, conversations…) named by `resultType`, with its cost. A
+   * campaign whose ad sets report different kinds is `mixed`, with no number.
+   * Null elsewhere and without a result.
+   */
+  results: string | null;
+  costPerResult: string | null;
+  resultType: ResultType | null;
   hasPartialData: boolean;
 };
 

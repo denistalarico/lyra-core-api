@@ -1,3 +1,4 @@
+import type { ResultType } from '../../../common/analytics-contracts/meta-result-types';
 import type { SocialAdKpis } from '../analytics/social-ad-kpi';
 import type { SocialAdSortDirection } from './social-ad-analytics-campaigns.view';
 
@@ -63,6 +64,8 @@ export type SocialAdAdSetRow = SocialAdKpis & {
   /** AR-12 — the row's results and cost per result; see the overview. */
   results?: string | null;
   costPerResult?: string | null;
+  /** AR-13 — the kind of `results` (ThruPlays, conversations…); see `meta-result-types`. */
+  resultType?: ResultType | null;
   conversions: string;
   conversionValue: string;
   videoViews: string;

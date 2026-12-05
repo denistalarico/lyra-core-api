@@ -35,7 +35,7 @@ verified videoAvgWatchSeconds videoViews views viewsOrganic viewsPaid weekday we
 windowSince windowUntil budget dailyMinor lifetimeMinor remainingMinor schedule startsAt
 stopsAt freshness lastSeenAt providerUpdatedAt attentionReasons hierarchyLastSeenAt
 unassignedAds pagination page limit totalPages filters search feed reel story stories post
-posts selectedAt selectionBasis createdAt campaign
+posts selectedAt selectionBasis createdAt campaign results costPerResult resultType
 `
     .trim()
     .split(/\s+/),

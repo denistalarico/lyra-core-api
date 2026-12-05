@@ -775,7 +775,9 @@ export const SOCIAL_METRIC_CATALOG: MetricDefinition[] = [
     id: "organic_impressions",
     label: "Impressões orgânicas",
     description: "Exibições das publicações não patrocinadas.",
-    channels: [...META_SURFACES, "linkedin"],
+    // AR-13: not on Facebook. Meta retired Page impressions for "Visualizações"
+    // (`page_views`); the column now reads 0 on every Page.
+    channels: ["instagram", "linkedin"],
     format: "integer",
     polarity: "neutral",
     additive: true,
@@ -788,7 +790,9 @@ export const SOCIAL_METRIC_CATALOG: MetricDefinition[] = [
     label: "Alcance orgânico",
     description:
       "Pessoas únicas alcançadas pelas publicações. Disponível por dia; o alcance do período ainda não é medido.",
-    channels: META_SURFACES,
+    // AR-13: Instagram only. Meta retired Page reach (now "Visualizadores",
+    // which the API does not serve); on Facebook the card was always empty.
+    channels: INSTAGRAM_ONLY,
     format: "integer",
     polarity: "higher_is_better",
     additive: false,

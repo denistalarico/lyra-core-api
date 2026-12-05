@@ -276,6 +276,8 @@ function sharedMetricColumns(): TableColumnDefinition[] {
     { id: "linkClicks", label: "Cliques no link", format: "integer", sortKey: null, numeric: true },
     { id: "leads", label: "Leads", format: "integer", sortKey: "leads", numeric: true },
     { id: "conversions", label: "Resultados", format: "integer", sortKey: "conversions", numeric: true },
+    // AR-13: the row's cost per result, beside its result.
+    { id: "costPerResult", label: "CPR", format: "currency", sortKey: null, numeric: true },
     { id: "conversionValue", label: "Valor de conversão", format: "currency", sortKey: null, numeric: true },
     { id: "videoViews", label: "Visualizações de vídeo", format: "integer", sortKey: null, numeric: true },
     { id: "ctr", label: "CTR", format: "percent", sortKey: "ctr", numeric: true },
@@ -482,7 +484,7 @@ export const TABLE_SOURCES: TableSourceDefinition[] = [
       { id: "status", label: "Status", format: "text", sortKey: null, numeric: false },
       ...sharedMetricColumns(),
     ],
-    defaultColumnIds: ["name", "status", "spend", "leads", "cpl", "ctr", "clicks"],
+    defaultColumnIds: ["name", "status", "spend", "conversions", "costPerResult", "ctr", "clicks"],
     defaultSort: { columnId: "spend", direction: "desc" },
   },
   {
@@ -498,7 +500,7 @@ export const TABLE_SOURCES: TableSourceDefinition[] = [
       { id: "objective", label: "Objetivo", format: "text", sortKey: null, numeric: false },
       ...sharedMetricColumns(),
     ],
-    defaultColumnIds: ["name", "status", "spend", "leads", "cpl", "ctr", "clicks"],
+    defaultColumnIds: ["name", "status", "spend", "conversions", "costPerResult", "ctr", "clicks"],
     defaultSort: { columnId: "spend", direction: "desc" },
   },
   {
@@ -516,7 +518,7 @@ export const TABLE_SOURCES: TableSourceDefinition[] = [
       { id: "destinationType", label: "Destino", format: "text", sortKey: null, numeric: false },
       ...sharedMetricColumns(),
     ],
-    defaultColumnIds: ["name", "status", "spend", "leads", "cpl", "ctr", "clicks"],
+    defaultColumnIds: ["name", "status", "spend", "conversions", "costPerResult", "ctr", "clicks"],
     defaultSort: { columnId: "spend", direction: "desc" },
   },
   {
@@ -546,7 +548,7 @@ export const TABLE_SOURCES: TableSourceDefinition[] = [
       { id: "status", label: "Status", format: "text", sortKey: null, numeric: false },
       ...sharedMetricColumns(),
     ],
-    defaultColumnIds: ["creativeId", "name", "status", "spend", "leads", "cpl", "ctr", "clicks"],
+    defaultColumnIds: ["creativeId", "name", "status", "spend", "conversions", "costPerResult", "ctr", "clicks"],
     defaultSort: { columnId: "spend", direction: "desc" },
   },
   {

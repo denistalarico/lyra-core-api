@@ -2230,8 +2230,13 @@ run('Social analytics read against PostgreSQL', () => {
       leads?: string;
       conversions?: string;
       messagingConversations?: string | null;
+      thruplays?: string;
+      actions?: Record<string, string>;
     }) {
       const campaign = input.campaign ? `'${input.campaign}'` : 'NULL';
+      const actions = input.actions
+        ? `'${JSON.stringify({ counts: input.actions, values: {}, mappingVersion: 1 })}'::jsonb`
+        : 'DEFAULT';
       return queryRunner.query(`
         INSERT INTO "social_ad_metrics_daily"
           ("tenant_id", "workspace_id", "connection_id", "provider", "source",
@@ -2239,7 +2244,7 @@ run('Social analytics read against PostgreSQL', () => {
            "metric_date", "account_timezone", "currency", "attribution_setting",
            "spend", "impressions", "reach", "clicks", "link_clicks", "leads",
            "conversions", "conversion_value", "video_views",
-           "messaging_conversations", "is_partial")
+           "messaging_conversations", "thruplays", "actions", "is_partial")
         VALUES (
           '${tenantId}', '${workspaceId}', '${input.connectionId}',
           '${input.provider ?? 'meta_ads'}', 'paid', '${input.level}',
@@ -2247,7 +2252,8 @@ run('Social analytics read against PostgreSQL', () => {
           '${day}', 'America/Sao_Paulo', 'BRL', 'account_default',
           ${input.spend}, 1000, 300, 20, ${input.linkClicks ?? '0'},
           ${input.leads ?? '0'}, ${input.conversions ?? '0'}, 0, 0,
-          ${input.messagingConversations ?? 'NULL'}, false
+          ${input.messagingConversations ?? 'NULL'},
+          ${input.thruplays ?? 'NULL'}, ${actions}, false
         )
       `);
     }
@@ -2508,6 +2514,180 @@ run('Social analytics read against PostgreSQL', () => {
       expect(rows.get('ad_a')?.costPerResult).toBe('4.000000');
       // Unmirrored: campaign D's objective, the leads.
       expect(rows.get('ad_d')?.results).toBe('2.000000');
+    });
+
+    /**
+     * AR-13 — every kind on the rows, named; only the lead kinds on the
+     * cards. Its own connection, so the totals above stay as they are.
+     */
+    describe('kinds of result (AR-13)', () => {
+      const kindsId = randomUUID();
+
+      beforeAll(async () => {
+        await queryRunner.query(`
+          INSERT INTO "social_ad_account_connections"
+            ("id", "tenant_id", "workspace_id", "provider", "external_account_id",
+             "timezone", "currency")
+          VALUES ('${kindsId}', '${tenantId}', '${workspaceId}', 'meta_ads',
+                  'act_results_kinds', 'America/Sao_Paulo', 'BRL')
+        `);
+        // V: one ThruPlay ad set and one conversations ad set — "mixed".
+        await insertCampaignEntity({
+          connectionId: kindsId,
+          externalId: 'cmp_v',
+          name: 'V',
+          objective: 'OUTCOME_ENGAGEMENT',
+        });
+        await insertAdsetEntity({
+          connectionId: kindsId,
+          externalId: 'set_v1',
+          campaignExternalId: 'cmp_v',
+          name: 'V1',
+          optimizationGoal: 'THRUPLAY',
+        });
+        await insertAdsetEntity({
+          connectionId: kindsId,
+          externalId: 'set_v2',
+          campaignExternalId: 'cmp_v',
+          name: 'V2',
+          optimizationGoal: 'CONVERSATIONS',
+        });
+        await insertResultFact({
+          connectionId: kindsId,
+          level: 'adset',
+          adset: 'set_v1',
+          campaign: 'cmp_v',
+          spend: '40.000000',
+          thruplays: '900',
+          messagingConversations: '1',
+        });
+        await insertResultFact({
+          connectionId: kindsId,
+          level: 'adset',
+          adset: 'set_v2',
+          campaign: 'cmp_v',
+          spend: '20.000000',
+          messagingConversations: '5',
+        });
+        // W: post engagement, read from the action counts.
+        await insertCampaignEntity({
+          connectionId: kindsId,
+          externalId: 'cmp_w',
+          name: 'W',
+          objective: 'OUTCOME_ENGAGEMENT',
+        });
+        await insertAdsetEntity({
+          connectionId: kindsId,
+          externalId: 'set_w',
+          campaignExternalId: 'cmp_w',
+          name: 'W1',
+          optimizationGoal: 'POST_ENGAGEMENT',
+        });
+        await insertResultFact({
+          connectionId: kindsId,
+          level: 'adset',
+          adset: 'set_w',
+          campaign: 'cmp_w',
+          spend: '25.000000',
+          actions: { post_engagement: '625.000000', video_view: '612.000000' },
+        });
+        // L: traffic — a result on its row, not a lead on the cards.
+        await insertCampaignEntity({
+          connectionId: kindsId,
+          externalId: 'cmp_l',
+          name: 'L',
+          objective: 'OUTCOME_TRAFFIC',
+        });
+        await insertAdsetEntity({
+          connectionId: kindsId,
+          externalId: 'set_l',
+          campaignExternalId: 'cmp_l',
+          name: 'L1',
+          optimizationGoal: 'LINK_CLICKS',
+        });
+        await insertResultFact({
+          connectionId: kindsId,
+          level: 'adset',
+          adset: 'set_l',
+          campaign: 'cmp_l',
+          spend: '10.000000',
+          linkClicks: '50',
+        });
+        await insertResultFact({
+          connectionId: kindsId,
+          level: 'account',
+          adset: 'act_results_kinds',
+          spend: '95.000000',
+        });
+        for (const id of ['cmp_v', 'cmp_w', 'cmp_l'])
+          await insertCampaignFact({
+            connectionId: kindsId,
+            campaignExternalId: id,
+            metricDate: day,
+          });
+      });
+
+      it('adds up only the lead kinds on the overview and the series', async () => {
+        const overview = await service.overview({
+          ...scope,
+          connectionId: kindsId,
+          since: day,
+          until: day,
+        });
+        // Only set_v2's 5 conversations, at its own 20.
+        expect(overview.current.results).toBe('5.000000');
+        expect(overview.current.costPerResult).toBe('4.000000');
+
+        const series = await service.timeseries({
+          ...scope,
+          connectionId: kindsId,
+          since: day,
+          until: day,
+        });
+        expect(series.points[0].results).toBe('5.000000');
+      });
+
+      it('names the kind of each ad set and campaign', async () => {
+        const sets = await service.adSets({
+          ...scope,
+          connectionId: kindsId,
+          since: day,
+          until: day,
+        });
+        const set = new Map(sets.items.map((item) => [item.externalId, item]));
+        expect(set.get('set_v1')).toMatchObject({
+          results: '900.000000',
+          costPerResult: '0.044444',
+          resultType: 'thruplays',
+        });
+        expect(set.get('set_v2')?.resultType).toBe('messaging_conversations');
+        expect(set.get('set_w')).toMatchObject({
+          results: '625.000000',
+          costPerResult: '0.040000',
+          resultType: 'post_engagement',
+        });
+        expect(set.get('set_l')).toMatchObject({
+          results: '50.000000',
+          resultType: 'link_clicks',
+        });
+
+        const campaigns = await service.campaigns({
+          ...scope,
+          connectionId: kindsId,
+          since: day,
+          until: day,
+        });
+        const campaign = new Map(
+          campaigns.items.map((item) => [item.externalId, item]),
+        );
+        // Two kinds: no number, like Ads Manager.
+        expect(campaign.get('cmp_v')).toMatchObject({
+          results: null,
+          costPerResult: null,
+          resultType: 'mixed',
+        });
+        expect(campaign.get('cmp_w')?.resultType).toBe('post_engagement');
+      });
     });
   });
 });
