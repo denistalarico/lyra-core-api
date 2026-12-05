@@ -164,8 +164,11 @@ export class CrmController {
   @ClientAreaExposed('leadflow_crm')
   @Get('pipelines')
   @RequirePermission('leadflow.crm.records.view.client')
-  listPipelines(@RequestContextData() ctx: RequestContext) {
-    return this.crmService.listPipelines(ctx);
+  async listPipelines(@RequestContextData() ctx: RequestContext) {
+    return this.crmService.withEffectiveBusinessMode(
+      ctx,
+      await this.crmService.listPipelines(ctx),
+    );
   }
 
   @ClientAreaExposed('leadflow_crm')
@@ -181,11 +184,14 @@ export class CrmController {
   @ClientAreaExposed('leadflow_crm')
   @Get('pipelines/:id')
   @RequirePermission('leadflow.crm.records.view.client')
-  getPipeline(
+  async getPipeline(
     @RequestContextData() ctx: RequestContext,
     @Param('id') id: string,
   ) {
-    return this.crmService.getPipeline(ctx, id);
+    return this.crmService.withEffectiveBusinessModeOne(
+      ctx,
+      await this.crmService.getPipeline(ctx, id),
+    );
   }
 
   @ClientAreaExposed('leadflow_crm')

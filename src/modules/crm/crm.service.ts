@@ -144,6 +144,62 @@ export class CrmService {
     return this.pipelinesRepository.save(pipeline);
   }
 
+  /**
+   * 2026-12-05 — a company pipeline left on the default `general` mode answers
+   * with the company's LeadFlow Business Mode (`leadflow_client_settings`, the
+   * single source). The Agency already reads it from the selected context; the
+   * Client Area has no other way to know it and showed every company as
+   * "Agência". Response-only: the entities are copies and are never saved.
+   */
+  async withEffectiveBusinessMode(
+    ctx: RequestContext,
+    list: CrmPipelineEntity[],
+  ): Promise<CrmPipelineEntity[]> {
+    const pending = list.filter(
+      (pipeline) =>
+        pipeline.agencyClientId &&
+        (!pipeline.businessMode || pipeline.businessMode === 'general'),
+    );
+    if (!pending.length) return list;
+    const rows: Array<{
+      agency_client_id: string;
+      company_context_id: string | null;
+      business_mode_key: string;
+    }> = await this.pipelinesRepository.manager.query(
+      `SELECT agency_client_id, company_context_id, business_mode_key
+         FROM leadflow_client_settings
+        WHERE tenant_id = $1 AND workspace_id = $2 AND context_type = 'client'
+          AND agency_client_id = ANY($3::uuid[])`,
+      [
+        this.requireTenantId(ctx),
+        this.requireWorkspaceId(ctx),
+        [...new Set(pending.map((pipeline) => pipeline.agencyClientId))],
+      ],
+    );
+    const modes = new Map(
+      rows.map((row) => [
+        `${row.agency_client_id}|${row.company_context_id ?? ''}`,
+        row.business_mode_key,
+      ]),
+    );
+    const resolve = (pipeline: CrmPipelineEntity) => {
+      if (!pending.includes(pipeline)) return pipeline;
+      const mode = modes.get(
+        `${pipeline.agencyClientId}|${pipeline.companyContextId ?? ''}`,
+      );
+      return mode ? { ...pipeline, businessMode: mode } : pipeline;
+    };
+    return list.map(resolve);
+  }
+
+  async withEffectiveBusinessModeOne(
+    ctx: RequestContext,
+    pipeline: CrmPipelineEntity,
+  ): Promise<CrmPipelineEntity> {
+    const [resolved] = await this.withEffectiveBusinessMode(ctx, [pipeline]);
+    return resolved;
+  }
+
   async getPipeline(
     ctx: RequestContext,
     id: string,

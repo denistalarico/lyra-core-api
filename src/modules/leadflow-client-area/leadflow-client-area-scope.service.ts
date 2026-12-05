@@ -121,6 +121,17 @@ const policyFields: Record<string, readonly string[]> = {
   // OR4: scope never travels in an Orion turn; the selected agent is proved below.
   'POST /orion/turns': ['text', 'surface', 'agentId', 'clientTurnId'],
 };
+/** R2 LeadFlow settings routes a company reaches (see `resolveSettings`). */
+const LEADFLOW_SETTINGS_ROUTES = new Set([
+  'GET /leadflow/business-modes',
+  'GET /leadflow/business-modes/:key',
+  'GET /leadflow/clients/:agencyClientId/settings',
+  'POST /leadflow/clients/:agencyClientId/settings',
+  'PATCH /leadflow/clients/:agencyClientId/settings',
+  'POST /leadflow/clients/:agencyClientId/settings/validate',
+  'POST /leadflow/clients/:agencyClientId/settings/company-context/publish',
+  'GET /leadflow/clients/:agencyClientId/settings/company-context/preview',
+]);
 const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
@@ -142,6 +153,41 @@ export class LeadFlowClientAreaScopeService implements OnModuleInit {
       this.registry.registerScopeResolver(module, (context, key, request) =>
         this.resolve(module, context, key, request),
       );
+    this.registry.registerScopeResolver(
+      'leadflow_agents',
+      (context, _key, request) =>
+        Promise.resolve(this.resolveSettings(context, request)),
+    );
+  }
+  /**
+   * 2026-12-05 — "Seu agente" and "Apps e integrações" (R2) on the Client
+   * Area: the company's own LeadFlow settings row, for the Agents Manager
+   * (the company Owner always holds it). The browser knows only the company
+   * id, so it travels as `:agencyClientId`; it is swapped here for the
+   * company's real Agency Client (the controller already reads the managed
+   * context). The agency's own settings (`/leadflow/agency/settings`) and the
+   * client catalog routes never resolve for a company.
+   */
+  resolveSettings(context: ClientAreaContext, request: PermissionScopeRequest) {
+    const path = (request.routePath ?? '').replace(/^\/api(?=\/)/, '');
+    if (!LEADFLOW_SETTINGS_ROUTES.has(`${request.method} ${path}`)) return null;
+    if (context.memberAccess?.leadflow_agents?.level !== 'manager') return null;
+    const params = (request.params ?? {}) as Record<string, unknown>;
+    if ('agencyClientId' in params) {
+      if (
+        params.agencyClientId !== context.companyContextId &&
+        params.agencyClientId !== context.agencyClientId
+      )
+        return null;
+      params.agencyClientId = context.agencyClientId;
+    }
+    return {
+      tenantId: context.tenantId,
+      workspaceId: context.workspaceId,
+      agencyClientId: context.agencyClientId,
+      companyContextId: context.companyContextId,
+      createdById: context.userId,
+    };
   }
   async resolve(
     module: ClientAreaModuleKey,

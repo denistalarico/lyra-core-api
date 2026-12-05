@@ -132,6 +132,11 @@ function projectLeadFlowPermissions(
           // CA11.1: only the exposed binding route carries this key; the scope adapter
           // requires an explicit company channel and agent (never the workspace sweep).
           grant('leadflow.channels.channel.update.admin', ['POST']),
+          // 2026-12-05 (R2): the company's own LeadFlow settings row ("Seu
+          // agente", "Apps e integrações"). POST view = `settings/validate`.
+          // `resolveSettings` admits only the company's settings routes.
+          grant('leadflow.settings.general.view.admin', [...read, 'POST']),
+          grant('leadflow.settings.general.update.admin', ['POST', 'PATCH']),
         ];
   }
   return [];
