@@ -1,4 +1,7 @@
-import { resolveAgentRolePolicy } from '../../leadflow-agents/catalog/agent-role-policy.catalog';
+import {
+  resolveAgentRolePolicy,
+  type AgentRolePolicy,
+} from '../../leadflow-agents/catalog/agent-role-policy.catalog';
 import { getCatalogConversationPlaybook } from '../../leadflow-settings/catalog/business-mode-templates.catalog';
 import type { LeadFlowBusinessModeTemplateEntity } from '../../leadflow-settings/entities/leadflow-business-mode-template.entity';
 import {
@@ -12,16 +15,37 @@ import {
  * cannot drift from what a real conversation sends to the model.
  */
 
-/** The persisted playbook wins only when it is at least as new as the catalog's. */
+/**
+ * The Business Mode playbook as this agent's role runs it. The persisted
+ * playbook wins only when it is at least as new as the catalog's; the role then
+ * decides when a CTA becomes mandatory (a support agent is never forced to
+ * pitch). The same object feeds the prompt and `assertDecision`, so the model
+ * is told exactly the rule it is held to.
+ */
 export function selectConversationPlaybook(
   template: LeadFlowBusinessModeTemplateEntity | null,
   businessMode: string,
+  agentType: string | null | undefined,
 ): ConversationPlaybook | null {
   const persisted = readConversationPlaybook(template?.metadata);
   const catalog = getCatalogConversationPlaybook(businessMode);
-  return persisted && persisted.version >= (catalog?.version ?? 0)
-    ? persisted
-    : (catalog ?? persisted);
+  const playbook =
+    persisted && persisted.version >= (catalog?.version ?? 0)
+      ? persisted
+      : (catalog ?? persisted);
+  return playbookForRole(playbook, resolveAgentRolePolicy(agentType));
+}
+
+export function playbookForRole(
+  playbook: ConversationPlaybook | null,
+  rolePolicy: AgentRolePolicy,
+): ConversationPlaybook | null {
+  const required = rolePolicy.ctaPolicy.requiredAfterReplies;
+  if (!playbook || required === 'playbook') return playbook;
+  return {
+    ...playbook,
+    ctaPolicy: { ...playbook.ctaPolicy, maxAgentRepliesWithoutCta: required },
+  };
 }
 
 /**

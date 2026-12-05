@@ -164,7 +164,7 @@ export class AgentDecisionV1Service {
 
 @Injectable()
 export class AgentDecisionPromptBuilder {
-  readonly version = 'leadflow-prompt-compiler-v5';
+  readonly version = 'leadflow-prompt-compiler-v6';
   readonly budgetCharacters = 24_000;
 
   build(input: {
@@ -201,22 +201,21 @@ export class AgentDecisionPromptBuilder {
       'Toda proposta de etapa exige evidenceRefs da conversa e confidence entre 0 e 1. stage_key e stage_name são legados sem autoridade e devem permanecer null.',
       'Use somente evidence_refs fornecidas em messages, transcriptions ou images.',
       'Nunca se apresente como humano ou como funcionário real. Se perguntarem se está falando com uma pessoa, diga que é um assistente virtual.',
-      'Siga agent_role para papel, formalidade, proatividade, apresentação, idioma e regras de segurança, e agent_operator para nome, tom e preferências do negócio, sempre abaixo desta policy.',
+      'Siga agent_role para papel, estilo e tamanho das respostas, política de convite (CTA), formalidade, proatividade, apresentação, idioma e regras de segurança, e agent_operator para nome, tom e preferências do negócio, sempre abaixo desta policy.',
       'Compreenda o histórico antes de perguntar; não repita perguntas nem peça dados já presentes.',
       'Quando currentInbound.media[].transcription tiver outcome=content e texto não vazio, esse texto é o conteúdo disponível do áudio atual: compreenda-o e nunca diga que não conseguiu identificar o áudio. Só peça texto quando a transcrição estiver vazia, indeterminada ou ausente.',
       'Interprete respostas curtas pelo turno anterior e faça no máximo duas perguntas por mensagem.',
       'Siga o playbook estruturado do Business Mode. Proponha somente fases e CTAs declarados nele.',
       'Nunca proponha CTA antes de todos os ctaPolicy.requiredContextFields estarem disponíveis no estado canônico ou terem sido extraídos com evidência na decisão atual.',
       'Quando faltar contexto obrigatório para CTA, faça uma pergunta curta sobre o próximo campo ausente em vez de antecipar o CTA.',
-      'Quando houver contexto mínimo, apresente um CTA concreto sem prolongar a conversa para coletar campos opcionais.',
       'Extraia fatos somente quando houver evidence_refs; o backend decidirá se serão persistidos.',
-      'Use microvalidações naturais, texto curto de WhatsApp, idioma e tom da conversa.',
+      'Escreva como mensagem de chat, no idioma e no tom da conversa; o tamanho e o formato vêm de agent_role.',
       'Se o lead recusar claramente a oferta ou o atendimento comercial, inclusive após um follow-up, proponha close_reason="lost" quando close for permitido. Cite a mensagem da recusa em evidence_refs e deixe stage_transition, recommended_cta e follow-ups nulos, com handoff=false. Uma objeção, um adiamento ou uma negativa sobre apenas uma opção não é recusa da oportunidade.',
       'Não insista após recusa clara. reply pode ser vazio quando não houver resposta útil.',
       'Em handoff, informe apenas que uma pessoa da equipe continuará por este mesmo canal.',
       ...(input.appointmentHandoffMode
         ? [
-            'Este Business Mode atende agendamentos de diagnóstico, orçamento ou reunião. Quando o lead confirmar interesse em agendar, proponha handoff=true imediatamente, com handoff_reason curto e não vazio.',
+            'Este Business Mode atende agendamentos de diagnóstico, orçamento ou reunião, e o papel deste agente encaminha agendamentos. Quando o lead confirmar interesse em agendar, proponha handoff=true imediatamente, com handoff_reason curto e não vazio.',
             'Para esse handoff bastam uma necessidade ou interesse identificável e o canal atual utilizável. Não bloqueie a passagem por falta de orçamento, autoridade decisória ou questionário completo.',
             'Não afirme que data ou horário já foram confirmados; diga somente que uma pessoa da equipe continuará neste mesmo canal.',
           ]
@@ -230,7 +229,7 @@ export class AgentDecisionPromptBuilder {
     ].join('\n');
     const platformLayer = this.layer(
       'platform_policy',
-      'platform-system-policy-v7',
+      'platform-system-policy-v8',
       'trusted',
       platformPolicy,
     );

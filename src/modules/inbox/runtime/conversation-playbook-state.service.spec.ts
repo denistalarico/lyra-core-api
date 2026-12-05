@@ -147,6 +147,29 @@ describe('ConversationPlaybookStateService', () => {
     ).toThrow('decision_playbook_too_many_questions');
   });
 
+  it('never requires a CTA when the agent role disables it', () => {
+    const facts = {
+      lead_name: {
+        value: 'Lead Sintético',
+        evidenceRefs: ['channel:profile_name'],
+        confidence: 1,
+      },
+    };
+    const roleAdjusted = {
+      ...playbook,
+      ctaPolicy: { ...playbook.ctaPolicy, maxAgentRepliesWithoutCta: null },
+    };
+    expect(() =>
+      new ConversationPlaybookStateService().assertDecision({
+        previous: null,
+        playbook: roleAdjusted,
+        decision: decision({ recommended_cta: null }),
+        priorAgentReplies: 12,
+        canonicalFacts: facts,
+      }),
+    ).not.toThrow();
+  });
+
   it('rejects an agency CTA until name, niche and paid ads history are known', () => {
     const service = new ConversationPlaybookStateService();
 

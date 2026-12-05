@@ -170,7 +170,7 @@ export function decisionRepairInstruction(
       );
       if (
         playbookDetails.priorAgentReplies !== undefined &&
-        playbookDetails.maxAgentRepliesWithoutCta !== undefined &&
+        playbookDetails.maxAgentRepliesWithoutCta != null &&
         playbookDetails.priorAgentReplies >=
           playbookDetails.maxAgentRepliesWithoutCta
       ) {
@@ -544,6 +544,7 @@ export class InboxAgentRuntimeService {
       const conversationPlaybook = selectConversationPlaybook(
         businessModeTemplate,
         effectiveBusinessMode,
+        agent.type,
       );
       const canonicalFacts = canonicalConversationFacts({
         conversationTitle: conversation.title,
@@ -585,7 +586,7 @@ export class InboxAgentRuntimeService {
               opportunity,
             )
           : null;
-      const { roleAllows, allowedActions } = resolveDecisionActions(
+      const { rolePolicy, roleAllows, allowedActions } = resolveDecisionActions(
         agent.type,
         Boolean(stageTransitionCatalog?.capabilities.canProposeStageTransition),
       );
@@ -651,7 +652,9 @@ export class InboxAgentRuntimeService {
           (message) =>
             message.direction === 'outbound' && message.senderType === 'agent',
         ),
-        appointmentHandoffMode: isAppointmentHandoffMode(businessModeTemplate),
+        appointmentHandoffMode:
+          rolePolicy.appointmentHandoff &&
+          isAppointmentHandoffMode(businessModeTemplate),
         conversationProgress: {
           ...(currentProgress ?? {}),
           canonicalFacts,

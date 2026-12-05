@@ -104,8 +104,12 @@ export function compileAgentRoleLayer(
 ): string {
   const role = resolveAgentRolePolicy(profile.type);
   const behavior = profile.behavior;
+  const style = role.conversationStyle;
+  const cta = role.ctaPolicy;
   const lines = [
     `Papel do agente: ${role.roleTitle}. Objetivo: ${role.objective}`,
+    `Estilo: ${style.guidance} Mire em até ~${style.replyChars} caracteres por resposta e ${style.questionsPerMessage === 1 ? 'faça uma pergunta por vez' : 'no máximo duas perguntas'}.`,
+    `Convite (CTA): ${cta.guidance}${typeof cta.requiredAfterReplies === 'number' ? ` Depois de ${cta.requiredAfterReplies} respostas suas, com o contexto mínimo disponível, a decisão precisa trazer recommended_cta.` : ''}`,
   ];
   const formality = FORMALITY[String(behavior.formality)];
   if (formality) lines.push(formality);

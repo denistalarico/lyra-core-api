@@ -38,7 +38,8 @@ export type ConversationPlaybook = {
     allowed: string[];
     minimumContextFields: number;
     requiredContextFields?: string[];
-    maxAgentRepliesWithoutCta: number;
+    /** null: the acting agent's role never requires a CTA (support, orders). */
+    maxAgentRepliesWithoutCta: number | null;
     requiresOperationalCapability: Record<string, string>;
   };
   handoffRules: Array<{ key: string; condition: string }>;

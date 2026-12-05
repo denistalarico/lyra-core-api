@@ -90,7 +90,11 @@ export class InboxAgentSimulationService {
           .getOne()
       : null;
     const businessMode = settings?.businessModeKey ?? agent.businessModeKey;
-    const playbook = selectConversationPlaybook(template, businessMode);
+    const playbook = selectConversationPlaybook(
+      template,
+      businessMode,
+      agent.type,
+    );
     const operationalRules = settings
       ? projectLeadFlowOperationalRules(
           await this.dataSource
@@ -115,7 +119,7 @@ export class InboxAgentSimulationService {
         ? canonicalFacts.lead_name.value
         : null;
     // No opportunity exists in a simulation, so no stage transition catalog.
-    const { roleAllows, allowedActions } = resolveDecisionActions(
+    const { rolePolicy, roleAllows, allowedActions } = resolveDecisionActions(
       agent.type,
       false,
     );
@@ -159,7 +163,8 @@ export class InboxAgentSimulationService {
       ),
       businessModeVersion: template?.version ?? 1,
       firstAgentReply: priorAgentReplies === 0,
-      appointmentHandoffMode: isAppointmentHandoffMode(template),
+      appointmentHandoffMode:
+        rolePolicy.appointmentHandoff && isAppointmentHandoffMode(template),
       conversationProgress: { canonicalFacts },
       agent: agentPromptProfileFrom({ snapshot: contract, agent }),
       agentProfileVersion: 0,

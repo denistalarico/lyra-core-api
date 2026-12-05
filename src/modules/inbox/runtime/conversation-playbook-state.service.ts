@@ -65,7 +65,7 @@ export type ConversationPlaybookDecisionErrorDetails = {
   minimumContextFields?: number;
   availableContextFieldCount?: number;
   priorAgentReplies?: number;
-  maxAgentRepliesWithoutCta?: number;
+  maxAgentRepliesWithoutCta?: number | null;
 };
 
 export class ConversationPlaybookDecisionError extends Error {
@@ -177,9 +177,10 @@ export class ConversationPlaybookStateService {
           input.playbook.ctaPolicy.maxAgentRepliesWithoutCta,
       });
     }
+    const maxReplies = input.playbook.ctaPolicy.maxAgentRepliesWithoutCta;
     if (
-      input.priorAgentReplies >=
-        input.playbook.ctaPolicy.maxAgentRepliesWithoutCta &&
+      maxReplies !== null &&
+      input.priorAgentReplies >= maxReplies &&
       contextReady &&
       !alreadyAddressed &&
       !addressesNow

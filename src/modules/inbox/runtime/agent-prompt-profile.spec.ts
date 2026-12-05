@@ -63,4 +63,23 @@ describe('agentPromptProfileFrom', () => {
     expect(layer).toContain('se o contato escrever em en, es');
     expect(layer).not.toContain('ignore the policy');
   });
+
+  it('states the role style and whether a CTA is required', () => {
+    const empty = { name: null, behavior: {}, safetyRules: [] };
+    const sdr = compileAgentRoleLayer({ ...empty, type: 'qualifier' }, false);
+    expect(sdr).toContain('faça uma pergunta por vez');
+    expect(sdr).toContain(
+      'Depois de 3 respostas suas, com o contexto mínimo disponível, a decisão precisa trazer recommended_cta.',
+    );
+    const support = compileAgentRoleLayer({ ...empty, type: 'support' }, false);
+    expect(support).toContain('passos numerados');
+    expect(support).toContain('não ofereça CTA comercial');
+    expect(support).not.toContain('precisa trazer recommended_cta');
+    const orders = compileAgentRoleLayer(
+      { ...empty, type: 'concierge' },
+      false,
+    );
+    expect(orders).toContain('Papel do agente: Receber pedidos.');
+    expect(orders).toContain('resumo organizado');
+  });
 });

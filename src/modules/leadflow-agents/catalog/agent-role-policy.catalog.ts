@@ -39,6 +39,33 @@ export interface AgentRolePolicy {
   objective: string;
   allowedDecisionActions: readonly AgentDecisionActionType[];
   canProposeStageTransition: boolean;
+  /** How replies are shaped. Compiled into the trusted `agent_role` layer. */
+  conversationStyle: AgentConversationStyle;
+  ctaPolicy: AgentCtaPolicy;
+  /**
+   * Whether a confirmed interest in scheduling hands the conversation off at
+   * once. It only applies where the Business Mode also schedules (diagnosis,
+   * quote, meeting); a support or order-taking agent answers instead.
+   */
+  appointmentHandoff: boolean;
+}
+
+export interface AgentConversationStyle {
+  /** Soft target for one reply, in characters. Not enforced by the backend. */
+  replyChars: number;
+  /** Questions per message the role aims for; the backend hard limit is 2. */
+  questionsPerMessage: 1 | 2;
+  guidance: string;
+}
+
+export interface AgentCtaPolicy {
+  /**
+   * Agent replies after which, with the minimum context available, the
+   * decision must carry a CTA. `null`: never required for this role.
+   * `'playbook'`: the Business Mode playbook decides (custom agents).
+   */
+  requiredAfterReplies: number | null | 'playbook';
+  guidance: string;
 }
 
 // Every role may summarise, set urgency, tag, extract facts and hand off — these
@@ -58,6 +85,11 @@ function policy(
   roleTitle: string,
   objective: string,
   commercialActions: readonly AgentDecisionActionType[],
+  conversation: {
+    style: AgentConversationStyle;
+    cta: AgentCtaPolicy;
+    appointmentHandoff: boolean;
+  },
 ): AgentRolePolicy {
   const allowedDecisionActions = [
     ...BASE_ACTIONS,
@@ -69,6 +101,9 @@ function policy(
     objective,
     allowedDecisionActions,
     canProposeStageTransition: allowedDecisionActions.includes('set_stage'),
+    conversationStyle: conversation.style,
+    ctaPolicy: conversation.cta,
+    appointmentHandoff: conversation.appointmentHandoff,
   };
 }
 
@@ -78,44 +113,145 @@ export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
     'Recepção',
     'Receber, entender a intenção inicial e direcionar o contato.',
     [],
+    {
+      style: {
+        replyChars: 300,
+        questionsPerMessage: 1,
+        guidance:
+          'respostas curtas e acolhedoras; entenda o que a pessoa procura e direcione, sem conduzir venda nem qualificação longa.',
+      },
+      cta: {
+        requiredAfterReplies: null,
+        guidance:
+          'não é obrigatório apresentar CTA; quando a intenção estiver clara, ofereça o próximo passo ou proponha handoff.',
+      },
+      appointmentHandoff: true,
+    },
   ),
   [LeadFlowAgentType.Qualifier]: policy(
     LeadFlowAgentType.Qualifier,
     'SDR',
     'Qualificar fit, urgência e contexto e avançar o lead no funil.',
     ['set_stage', 'set_service', 'close'],
+    {
+      style: {
+        replyChars: 350,
+        questionsPerMessage: 1,
+        guidance:
+          'texto curto de WhatsApp, com microvalidações naturais; pergunte pelo próximo campo essencial ausente.',
+      },
+      cta: {
+        requiredAfterReplies: 3,
+        guidance:
+          'quando houver contexto mínimo, apresente um CTA concreto sem prolongar a conversa para coletar campos opcionais.',
+      },
+      appointmentHandoff: true,
+    },
   ),
   [LeadFlowAgentType.Scheduler]: policy(
     LeadFlowAgentType.Scheduler,
     'Agendamento',
     'Conduzir o lead até um agendamento confirmado.',
     ['set_stage'],
+    {
+      style: {
+        replyChars: 350,
+        questionsPerMessage: 1,
+        guidance:
+          'respostas curtas e práticas, focadas em levar ao agendamento.',
+      },
+      cta: {
+        requiredAfterReplies: 2,
+        guidance:
+          'convide para agendar assim que houver contexto mínimo; não prolongue a conversa.',
+      },
+      appointmentHandoff: true,
+    },
   ),
   [LeadFlowAgentType.Sales]: policy(
     LeadFlowAgentType.Sales,
     'Closer',
     'Conduzir a venda consultiva, endereçar objeções e levar ao fechamento.',
     ['set_stage', 'set_service', 'close'],
+    {
+      style: {
+        replyChars: 500,
+        questionsPerMessage: 2,
+        guidance:
+          'respostas de tamanho médio; explique valor e trate objeções com base no contexto da empresa, sem pressão indevida.',
+      },
+      cta: {
+        requiredAfterReplies: 4,
+        guidance:
+          'com contexto mínimo e as objeções tratadas, apresente um CTA concreto de avanço ou fechamento.',
+      },
+      appointmentHandoff: true,
+    },
   ),
   [LeadFlowAgentType.Support]: policy(
     LeadFlowAgentType.Support,
     'Suporte',
     'Responder dúvidas e resolver pedidos simples, escalando quando necessário.',
     [],
+    {
+      style: {
+        replyChars: 900,
+        questionsPerMessage: 2,
+        guidance:
+          'respostas completas e claras; para procedimentos, use passos numerados curtos e confirme se a dúvida foi resolvida.',
+      },
+      cta: {
+        requiredAfterReplies: null,
+        guidance:
+          'não ofereça CTA comercial por iniciativa própria; o objetivo é resolver. Se não conseguir resolver depois de duas tentativas, proponha handoff.',
+      },
+      appointmentHandoff: false,
+    },
   ),
+  // Operator-facing name is "Receber pedidos"; the enum keeps `concierge` so no
+  // stored agent changes type.
   [LeadFlowAgentType.Concierge]: policy(
     LeadFlowAgentType.Concierge,
-    'Concierge',
-    'Acolher, orientar e encaminhar o contato ao destino certo.',
+    'Receber pedidos',
+    'Registrar pedidos e solicitações com todas as informações necessárias, confirmar um resumo com o cliente e passar para a equipe.',
     [],
+    {
+      style: {
+        replyChars: 500,
+        questionsPerMessage: 1,
+        guidance:
+          'colete as informações do pedido uma de cada vez, na ordem do playbook; com tudo em mãos, envie um resumo organizado (até ~900 caracteres) e peça confirmação.',
+      },
+      cta: {
+        requiredAfterReplies: null,
+        guidance:
+          'não force CTA; depois que o cliente confirmar o resumo, proponha handoff para a equipe dar sequência, sem prometer prazo que não esteja no contexto.',
+      },
+      appointmentHandoff: false,
+    },
   ),
   // A custom agent has no fixed archetype; it is developer-configured, so the
-  // policy stays permissive (every action) rather than second-guessing it.
+  // policy stays permissive (every action) rather than second-guessing it, and
+  // the CTA requirement stays the Business Mode playbook's.
   [LeadFlowAgentType.Custom]: policy(
     LeadFlowAgentType.Custom,
     'Personalizado',
     'Objetivo definido pela configuração do agente.',
     ['set_stage', 'set_service', 'close'],
+    {
+      style: {
+        replyChars: 500,
+        questionsPerMessage: 2,
+        guidance:
+          'texto de chat claro e direto, no tamanho que a pergunta pede.',
+      },
+      cta: {
+        requiredAfterReplies: 'playbook',
+        guidance:
+          'quando houver contexto mínimo, apresente um CTA concreto sem prolongar a conversa.',
+      },
+      appointmentHandoff: true,
+    },
   ),
 };
 
