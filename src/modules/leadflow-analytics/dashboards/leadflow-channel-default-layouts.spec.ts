@@ -1,7 +1,4 @@
-import {
-  DEFAULT_DASHBOARD_NAME,
-  defaultLeadFlowLayout,
-} from './leadflow-analytics-dashboards.service';
+import { defaultLeadFlowLayout } from './leadflow-analytics-dashboards.service';
 import {
   leadFlowChannelDefaultLayout,
   leadFlowOverviewDefaultLayout,
@@ -12,8 +9,7 @@ import {
 } from './dashboard-layout.contract';
 
 describe('LeadFlow channel default layouts', () => {
-  it('keeps the dashboard tab named Visão Geral and the KPI section named Resumo', () => {
-    expect(DEFAULT_DASHBOARD_NAME).toBe('Visão Geral');
+  it('keeps the KPI section named Resumo', () => {
     expect(defaultLeadFlowLayout(['overview']).sections[0].title).toBe(
       'Resumo',
     );

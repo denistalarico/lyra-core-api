@@ -101,11 +101,13 @@ run('CA-AN1 Client Area Analytics scope (Agency test only)', () => {
       const names = async (
         scope: CompanyAwareScope,
         clientAreaUserId: string | null,
-      ) =>
-        (await service.list(scope, null, { clientAreaUserId }))
-          .filter((view) => !view.isDefault && !view.channelKey)
+      ) => {
+        const views: { name: string; ownedByMe: boolean }[] =
+          await service.list(scope, { clientAreaUserId });
+        return views
           .map((view) => `${view.name}${view.ownedByMe ? ' (meu)' : ''}`)
           .sort();
+      };
 
       expect(await names(a, ownerA)).toEqual(['Privado', 'Privado (meu)']);
       expect(await names(a, ownerB)).toEqual(['Privado', 'Privado (meu)']);

@@ -89,7 +89,7 @@ describe.each(products)(
       const { service, repository } = setup(
         row({ clientAreaOwnerUserId: ownerA }),
       );
-      await service.list(scope, null);
+      await service.list(scope);
       const agencyWhere = (
         repository.find.mock.calls.at(-1) as [{ where: unknown[] }]
       )[0].where;
@@ -98,7 +98,7 @@ describe.each(products)(
         (agencyWhere[0] as Record<string, unknown>).clientAreaOwnerUserId,
       ).toBeInstanceOf(IsNull().constructor);
 
-      const views = await service.list(scope, ownerA, client);
+      const views = await service.list(scope, client);
       const clientWhere = (
         repository.find.mock.calls.at(-1) as [{ where: unknown[] }]
       )[0].where as Record<string, unknown>[];

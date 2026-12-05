@@ -75,7 +75,6 @@ export class SocialAnalyticsDashboardsController {
   ) {
     const items = await this.service.list(
       resolveCompanyAwareScope(ctx),
-      ctx.userId ?? null,
       analyticsDashboardPrincipal(request),
     );
 

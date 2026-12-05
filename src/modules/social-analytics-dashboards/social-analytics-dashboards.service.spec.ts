@@ -6,17 +6,10 @@ import {
   DASHBOARD_LAYOUT_VERSION,
   parseDashboardLayout,
 } from './dashboard-layout.contract';
-import {
-  SOCIAL_CHANNEL_DEFAULT_SECTIONS,
-  socialChannelDefaultLayout,
-  type SocialChannelDefaultId,
-} from './defaults/social-channel-default-layouts';
+import { SOCIAL_CHANNEL_DEFAULT_SECTIONS } from './defaults/social-channel-default-layouts';
 import { socialOverviewDefaultLayout } from './defaults/social-overview-default-layout';
 import type { SocialAnalyticsDashboardEntity } from './entities';
-import {
-  SEEDED_CHANNEL_DASHBOARDS,
-  SocialAnalyticsDashboardsService,
-} from './social-analytics-dashboards.service';
+import { SocialAnalyticsDashboardsService } from './social-analytics-dashboards.service';
 
 const scope: CompanyAwareScope = {
   tenantId: '10000000-0000-4000-8000-000000000001',
@@ -146,24 +139,12 @@ describe('SocialAnalyticsDashboardsService', () => {
       repository.save.mockRejectedValueOnce(violation);
 
       await expect(
-        service.update(scope, existing.id, { name: 'Visão Geral' }),
+        service.update(scope, existing.id, { name: 'Já usado' }),
       ).rejects.toBeInstanceOf(ConflictException);
     });
   });
 
   describe('remove', () => {
-    it('refuses to delete the built-in dashboard', async () => {
-      // The frontend routes to it whenever nothing else is selected, and the
-      // next read would seed it straight back.
-      const builtIn = dashboard({ isDefault: true, name: 'Visão Geral' });
-      const { service, repository } = buildService([builtIn]);
-
-      await expect(service.remove(scope, builtIn.id)).rejects.toBeInstanceOf(
-        BadRequestException,
-      );
-      expect(repository.remove).not.toHaveBeenCalled();
-    });
-
     it('deletes a saved one', async () => {
       const saved = dashboard();
       const { service, repository } = buildService([saved]);
@@ -233,7 +214,7 @@ describe('SocialAnalyticsDashboardsService', () => {
       expect(() => parseDashboardLayout(layout)).not.toThrow();
     });
 
-    it('never creates a second default', async () => {
+    it('never creates a default row', async () => {
       const { service, repository } = buildService([]);
 
       await service.create(scope, null, {
@@ -249,23 +230,18 @@ describe('SocialAnalyticsDashboardsService', () => {
     it('queries with IsNull for an agency-scoped context', async () => {
       // A plain `null` in a TypeORM `where` is not `IS NULL`, and would make
       // the agency's own dashboards invisible to the agency.
-      const { service, repository } = buildService([
-        dashboard({ isDefault: true }),
-      ]);
+      const { service, repository } = buildService([]);
 
-      await service.list(
-        {
-          ...scope,
-          agencyClientId: null,
-          companyContextId: null,
-        },
-        null,
-      );
+      await service.list({
+        ...scope,
+        agencyClientId: null,
+        companyContextId: null,
+      });
 
       const [options] = repository.find.mock.calls[0] as [
-        { where: Record<string, unknown> },
+        { where: Record<string, unknown>[] },
       ];
-      const where = options.where;
+      const [where] = options.where;
 
       expect(where.agencyClientId).toBeInstanceOf(IsNull().constructor);
       expect(where.companyContextId).toBeInstanceOf(IsNull().constructor);
@@ -274,250 +250,21 @@ describe('SocialAnalyticsDashboardsService', () => {
   });
 
   describe('list', () => {
-    it('seeds the built-in dashboard when the context has none', async () => {
-      const { service, repository } = buildService([]);
-      repository.findOne.mockResolvedValue(null);
+    it('reads only reports and seeds nothing (D-AR-6)', async () => {
+      const { service, repository } = buildService([dashboard()]);
 
-      await service.list(scope, null);
+      const listed = await service.list(scope);
 
-      const seeded = repository.save.mock.calls[0][0];
-
-      expect(seeded.isDefault).toBe(true);
-      expect(seeded.name).toBe('Visão Geral');
-      expect(seeded.companyContextId).toBe(scope.companyContextId);
-    });
-
-    it('survives losing the race to seed it', async () => {
-      // Two operators opening Analytics at once both see no default and both
-      // insert; the partial unique index makes the loser's insert fail, and
-      // that must not surface as an error.
-      const { service, repository } = buildService([]);
-      repository.findOne.mockResolvedValue(null);
-
-      const violation = new QueryFailedError('', [], new Error('duplicate'));
-      (violation as QueryFailedError & { code?: string }).code = '23505';
-      repository.save.mockRejectedValueOnce(violation);
-
-      await expect(service.list(scope, null)).resolves.toEqual([]);
-    });
-
-    it('does not seed when everything already exists', async () => {
-      const rows = [
-        dashboard({ isDefault: true, name: 'Visão Geral' }),
-        ...SEEDED_CHANNEL_DASHBOARDS.map((entry, index) =>
-          dashboard({
-            id: `4000000a-0000-4000-8000-00000000000${index}`,
-            name: entry.name,
-            channelKey: entry.channel,
-            channels: [entry.channel],
-          }),
-        ),
+      const [options] = repository.find.mock.calls[0] as [
+        { where: Record<string, unknown>[]; order: unknown },
       ];
-      const { service, repository } = buildService(rows);
-      repository.findOne.mockResolvedValue(rows[0]);
-
-      await service.list(scope, null);
-
-      expect(repository.save).not.toHaveBeenCalled();
-    });
-
-    it('seeds one editable screen per integrated channel', async () => {
-      // The channel tabs are screens of their own, not a filter over whichever
-      // dashboard is open. Each is a row so it can hold its own layout.
-      const { service, repository } = buildService([]);
-      repository.findOne.mockResolvedValue(null);
-
-      await service.list(scope, null);
-
-      const seededChannels = repository.save.mock.calls
-        .map(([entity]) => entity.channelKey)
-        .filter(Boolean);
-
-      expect(seededChannels).toEqual([
-        'facebook',
-        'instagram',
-        'meta_ads',
-        'google_ads',
-        'linkedin_ads',
-        'tiktok_ads',
-        'ga4',
-        'youtube',
-        'tiktok',
-        'linkedin',
-        'threads',
-      ]);
-    });
-
-    it('seeds each channel screen with its frozen default layout', async () => {
-      // SO-DEF1: a new scope's channel screens start as the Visão Geral
-      // sections of 2026-10-26, ids included, not as empty blocks.
-      const { service, repository } = buildService([]);
-      repository.findOne.mockResolvedValue(null);
-
-      await service.list(scope, null);
-
-      const seeded = repository.save.mock.calls
-        .map(([entity]) => entity)
-        .filter((entity) => entity.channelKey);
-
-      expect(seeded).toHaveLength(SEEDED_CHANNEL_DASHBOARDS.length);
-      for (const entity of seeded) {
-        const channel = entity.channelKey as SocialChannelDefaultId;
-        expect(entity.layout).toEqual(socialChannelDefaultLayout(channel));
-        expect(entity.layout.sections[0].id).toBe(`section-${channel}`);
-        expect(entity.layout.sections[0]).not.toBe(
-          SOCIAL_CHANNEL_DEFAULT_SECTIONS[channel],
-        );
+      for (const where of options.where) {
+        expect(where.isDefault).toBe(false);
+        expect(where.channelKey).toBeInstanceOf(IsNull().constructor);
       }
-
-      // Visão Geral uses the configured product snapshot only at creation.
-      const overview = repository.save.mock.calls
-        .map(([entity]) => entity)
-        .find((entity) => entity.isDefault);
-      expect(overview?.layout).toEqual(socialOverviewDefaultLayout());
-    });
-
-    it('does not promote an operator-made dashboard into a channel screen', async () => {
-      // A dashboard the operator called "Facebook", or any single-channel one
-      // they built, must keep its name and stay deletable. The distinction is
-      // the column, never the name or the channel list.
-      const handMade = dashboard({
-        name: 'Facebook',
-        channelKey: null,
-        channels: ['facebook'],
-      });
-      const { service, repository } = buildService([
-        dashboard({ isDefault: true, name: 'Visão Geral' }),
-        handMade,
-      ]);
-      repository.findOne.mockResolvedValue(null);
-
-      const listed = await service.list(scope, null);
-
-      expect(
-        listed.find((item) => item.id === handMade.id)?.channelKey,
-      ).toBeNull();
-    });
-
-    it('orders the strip: Visão Geral, the channels, then the rest', async () => {
-      // Seeding races in a fresh scope, so creation order would let two
-      // operators see differently ordered tabs for the same context.
-      const rows = [
-        dashboard({ id: 'r-custom', name: 'Meu painel' }),
-        dashboard({
-          id: 'r-meta',
-          name: 'Meta Ads',
-          channelKey: 'meta_ads',
-          channels: ['meta_ads'],
-        }),
-        dashboard({ id: 'r-default', isDefault: true, name: 'Visão Geral' }),
-        dashboard({
-          id: 'r-face',
-          name: 'Facebook',
-          channelKey: 'facebook',
-          channels: ['facebook'],
-        }),
-      ];
-      const { service, repository } = buildService(rows);
-      repository.findOne.mockResolvedValue(rows[2]);
-
-      const listed = await service.list(scope, null);
-
-      expect(listed.map((item) => item.id)).toEqual([
-        'r-default',
-        'r-face',
-        'r-meta',
-        'r-custom',
-      ]);
-    });
-
-    it('keeps listing when a channel name is already taken', async () => {
-      // The operator owns the name; the channel screen simply is not offered.
-      // Failing the whole list over it would take Analytics down.
-      const { service, repository } = buildService([]);
-      repository.findOne.mockResolvedValue(null);
-
-      const violation = new QueryFailedError('', [], new Error('duplicate'));
-      (violation as QueryFailedError & { code?: string }).code = '23505';
-      repository.save.mockRejectedValue(violation);
-
-      await expect(service.list(scope, null)).resolves.toEqual([]);
-    });
-  });
-
-  describe('channel screens are fixed', () => {
-    it('refuses to rename one', async () => {
-      // The name is how the operator finds the channel in the strip, and the
-      // seeder would not replace it because the channel is still taken.
-      const channelScreen = dashboard({
-        name: 'Instagram',
-        channelKey: 'instagram',
-        channels: ['instagram'],
-      });
-      const { service } = buildService([channelScreen]);
-
-      await expect(
-        service.update(scope, channelScreen.id, { name: 'Outro nome' }),
-      ).rejects.toBeInstanceOf(BadRequestException);
-    });
-
-    it('refuses to move one to another channel', async () => {
-      const channelScreen = dashboard({
-        name: 'Instagram',
-        channelKey: 'instagram',
-        channels: ['instagram'],
-      });
-      const { service } = buildService([channelScreen]);
-
-      await expect(
-        service.update(scope, channelScreen.id, { channels: ['facebook'] }),
-      ).rejects.toBeInstanceOf(BadRequestException);
-    });
-
-    it('refuses to delete one', async () => {
-      // The next read would seed it straight back, so the delete would look
-      // like a failure rather than a refusal.
-      const channelScreen = dashboard({
-        name: 'Instagram',
-        channelKey: 'instagram',
-        channels: ['instagram'],
-      });
-      const { service, repository } = buildService([channelScreen]);
-
-      await expect(
-        service.remove(scope, channelScreen.id),
-      ).rejects.toBeInstanceOf(BadRequestException);
-      expect(repository.remove).not.toHaveBeenCalled();
-    });
-
-    it('still accepts a layout edit', async () => {
-      // Fixed identity, fully editable contents — the whole point of the
-      // change. Renaming to the same string is also allowed, so a client that
-      // echoes the current name back is not rejected.
-      const channelScreen = dashboard({
-        name: 'Instagram',
-        channelKey: 'instagram',
-        channels: ['instagram'],
-      });
-      const { service } = buildService([channelScreen]);
-
-      const updated = await service.update(scope, channelScreen.id, {
-        name: 'Instagram',
-        layout: {
-          version: DASHBOARD_LAYOUT_VERSION,
-          sections: [
-            {
-              id: 'section-instagram',
-              channel: 'instagram',
-              title: 'Instagram',
-              cards: [{ id: 'c', kind: 'kpi', size: { w: 3, h: 1 } }],
-            },
-          ],
-        },
-      } as never);
-
-      expect(updated.layout.sections[0].cards).toHaveLength(1);
-      expect(updated.channelKey).toBe('instagram');
+      expect(options.order).toEqual({ createdAt: 'ASC' });
+      expect(listed).toHaveLength(1);
+      expect(repository.save).not.toHaveBeenCalled();
     });
   });
 });

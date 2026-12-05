@@ -13,7 +13,6 @@ import { LeadFlowAnalyticsService } from '../services/leadflow-analytics.service
 import { LeadFlowTimeseriesService } from '../services/leadflow-timeseries.service';
 import { LeadFlowAnalyticsDashboardEntity } from './leadflow-analytics-dashboard.entity';
 import { LeadFlowAnalyticsDashboardsService } from './leadflow-analytics-dashboards.service';
-import { parseDashboardLayout } from './dashboard-layout.contract';
 
 const run = describePostgresIntegration();
 run('CA12 dashboards and daily company isolation (Agency test only)', () => {
@@ -88,65 +87,25 @@ run('CA12 dashboards and daily company isolation (Agency test only)', () => {
         [tenantId, workspaceId, clientId],
       ),
     ).rejects.toMatchObject({ code: '23514' });
-    const items = await service.list(a, null);
-    expect(items).toHaveLength(5);
-    expect(items.filter((item) => item.isDefault)).toHaveLength(1);
-    for (const item of items)
-      expect(parseDashboardLayout(item.layout)).toEqual(item.layout);
-    await expect(
+    const insertDefault = (name: string) =>
       runner.query(
-        `INSERT INTO leadflow_analytics_dashboards(tenant_id,workspace_id,agency_client_id,company_context_id,name,is_default) VALUES ($1,$2,$3,$4,'other default',true)`,
-        [tenantId, workspaceId, clientId, a.companyContextId],
-      ),
-    ).rejects.toMatchObject({ code: '23505' });
+        `INSERT INTO leadflow_analytics_dashboards(tenant_id,workspace_id,agency_client_id,company_context_id,name,is_default) VALUES ($1,$2,$3,$4,$5,true)`,
+        [tenantId, workspaceId, clientId, a.companyContextId, name],
+      );
+    await insertDefault('Visão Geral');
+    await expect(insertDefault('other default')).rejects.toMatchObject({
+      code: '23505',
+    });
     await expect(
       service.create(a, null, {
         name: ' visão geral ',
         channels: ['overview'],
       }),
     ).rejects.toMatchObject({ status: 409 });
+    // D-AR-6: a leftover fixed row is not a report.
+    expect(await service.list(a)).toEqual([]);
   });
-  it('concurrent lazy seeding does not create or recreate a recommendations screen', async () => {
-    const second = AgencyDataSource.createQueryRunner();
-    await second.connect();
-    try {
-      await second.query(`SET search_path TO "${schema}", public`);
-      const other = new LeadFlowAnalyticsDashboardsService(
-        second.manager.getRepository(LeadFlowAnalyticsDashboardEntity),
-      );
-      await Promise.all([
-        service.list(a, randomUUID()),
-        other.list(a, randomUUID()),
-      ]);
-      expect(
-        (await service.list(a, null)).map(
-          (item) => item.channelKey ?? 'default',
-        ),
-      ).toEqual([
-        'default',
-        'service',
-        'commercial',
-        'lead_quality',
-        'automations',
-      ]);
-      expect(
-        await runner.query(
-          `SELECT count(*)::int AS total
-             FROM leadflow_analytics_dashboards
-            WHERE tenant_id = $1
-              AND workspace_id = $2
-              AND agency_client_id = $3
-              AND company_context_id = $4
-              AND channel_key = 'recommendations'`,
-          [tenantId, workspaceId, clientId, a.companyContextId],
-        ),
-      ).toEqual([{ total: 0 }]);
-    } finally {
-      await second.query('SET search_path TO public');
-      await second.release();
-    }
-  });
-  it('CRUD isolates the full quartet, preserves default/fixed screens and legacy data', async () => {
+  it('CRUD isolates the full quartet and lists only reports', async () => {
     const item = await service.create(a, randomUUID(), {
       name: 'Meu painel',
       channels: ['service'],
@@ -167,13 +126,8 @@ run('CA12 dashboards and daily company isolation (Agency test only)', () => {
     const updated = await service.update(a, item.id, { name: 'Renomeado' });
     expect(updated.name).toBe('Renomeado');
     expect(updated.layout).toEqual(item.layout);
-    const defaults = await service.list(a, null);
-    await expect(service.remove(a, defaults[0].id)).rejects.toMatchObject({
-      status: 400,
-    });
-    await expect(service.remove(a, defaults[1].id)).rejects.toMatchObject({
-      status: 400,
-    });
+    expect((await service.list(a)).map((row) => row.id)).toEqual([item.id]);
+    expect(await service.list(b)).toEqual([]);
     await expect(
       service.update(a, item.id, { layout: { version: 2, sections: [] } }),
     ).rejects.toMatchObject({ status: 400 });
