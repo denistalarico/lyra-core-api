@@ -26,5 +26,7 @@ import { Ga4SyncService } from './ga4-sync.service';
     Ga4SyncScheduler,
     Ga4AnalyticsReadService,
   ],
+  // 2026-12-05: first sync after a property is chosen in the Client Area.
+  exports: [Ga4SyncService],
 })
 export class SocialGa4Module {}

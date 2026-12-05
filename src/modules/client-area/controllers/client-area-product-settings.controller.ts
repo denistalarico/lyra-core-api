@@ -6,6 +6,7 @@ import {
   Get,
   Headers,
   HttpCode,
+  NotFoundException,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -42,14 +43,17 @@ export const CLIENT_AREA_INTEGRATION_PROVIDERS = [
   'facebook',
   'instagram_facebook',
   'instagram_direct',
-  // 2026-12-05: the rest of the Social grid whose OAuth already binds to a
-  // Client Area session. Google stays agency-only (social-google.client-area.spec).
+  // 2026-12-05: the rest of the Social grid, each OAuth bound to the Client
+  // Area session that started it (Google: `client_area_binding`).
   'linkedin',
   'tiktok',
   'tiktok_business',
   'threads',
   'linkedin_ads',
   'tiktok_ads',
+  'google_ads',
+  'google_analytics',
+  'youtube',
   'inbox_instagram',
   'inbox_messenger',
   'inbox_whatsapp',
@@ -62,6 +66,18 @@ export const CLIENT_AREA_AD_PROVIDERS = [
   'tiktok_ads',
 ] as const;
 export type ClientAreaAdProvider = (typeof CLIENT_AREA_AD_PROVIDERS)[number];
+/** Google products behind one authorization per identity, not per connection row. */
+export const CLIENT_AREA_GOOGLE_PROVIDERS = {
+  google_ads: 'ads',
+  google_analytics: 'ga4',
+  youtube: 'youtube',
+} as const;
+export type ClientAreaGoogleProvider =
+  keyof typeof CLIENT_AREA_GOOGLE_PROVIDERS;
+export const isClientAreaGoogleProvider = (
+  provider: ClientAreaIntegrationProvider,
+): provider is ClientAreaGoogleProvider =>
+  provider in CLIENT_AREA_GOOGLE_PROVIDERS;
 export const isClientAreaAdProvider = (
   provider: ClientAreaIntegrationProvider,
 ): provider is ClientAreaAdProvider =>
@@ -71,7 +87,9 @@ export function clientAreaIntegrationModule(
   provider: ClientAreaIntegrationProvider,
 ): 'leadflow_inbox' | 'social_campaigns' | 'social_planner' {
   if (provider.startsWith('inbox_')) return 'leadflow_inbox';
-  return isClientAreaAdProvider(provider)
+  return isClientAreaAdProvider(provider) ||
+    provider === 'google_ads' ||
+    provider === 'google_analytics'
     ? 'social_campaigns'
     : 'social_planner';
 }
@@ -94,6 +112,9 @@ export class ClientAreaCompleteWhatsAppDto {
   @IsOptional() @IsString() @MaxLength(128) businessId?: string;
   @IsOptional() @IsString() @MaxLength(64) displayPhoneNumber?: string;
   @IsOptional() @IsString() @MaxLength(6) phoneRegistrationPin?: string;
+}
+export class ClientAreaConfirmGoogleDto {
+  @IsUUID() sessionId!: string;
 }
 export class ClientAreaProviderParamDto {
   @IsUUID() companyContextId!: string;
@@ -214,6 +235,24 @@ export class ClientAreaProductSettingsController {
     return this.registry.call('integrations.session', ctx, {
       provider: params.provider,
       sessionId,
+    });
+  }
+  /** Google's second step: binds the parked tokens to this company (same session and Owner). */
+  @Header('Cache-Control', 'private, no-store')
+  @Post('integrations/:provider/confirm')
+  @HttpCode(200)
+  confirmGoogle(
+    @ClientAreaContextData() ctx: ClientAreaContext,
+    @Param() params: ClientAreaProviderParamDto,
+    @Body() dto: ClientAreaConfirmGoogleDto,
+  ) {
+    if (!isClientAreaGoogleProvider(params.provider))
+      throw new NotFoundException('Integration is unavailable.');
+    this.integration(ctx, params.provider);
+    this.mutation(ctx);
+    return this.registry.call('integrations.google.confirm', ctx, {
+      provider: params.provider,
+      sessionId: dto.sessionId,
     });
   }
   @Header('Cache-Control', 'private, no-store')

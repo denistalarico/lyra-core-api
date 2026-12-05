@@ -9,10 +9,10 @@ export function clientAreaOAuthRedirect(
   if (typeof company !== 'string' || !/^[a-f0-9-]{36}$/i.test(company))
     return target;
   const url = new URL(target);
-  // 2026-12-05: Inbox channels live in LeadFlow › Apps e integrações; the
-  // Social connections in the Social tab (`settings/integrations` → it).
+  // 2026-12-05: Inbox channels live in LeadFlow › Apps e integrações, the
+  // Social connections in Social › Apps e integrações.
   const inbox =
     (binding as Record<string, unknown>).module === 'leadflow_inbox';
-  url.pathname = `/client-area/c/${company}/settings/${inbox ? 'apps' : 'integrations'}`;
+  url.pathname = `/client-area/c/${company}/settings/${inbox ? 'apps' : 'social-integrations'}`;
   return url.toString();
 }

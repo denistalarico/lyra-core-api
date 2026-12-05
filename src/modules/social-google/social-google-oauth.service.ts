@@ -2,10 +2,16 @@ import {
   BadRequestException,
   Injectable,
   Logger,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+import { clientAreaOAuthRedirect } from '../../common/client-area-bridge/client-area-oauth-redirect';
+import {
+  ClientAreaSettingsRegistry,
+  type ClientAreaOAuthBinding,
+} from '../../common/client-area-bridge/client-area-settings.registry';
 import type { CompanyAwareScope } from '../../common/context/company-aware-scope';
 import { SettingsCryptoService } from '../../common/crypto/settings-crypto.service';
 import { requireSocialFrontendUrl } from '../social-integrations/oauth/meta-ads-oauth.support';
@@ -42,9 +48,10 @@ export type GoogleCallbackInput = {
   error?: string;
 };
 
-type CallbackOutcome =
+type CallbackOutcome = (
   | { ok: true; sessionId: string; product: GoogleProduct }
-  | { ok: false; reason: string; product?: GoogleProduct };
+  | { ok: false; reason: string; product?: GoogleProduct }
+) & { clientAreaBinding?: ClientAreaOAuthBinding | null };
 
 const MAX_STATE_LENGTH = 512;
 
@@ -65,12 +72,16 @@ export class SocialGoogleOAuthService {
     private readonly google: GoogleOAuthClient,
     private readonly crypto: SettingsCryptoService,
     private readonly lifecycle: SocialGoogleAuthorizationService,
+    @Optional()
+    private readonly clientAreaSettings?: ClientAreaSettingsRegistry,
   ) {}
 
   async start(input: {
     scope: CompanyAwareScope;
     userId: string | null;
     product: GoogleProduct;
+    /** 2026-12-05: a company Owner starting from the Client Area. */
+    clientAreaBinding?: ClientAreaOAuthBinding;
   }) {
     if (!input.userId) throw new BadRequestException('invalid_user');
     // Business Profile (`business.manage`) is not released.
@@ -140,6 +151,7 @@ export class SocialGoogleOAuthService {
           nonceHash: sha256Hex(nonce),
           expiresAt,
           grantedScopes: [],
+          clientAreaBinding: input.clientAreaBinding ?? null,
         }),
       );
     });
@@ -166,7 +178,9 @@ export class SocialGoogleOAuthService {
       );
       outcome = { ok: false, reason: 'callback_failed' };
     }
-    return this.buildFrontendRedirect(outcome);
+    return clientAreaOAuthRedirect(this.buildFrontendRedirect(outcome), {
+      clientAreaBinding: outcome.clientAreaBinding,
+    });
   }
 
   private async complete(input: GoogleCallbackInput): Promise<CallbackOutcome> {
@@ -191,10 +205,16 @@ export class SocialGoogleOAuthService {
 
       if (!session) return { ok: false, reason: 'invalid_state' };
       const product = session.product;
+      const clientAreaBinding = session.clientAreaBinding ?? null;
 
       // Single use: any non-pending session (replay, double submit) is dead.
       if (session.status !== 'pending') {
-        return { ok: false, reason: 'state_consumed', product };
+        return {
+          ok: false,
+          reason: 'state_consumed',
+          product,
+          clientAreaBinding,
+        };
       }
 
       const fail = async (reason: string): Promise<CallbackOutcome> => {
@@ -202,13 +222,22 @@ export class SocialGoogleOAuthService {
         session.failureReason = reason;
         session.codeVerifierEncrypted = null;
         await sessions.save(session);
-        return { ok: false, reason, product };
+        return { ok: false, reason, product, clientAreaBinding };
       };
 
       if (session.expiresAt.getTime() <= Date.now()) {
         return fail('session_expired');
       }
       if (input.error) return fail('oauth_denied');
+      // A Client Area attempt needs the same live session and current Owner
+      // before Google's code is ever exchanged.
+      if (clientAreaBinding) {
+        try {
+          await this.assertClientBinding(session);
+        } catch {
+          return fail('client_area_unauthorized');
+        }
+      }
       if (!input.code || input.code.length > 2048) {
         return fail('missing_code');
       }
@@ -263,8 +292,23 @@ export class SocialGoogleOAuthService {
       session.failureReason = null;
       await sessions.save(session);
 
-      return { ok: true, sessionId: session.id, product };
+      return { ok: true, sessionId: session.id, product, clientAreaBinding };
     });
+  }
+
+  private async assertClientBinding(session: SocialGoogleOAuthSessionEntity) {
+    if (!this.clientAreaSettings)
+      throw new BadRequestException('Client Area OAuth is unavailable.');
+    await this.clientAreaSettings.assertOAuthBinding(
+      session.clientAreaBinding,
+      {
+        tenantId: session.tenantId,
+        workspaceId: session.workspaceId,
+        agencyClientId: session.agencyClientId,
+        companyContextId: session.companyContextId,
+        userId: session.initiatedById,
+      },
+    );
   }
 
   /** Authenticated step: binds the parked tokens to the caller's context. */
@@ -272,6 +316,8 @@ export class SocialGoogleOAuthService {
     scope: CompanyAwareScope;
     userId: string | null;
     sessionId: string;
+    /** The Client Area session confirming; absent for the Agency. */
+    clientAreaSessionId?: string;
   }) {
     const result = await this.dataSource.transaction(async (manager) => {
       const sessions = manager.getRepository(SocialGoogleOAuthSessionEntity);
@@ -304,6 +350,15 @@ export class SocialGoogleOAuthService {
       if (session.status !== 'awaiting_confirmation') {
         return { ok: false as const, code: 'invalid_session' };
       }
+      // An attempt is confirmed on the surface that started it: the Agency
+      // never confirms a Client Area attempt, nor another Client Area session.
+      if (
+        (session.clientAreaBinding?.sessionId ?? null) !==
+        (input.clientAreaSessionId ?? null)
+      ) {
+        return { ok: false as const, code: 'invalid_session' };
+      }
+      if (session.clientAreaBinding) await this.assertClientBinding(session);
 
       const wipe = async (
         status: 'failed' | 'consumed',

@@ -5,6 +5,9 @@ import { LeadFlowSettingsModule } from '../leadflow-settings/leadflow-settings.m
 import { SocialIntegrationsModule } from '../social-integrations/social-integrations.module';
 import { SocialOrganicModule } from '../social-organic/social-organic.module';
 import { InboxModule } from '../inbox/inbox.module';
+import { SocialGoogleModule } from '../social-google/social-google.module';
+import { SocialGa4Module } from '../social-ga4/social-ga4.module';
+import { ClientAreaGoogleIntegrations } from './client-area-google-integrations';
 import { ClientAreaProductSettingsService } from './client-area-product-settings.service';
 
 @Module({
@@ -15,7 +18,9 @@ import { ClientAreaProductSettingsService } from './client-area-product-settings
     SocialIntegrationsModule,
     SocialOrganicModule,
     InboxModule,
+    SocialGoogleModule,
+    SocialGa4Module,
   ],
-  providers: [ClientAreaProductSettingsService],
+  providers: [ClientAreaProductSettingsService, ClientAreaGoogleIntegrations],
 })
 export class ClientAreaProductSettingsModule {}

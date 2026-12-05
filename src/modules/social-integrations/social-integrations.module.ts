@@ -192,6 +192,7 @@ import { SocialIntegrationsController } from './social-integrations.controller';
     // 2026-12-05: the Client Area integrations facade starts and selects these too.
     LinkedInAdsOAuthService,
     TikTokAdsOAuthService,
+    SocialAdSyncRunService,
     SocialAdBreakdownReadService,
     MetaAdsGraphService,
     SocialAdConnectionService,

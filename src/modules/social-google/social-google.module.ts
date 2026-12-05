@@ -48,6 +48,9 @@ import { SocialGoogleController } from './social-google.controller';
   ],
   exports: [
     SocialGoogleAuthorizationService,
+    // 2026-12-05: the Client Area integrations facade connects Google too.
+    SocialGoogleOAuthService,
+    SocialGoogleSelectionService,
     GoogleAdsCredentialResolver,
     GoogleApiClient,
   ],

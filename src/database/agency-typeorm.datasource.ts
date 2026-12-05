@@ -327,6 +327,7 @@ import { ClientAreaProvisionedAccess1806200000000 } from './migrations/180620000
 import { CreateAnalyticsReportShares1806300000000 } from './migrations/1806300000000-create-analytics-report-shares';
 import { RemoveAnalyticsDefaultAndChannelDashboards1806400000000 } from './migrations/1806400000000-remove-analytics-default-and-channel-dashboards';
 import { ScopeCrmTagSlugByCompany1806500000000 } from './migrations/1806500000000-scope-crm-tag-slug-by-company';
+import { AddGoogleOAuthSessionClientAreaBinding1806600000000 } from './migrations/1806600000000-add-google-oauth-session-client-area-binding';
 import { CreateSocialTrendSnapshots1803600000000 } from './migrations/1803600000000-create-social-trend-snapshots';
 import { AddSocialApprovalCardCustomization1803300000000 } from './migrations/1803300000000-add-social-approval-card-customization';
 import { CreateSocialAnalyticsDashboards1794600000000 } from './migrations/1794600000000-create-social-analytics-dashboards';
@@ -684,5 +685,6 @@ export const AgencyDataSource = new DataSource({
     CreateAnalyticsReportShares1806300000000,
     RemoveAnalyticsDefaultAndChannelDashboards1806400000000,
     ScopeCrmTagSlugByCompany1806500000000,
+    AddGoogleOAuthSessionClientAreaBinding1806600000000,
   ],
 });

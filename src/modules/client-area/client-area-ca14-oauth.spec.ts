@@ -93,7 +93,7 @@ describe('CA14 OAuth session binding (canonical Ads service, provider mocked)', 
       code: 'provider-code',
     });
     expect(redirect).toContain(
-      `/client-area/c/${scope.companyContextId}/settings/integrations`,
+      `/client-area/c/${scope.companyContextId}/settings/social-integrations`,
     );
     expect(redirect).toContain('status=error');
     expect(graph.exchangeOAuthCode).not.toHaveBeenCalled();

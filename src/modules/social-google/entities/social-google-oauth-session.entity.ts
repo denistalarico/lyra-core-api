@@ -6,6 +6,7 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
+import type { ClientAreaOAuthBinding } from '../../../common/client-area-bridge/client-area-settings.registry';
 import type {
   GoogleOAuthSessionStatus,
   GoogleProduct,
@@ -97,6 +98,13 @@ export class SocialGoogleOAuthSessionEntity {
     nullable: true,
   })
   failureReason!: string | null;
+
+  /**
+   * 2026-12-05 — set when a company Owner started the attempt in the Client
+   * Area: the callback and confirm re-check that live session and Owner.
+   */
+  @Column({ name: 'client_area_binding', type: 'jsonb', nullable: true })
+  clientAreaBinding!: ClientAreaOAuthBinding | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;

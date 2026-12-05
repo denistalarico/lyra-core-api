@@ -21,6 +21,14 @@ import { WhatsAppEmbeddedSignupService } from '../inbox/channels/whatsapp/embedd
 import { InboxService } from '../inbox/inbox.service';
 import { InboxChannelLifecycleService } from '../inbox/services/inbox-channel-lifecycle.service';
 import { ClientAreaProductSettingsModule } from './client-area-product-settings.module';
+import { SocialGoogleModule } from '../social-google/social-google.module';
+import { SocialGa4Module } from '../social-ga4/social-ga4.module';
+import { SocialGoogleOAuthService } from '../social-google/social-google-oauth.service';
+import { SocialGoogleAuthorizationService } from '../social-google/social-google-authorization.service';
+import { SocialGoogleSelectionService } from '../social-google/social-google-selection.service';
+import { SocialOrganicYoutubeService } from '../social-organic/connections/social-organic-youtube.service';
+import { SocialAdSyncRunService } from '../social-integrations/services/social-ad-sync-run.service';
+import { Ga4SyncService } from '../social-ga4/ga4-sync.service';
 
 jest.mock('otplib', () => ({ verify: jest.fn() }));
 const business = {
@@ -62,6 +70,11 @@ const adsOAuth = {
     .fn()
     .mockResolvedValue({ authorizationUrl: 'https://provider.example.test' }),
 };
+const googleOAuth = {
+  start: jest
+    .fn()
+    .mockResolvedValue({ authorizationUrl: 'https://google.example.test' }),
+};
 const whatsapp = {
   complete: jest
     .fn()
@@ -81,6 +94,12 @@ const tokens = [
   InboxChannelLifecycleService,
   LinkedInAdsOAuthService,
   TikTokAdsOAuthService,
+  SocialGoogleOAuthService,
+  SocialGoogleAuthorizationService,
+  SocialGoogleSelectionService,
+  SocialOrganicYoutubeService,
+  SocialAdSyncRunService,
+  Ga4SyncService,
 ];
 const values = [
   business,
@@ -95,6 +114,12 @@ const values = [
   {},
   {},
   linkedInAdsOAuth,
+  {},
+  googleOAuth,
+  {},
+  {},
+  {},
+  {},
   {},
 ];
 @Module({
@@ -117,6 +142,8 @@ describe('CA14 product settings real module/registry wiring', () => {
       SocialIntegrationsModule,
       SocialOrganicModule,
       InboxModule,
+      SocialGoogleModule,
+      SocialGa4Module,
     ])
       builder.overrideModule(module).useModule(StubProductDomains);
     const ref = await builder.compile();
@@ -188,6 +215,29 @@ describe('CA14 product settings real module/registry wiring', () => {
         },
       }),
     );
+    // 2026-12-05: Google starts with the same Client Area binding.
+    await registry.call('integrations.connect', context, {
+      provider: 'google_analytics',
+    });
+    expect(googleOAuth.start).toHaveBeenCalledWith({
+      scope: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        agencyClientId: 'client',
+        companyContextId: 'company',
+      },
+      userId: 'user',
+      product: 'ga4',
+      clientAreaBinding: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        agencyClientId: 'client',
+        userId: 'user',
+        sessionId: 'session',
+        companyContextId: 'company',
+        module: 'social_campaigns',
+      },
+    });
     await registry.call('integrations.connect', context, {
       provider: 'meta_ads',
       companyContextId: 'forged',

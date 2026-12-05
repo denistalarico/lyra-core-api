@@ -14,7 +14,9 @@ import type { ClientAreaContext } from '../client-area/client-area.types';
 import {
   clientAreaIntegrationModule,
   isClientAreaAdProvider,
+  isClientAreaGoogleProvider,
   type ClientAreaAdProvider,
+  type ClientAreaGoogleProvider,
   type ClientAreaCompleteWhatsAppDto,
   type ClientAreaIntegrationProvider,
 } from '../client-area/controllers/client-area-product-settings.controller';
@@ -35,6 +37,7 @@ import { FacebookMessengerOAuthService } from '../inbox/channels/facebook-messen
 import { WhatsAppEmbeddedSignupService } from '../inbox/channels/whatsapp/embedded-signup/whatsapp-embedded-signup.service';
 import { InboxService } from '../inbox/inbox.service';
 import { InboxChannelLifecycleService } from '../inbox/services/inbox-channel-lifecycle.service';
+import { ClientAreaGoogleIntegrations } from './client-area-google-integrations';
 
 type IntegrationInput = {
   provider: ClientAreaIntegrationProvider;
@@ -63,6 +66,7 @@ export class ClientAreaProductSettingsService implements OnModuleInit {
     private readonly lifecycle: InboxChannelLifecycleService,
     private readonly linkedInAdsOAuth: LinkedInAdsOAuthService,
     private readonly tikTokAdsOAuth: TikTokAdsOAuthService,
+    private readonly google: ClientAreaGoogleIntegrations,
   ) {}
 
   onModuleInit() {
@@ -112,6 +116,13 @@ export class ClientAreaProductSettingsService implements OnModuleInit {
     this.registry.register('integrations.disconnect', (ctx, input) =>
       this.disconnect(ctx, input as IntegrationInput),
     );
+    this.registry.register('integrations.google.confirm', (ctx, input) => {
+      const { provider, sessionId } = input as {
+        provider: ClientAreaGoogleProvider;
+        sessionId: string;
+      };
+      return this.google.confirm(ctx, provider, sessionId);
+    });
     this.registry.register(
       'integrations.whatsapp.complete',
       async (ctx, input) => {
@@ -206,6 +217,8 @@ export class ClientAreaProductSettingsService implements OnModuleInit {
   async connect(ctx: ClientAreaContext, input: IntegrationInput) {
     const scope = toCompanyAwareScope(ctx),
       clientAreaBinding = this.binding(ctx, input.provider);
+    if (isClientAreaGoogleProvider(input.provider))
+      return this.google.connect(ctx, input.provider, clientAreaBinding);
     if (isClientAreaAdProvider(input.provider))
       return this.adsOAuthFor(input.provider).start({
         ...scope,
@@ -234,6 +247,8 @@ export class ClientAreaProductSettingsService implements OnModuleInit {
   }
   async list(ctx: ClientAreaContext, input: IntegrationInput) {
     const scope = toCompanyAwareScope(ctx);
+    if (isClientAreaGoogleProvider(input.provider))
+      return this.google.list(ctx, input.provider);
     if (isClientAreaAdProvider(input.provider))
       return {
         items: (
@@ -316,6 +331,13 @@ export class ClientAreaProductSettingsService implements OnModuleInit {
   }
   async select(ctx: ClientAreaContext, input: IntegrationInput) {
     const scope = toCompanyAwareScope(ctx);
+    if (isClientAreaGoogleProvider(input.provider))
+      return this.google.select(
+        ctx,
+        input.provider,
+        input.connectionId,
+        input.externalIds,
+      );
     if (isClientAreaAdProvider(input.provider)) {
       if (input.externalIds.length !== 1)
         throw new BadRequestException('Select one account.');
@@ -397,6 +419,8 @@ export class ClientAreaProductSettingsService implements OnModuleInit {
   }
   async disconnect(ctx: ClientAreaContext, input: IntegrationInput) {
     const scope = toCompanyAwareScope(ctx);
+    if (isClientAreaGoogleProvider(input.provider))
+      return this.google.disconnect(ctx, input.provider, input.connectionId);
     if (isClientAreaAdProvider(input.provider)) {
       // The card disconnects only its own network's connection.
       const { items } = (await this.list(ctx, input)) as {

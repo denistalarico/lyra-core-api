@@ -417,6 +417,8 @@ export function createOrganicHealthProviders(
     SocialOrganicOAuthProviderRegistry,
     SocialOrganicOAuthService,
     SocialOrganicConnectionService,
+    // 2026-12-05: YouTube channel choice from the Client Area facade.
+    SocialOrganicYoutubeService,
     SocialPublicationRunService,
     SocialPublicationService,
     SocialPublisherRegistry,
