@@ -1,7 +1,8 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { AgencySettingsService } from '../../agency/agency-settings.service';
+import { FORMS_APP_KEY, isFormsAddonOn } from '../forms-addon.state';
 
-export const FORMS_APP_KEY = 'forms';
+export { FORMS_APP_KEY };
 
 /**
  * Addon switch (D-F11): only the agency workspace turns Forms on, in
@@ -18,9 +19,7 @@ export class FormsAddonService {
 
   async isEnabled(tenantId: string, workspaceId: string): Promise<boolean> {
     const settings = await this.agencySettings.getApps(tenantId, workspaceId);
-    return (settings.apps ?? []).some(
-      (app) => app.appKey === FORMS_APP_KEY && app.enabled === true,
-    );
+    return isFormsAddonOn(settings.apps);
   }
 
   async assertEnabled(tenantId: string, workspaceId: string) {

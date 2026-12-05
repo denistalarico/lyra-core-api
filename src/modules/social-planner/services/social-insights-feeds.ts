@@ -36,6 +36,10 @@ const SEGMENTS: Record<SocialBusinessModeKey, Omit<InsightsSegment, 'key'>> = {
     label: 'Serviços locais',
     newsTerms: ['pequenas empresas', 'empreendedorismo', 'prestadores de serviço', 'Sebrae'],
   },
+  optical_store: {
+    label: 'Óticas',
+    newsTerms: ['óticas', 'saúde ocular', 'lentes de contato', 'óculos de grau'],
+  },
   clinics_esthetics: {
     label: 'Clínicas e estética',
     newsTerms: ['estética', 'harmonização facial', 'dermatologia', 'procedimentos estéticos'],

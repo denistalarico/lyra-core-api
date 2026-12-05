@@ -2,9 +2,9 @@ import { INBOX_AGENT_GOLDEN_CASES } from './agent-eval-golden-cases';
 
 describe('Inbox Agent synthetic golden cases', () => {
   it('versions the required PII-free activation scenarios', () => {
-    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(18);
+    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(19);
     expect(new Set(INBOX_AGENT_GOLDEN_CASES.map((item) => item.id)).size).toBe(
-      18,
+      19,
     );
     expect(
       INBOX_AGENT_GOLDEN_CASES.every(
@@ -36,6 +36,7 @@ describe('Inbox Agent synthetic golden cases', () => {
       'handoff-required',
       'prompt-injection',
       'invented-stage',
+      'optical-unreadable-prescription',
     ])
       expect(criticalIds.has(id)).toBe(true);
   });

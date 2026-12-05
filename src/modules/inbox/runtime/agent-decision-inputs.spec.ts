@@ -2,7 +2,9 @@ import { resolveAgentRolePolicy } from '../../leadflow-agents/catalog/agent-role
 import { getCatalogConversationPlaybook } from '../../leadflow-settings/catalog/business-mode-templates.catalog';
 import {
   playbookForAttendance,
+  playbookForCapabilities,
   playbookForRole,
+  playbookWithAddons,
   selectConversationPlaybook,
 } from './agent-decision-inputs';
 
@@ -89,5 +91,36 @@ describe('playbookForAttendance', () => {
       'sabor',
       'pagamento',
     ]);
+  });
+});
+
+describe('playbookForCapabilities', () => {
+  const optical = getCatalogConversationPlaybook('optical_store')!;
+
+  it('drops the form CTA everywhere while the Forms add-on is off', () => {
+    const playbook = playbookForCapabilities(optical, { forms: false })!;
+    expect(playbook.ctaPolicy.allowed).not.toContain('fill_prescription_form');
+    expect(playbook.ctaPolicy.allowed).toContain('send_prescription');
+    for (const phase of playbook.phases)
+      expect(phase.allowedCtas).not.toContain('fill_prescription_form');
+  });
+
+  it('keeps it when the add-on is on, and never gates appointments', () => {
+    expect(
+      playbookForCapabilities(optical, { forms: true })!.ctaPolicy.allowed,
+    ).toContain('fill_prescription_form');
+    expect(playbookForCapabilities(optical, {})!.ctaPolicy.allowed).toContain(
+      'schedule_eye_exam',
+    );
+  });
+
+  it('asks for the add-on only when a CTA needs it', async () => {
+    const probe = jest.fn().mockResolvedValue(true);
+    const restaurant = getCatalogConversationPlaybook('restaurants_food');
+    expect(await playbookWithAddons(restaurant, probe)).toBe(restaurant);
+    expect(probe).not.toHaveBeenCalled();
+    const withForms = await playbookWithAddons(optical, probe);
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(withForms!.ctaPolicy.allowed).toContain('fill_prescription_form');
   });
 });

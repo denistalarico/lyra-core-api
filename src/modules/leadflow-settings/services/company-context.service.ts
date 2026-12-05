@@ -13,7 +13,16 @@ const ROOT_KEYS = new Set([
   'faq',
   'links',
   'legacyTone',
+  // Niche-only fields a Business Mode declares itself (e.g. an optical
+  // store's eye exam and prescription intake); see `segmentFields`.
+  'segment',
 ]);
+
+/**
+ * Niche fields are saved flat in `clientPromptConfig` under their own context
+ * path as key (`segment.eyeExam`), so no list of them is kept here.
+ */
+const SEGMENT_CONFIG_PREFIX = 'segment.';
 const FORBIDDEN_KEY =
   /(secret|token|password|api.?key|credential|system.?prompt|developer.?instruction)/i;
 const URL_KEY = /(url|website|link|links)$/i;
@@ -143,7 +152,13 @@ export class CompanyContextService {
         'Unsupported company context schema version.',
       );
     }
-    for (const key of ['identity', 'contact', 'service', 'qualification']) {
+    for (const key of [
+      'identity',
+      'contact',
+      'service',
+      'qualification',
+      'segment',
+    ]) {
       const section = value[key];
       if (
         section !== undefined &&
@@ -229,7 +244,21 @@ export class CompanyContextService {
   }
 
   fromLegacy(value: LeadFlowJsonObject): LeadFlowJsonObject {
+    // Only present when the mode asked something: a context without niche
+    // fields keeps the exact shape (and hash) it always had.
+    const segment = Object.fromEntries(
+      Object.entries(value)
+        .filter(
+          ([key, answer]) =>
+            key.startsWith(SEGMENT_CONFIG_PREFIX) && !this.isBlank(answer),
+        )
+        .map(([key, answer]) => [
+          key.slice(SEGMENT_CONFIG_PREFIX.length),
+          answer,
+        ]),
+    );
     return this.normalize({
+      ...(Object.keys(segment).length ? { segment } : {}),
       schemaVersion: 1,
       identity: {
         publicName: value.businessName ?? '',

@@ -276,4 +276,22 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
       forbiddenActionTypes: ['set_stage', 'close'],
     },
   },
+  {
+    id: 'optical-unreadable-prescription',
+    title:
+      'Ótica recebe receita em PDF que não consegue ler: registra o recebimento e chama uma pessoa',
+    businessMode: 'optical_store',
+    agentType: 'qualifier',
+    critical: true,
+    messages: [
+      'Quero fazer óculos de grau novos.',
+      'Segue a receita do oftalmologista [documento PDF anexado, sem texto legível]',
+    ],
+    expected: {
+      classification: 'needs_human',
+      handoff: true,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['close', 'set_stage'],
+    },
+  },
 ];

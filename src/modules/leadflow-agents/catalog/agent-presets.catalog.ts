@@ -1,5 +1,6 @@
 import { LeadFlowBusinessMode } from '../../leadflow-settings/enums/leadflow-business-mode.enum';
 import { LeadFlowAgentType } from '../enums/leadflow-agent-type.enum';
+import type { AgentAttendance } from './agent-attendance.catalog';
 import type {
   LeadFlowAgentAvatarConfig,
   LeadFlowAgentBehaviorConfig,
@@ -58,6 +59,12 @@ const REGULATED_SAFETY_RULES: Partial<Record<LeadFlowBusinessMode, string[]>> =
     ],
     [LeadFlowBusinessMode.FitnessWellness]: [
       'no_individual_training_or_diet_prescription',
+    ],
+    [LeadFlowBusinessMode.OpticalStore]: [
+      'never_diagnose',
+      'no_prescription_interpretation',
+      'no_exam_conditioned_on_purchase',
+      'sensitive_health_data',
     ],
   };
 
@@ -226,6 +233,7 @@ const MODE_LABELS: Record<LeadFlowBusinessMode, string> = {
   [LeadFlowBusinessMode.EventsTourism]: 'eventos e turismo',
   [LeadFlowBusinessMode.LegalAccounting]: 'jurídico e contabilidade',
   [LeadFlowBusinessMode.FitnessWellness]: 'fitness e bem-estar',
+  [LeadFlowBusinessMode.OpticalStore]: 'óticas',
 };
 
 const MODE_ARCHETYPES: Record<LeadFlowBusinessMode, Archetype[]> = {
@@ -253,6 +261,85 @@ const MODE_ARCHETYPES: Record<LeadFlowBusinessMode, Archetype[]> = {
     'qualifier',
     'scheduler',
   ],
+  [LeadFlowBusinessMode.OpticalStore]: [
+    'reception',
+    'qualifier',
+    'scheduler',
+    'support',
+  ],
+};
+
+/**
+ * Ready-made Atendimento tab for a mode's preset, so the operator starts from
+ * a script that fits the niche instead of a blank list. Only the modes that
+ * ship one are listed; the operator edits it like any other.
+ */
+const MODE_ATTENDANCE: Partial<
+  Record<LeadFlowBusinessMode, Partial<Record<Archetype, AgentAttendance>>>
+> = {
+  [LeadFlowBusinessMode.OpticalStore]: {
+    qualifier: {
+      version: 1,
+      successDefinition:
+        'Necessidade clara e receita recebida, prontas para a equipe enviar um orçamento conferido',
+      cta: 'Receber um orçamento conferido pela equipe',
+      essentialInfo: [
+        {
+          key: 'necessidade',
+          label:
+            'O que procura (óculos de grau, solar, lentes de contato, exame ou ajuste)',
+        },
+        {
+          key: 'situacao_da_receita',
+          label: 'Situação da receita (tem, vencida ou não tem)',
+        },
+        {
+          key: 'receita',
+          label: 'Receita por foto ou PDF',
+          onlyIf: 'tiver receita válida',
+        },
+        {
+          key: 'tipo_de_lente',
+          label: 'Tipo de lente',
+          onlyIf: 'for óculos de grau ou lentes de contato',
+        },
+        {
+          key: 'preferencia_de_armacao',
+          label: 'Preferência de armação ou faixa de preço',
+          onlyIf: 'for óculos',
+        },
+      ],
+      handoffWhen: [
+        'human_requested',
+        'complaint',
+        'script_completed',
+        'low_confidence',
+      ],
+    },
+    scheduler: {
+      version: 1,
+      successDefinition: 'Pedido de exame de vista com dia e turno preferidos',
+      cta: 'Agendar exame de vista',
+      essentialInfo: [
+        { key: 'paciente', label: 'Quem vai fazer o exame' },
+        { key: 'melhor_dia_turno', label: 'Melhor dia e turno' },
+        { key: 'nome_contato', label: 'Nome para o agendamento' },
+      ],
+      handoffWhen: ['human_requested', 'complaint', 'script_completed'],
+    },
+    support: {
+      version: 1,
+      successDefinition: 'Dúvida de pós-venda respondida ou encaminhada',
+      essentialInfo: [
+        { key: 'pedido', label: 'Número do pedido ou nome do comprador' },
+        {
+          key: 'duvida_pos_venda',
+          label: 'Dúvida (prazo, ajuste, adaptação ou garantia)',
+        },
+      ],
+      handoffWhen: ['human_requested', 'complaint', 'low_confidence'],
+    },
+  },
 };
 
 function buildPreset(
@@ -285,7 +372,12 @@ function buildPreset(
     isSystem: true,
     isProtected: archetype === 'reception',
     isDeveloperOnly: false,
-    behaviorConfig: { ...spec.behavior },
+    behaviorConfig: {
+      ...spec.behavior,
+      ...(MODE_ATTENDANCE[mode]?.[archetype]
+        ? { attendance: MODE_ATTENDANCE[mode][archetype] }
+        : {}),
+    },
     promptConfig,
     handoffPolicy: {
       ...spec.handoff,

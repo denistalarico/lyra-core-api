@@ -101,6 +101,10 @@ const COPY_BY_MODE: Partial<Record<LeadFlowBusinessMode, CopySet>> = {
     noun: 'reunião',
     gender: 'f',
   }),
+  [LeadFlowBusinessMode.OpticalStore]: copyFor({
+    noun: 'exame',
+    gender: 'm',
+  }),
 };
 
 export function isAppointmentCopyRecipeKey(

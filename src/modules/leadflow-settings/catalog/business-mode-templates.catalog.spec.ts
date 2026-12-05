@@ -12,7 +12,7 @@ import { readConversationPlaybook } from '../types/conversation-playbook.types';
 
 describe('LeadFlow Business Mode conversation playbooks', () => {
   it('publishes one structured versioned playbook for every existing Business Mode', () => {
-    expect(LEADFLOW_BUSINESS_MODE_TEMPLATES).toHaveLength(12);
+    expect(LEADFLOW_BUSINESS_MODE_TEMPLATES).toHaveLength(13);
     for (const template of LEADFLOW_BUSINESS_MODE_TEMPLATES) {
       const playbook = readConversationPlaybook(template.metadata);
       expect(playbook).toMatchObject({
@@ -34,6 +34,7 @@ describe('LeadFlow Business Mode conversation playbooks', () => {
     [LeadFlowBusinessMode.LocalServices, 'request_quote'],
     [LeadFlowBusinessMode.ClinicsEsthetics, 'request_evaluation'],
     [LeadFlowBusinessMode.RestaurantsFood, 'provide_order_details'],
+    [LeadFlowBusinessMode.OpticalStore, 'send_prescription'],
   ])('covers the golden mode %s with its safe CTA', (key, expectedCta) => {
     const template = LEADFLOW_BUSINESS_MODE_TEMPLATES.find(
       (item) => item.key === key,
@@ -133,7 +134,12 @@ describe('LeadFlow client prompt schema classification', () => {
       for (const field of fieldsOf(template)) {
         expect(['basic', 'advanced']).toContain(field.visibility);
         expect(['default', 'briefing', 'user']).toContain(field.source);
-        expect(VALID_PATHS.has(field.contextPath as string)).toBe(true);
+        const path = field.contextPath as string;
+        // Niche fields live under the `segment` root, declared by their mode.
+        expect(
+          VALID_PATHS.has(path) ||
+            (path.startsWith('segment.') && VALID_PATHS.has('segment')),
+        ).toBe(true);
       }
     }
   });
@@ -189,7 +195,7 @@ describe('LeadFlow client prompt schema classification', () => {
     }
   });
 
-  it('gives all twelve modes their own conversion goal and CTA', () => {
+  it('gives every mode its own conversion goal and CTA', () => {
     const goals = new Set<string>();
 
     for (const template of LEADFLOW_BUSINESS_MODE_TEMPLATES) {
@@ -205,5 +211,50 @@ describe('LeadFlow client prompt schema classification', () => {
     // A shared goal across every mode would mean the catalog is not really
     // per-niche, which is the whole reason it exists.
     expect(goals.size).toBeGreaterThan(8);
+  });
+});
+
+describe('Business Mode Óticas', () => {
+  const optical = LEADFLOW_BUSINESS_MODE_TEMPLATES.find(
+    (item) => item.key === LeadFlowBusinessMode.OpticalStore,
+  )!;
+  const playbook = readConversationPlaybook(optical.metadata)!;
+
+  it('ties the prescription form CTA to the paid Forms add-on', () => {
+    expect(playbook.ctaPolicy.requiresOperationalCapability).toMatchObject({
+      fill_prescription_form: 'forms',
+      schedule_eye_exam: 'appointments',
+    });
+    expect(playbook.ctaPolicy.requiredContextFields).toEqual(['necessidade']);
+  });
+
+  it('tells every agent of the mode how to treat a prescription', () => {
+    const guidance = playbook.phases
+      .find((phase) => phase.key === 'qualify')!
+      .guidance.join('\n');
+    expect(guidance).toContain('situacao_da_receita=enviada');
+    expect(guidance).toContain('nunca grave grau');
+    expect(guidance).toContain('companyContext.segment.eyeExam');
+  });
+
+  it('asks its niche questions only in its own settings', () => {
+    const segmentKeys = (template: LeadFlowBusinessModeTemplateCatalogItem) =>
+      (
+        template.clientPromptSchema as {
+          fields: Array<{ contextPath?: string; key: string }>;
+        }
+      ).fields
+        .filter((field) => field.contextPath?.startsWith('segment.'))
+        .map((field) => field.key);
+    expect(segmentKeys(optical)).toEqual([
+      'segment.eyeExam',
+      'segment.prescriptionIntake',
+      'segment.assemblyLeadTime',
+      'segment.brands',
+    ]);
+    for (const template of LEADFLOW_BUSINESS_MODE_TEMPLATES) {
+      if (template.key === LeadFlowBusinessMode.OpticalStore) continue;
+      expect(segmentKeys(template)).toEqual([]);
+    }
   });
 });

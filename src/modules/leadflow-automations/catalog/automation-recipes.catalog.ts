@@ -126,6 +126,7 @@ const {
   FitnessWellness,
   AgencyServices,
   EventsTourism,
+  OpticalStore,
 } = LeadFlowBusinessMode;
 
 const BASE_SAFETY_RULES = [
@@ -154,6 +155,7 @@ const AGENDA_MODES: LeadFlowBusinessMode[] = [
   FitnessWellness,
   EventsTourism,
   AgencyServices,
+  OpticalStore,
 ];
 
 interface RecipeSeed {

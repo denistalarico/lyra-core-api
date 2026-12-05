@@ -159,6 +159,16 @@ const MODE_ACTIONS: Record<
     ],
     owner: 'availability',
   }),
+  [LeadFlowBusinessMode.OpticalStore]: pair({
+    keys: ['eye_exam_capacity_full', 'eye_exam_slot_released'],
+    labels: ['Agenda de exames de vista lotada', 'Horário de exame liberado'],
+    resources: ['eye_exam', 'professional', 'product', 'time_slot'],
+    examples: [
+      'Os exames de vista de sábado acabaram',
+      'Liberou um exame de vista sexta às 15h',
+    ],
+    owner: 'agenda',
+  }),
 };
 
 export function getOperationsChatCatalog(

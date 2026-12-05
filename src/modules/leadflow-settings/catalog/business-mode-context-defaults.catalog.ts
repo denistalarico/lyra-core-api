@@ -204,7 +204,8 @@ const BY_MODE: Record<LeadFlowBusinessMode, LeadFlowContextDefaults> = {
         'O agente não confirma estoque, preço promocional nem prazo de reposição.',
     },
     qualification: {
-      conversionGoal: 'Levar o cliente à loja ou registrar um pedido reservado.',
+      conversionGoal:
+        'Levar o cliente à loja ou registrar um pedido reservado.',
       preferredCta: 'Reservar produto',
       qualifiedCriteria:
         'Informa o produto desejado, a quantidade e quando pretende retirar.',
@@ -243,7 +244,8 @@ const BY_MODE: Record<LeadFlowBusinessMode, LeadFlowContextDefaults> = {
         'Informa data, quantidade de pessoas e faixa de investimento pretendida.',
       disqualificationCriteria:
         'Destino ou formato de evento não operado pela empresa.',
-      urgencySignals: 'Data próxima, alta temporada ou disponibilidade limitada.',
+      urgencySignals:
+        'Data próxima, alta temporada ou disponibilidade limitada.',
     },
   },
   [LeadFlowBusinessMode.LegalAccounting]: {
@@ -282,6 +284,29 @@ const BY_MODE: Record<LeadFlowBusinessMode, LeadFlowContextDefaults> = {
         'Informa o objetivo, a disponibilidade de horário e aceita a aula experimental.',
       disqualificationCriteria:
         'Procura modalidade não oferecida ou unidade fora da região atendida.',
+    },
+  },
+  [LeadFlowBusinessMode.OpticalStore]: {
+    identity: {
+      targetAudience:
+        'Pessoas que precisam de óculos de grau, óculos de sol, lentes de contato ou exame de vista na região da ótica.',
+    },
+    service: {
+      unsupportedRequests:
+        'O agente não interpreta receita como diagnóstico, não indica grau nem lente por critério clínico, não confirma preço final sem a equipe conferir a receita e não promete prazo de laboratório.',
+      emergencyRules:
+        'Dor nos olhos, perda súbita de visão, trauma ou olho vermelho com secreção: orientar a procurar atendimento médico imediatamente e chamar uma pessoa do time.',
+    },
+    qualification: {
+      conversionGoal:
+        'Receber a receita e enviar um orçamento conferido pela equipe.',
+      preferredCta: 'Enviar orçamento',
+      qualifiedCriteria:
+        'Informa a necessidade, tem receita válida (ou aceita agendar o exame) e indica preferência de armação ou de lente.',
+      disqualificationCriteria:
+        'Procura produto ou serviço que a ótica não vende ou está fora da região de entrega.',
+      urgencySignals:
+        'Óculos quebrado de uso contínuo, viagem próxima ou receita nova de uso diário.',
     },
   },
 };

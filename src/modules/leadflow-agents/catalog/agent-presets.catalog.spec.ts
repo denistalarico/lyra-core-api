@@ -7,6 +7,7 @@ import {
   isCustomBusinessMode,
   LEADFLOW_AGENT_PRESETS,
 } from './agent-presets.catalog';
+import { normalizeAgentAttendance } from './agent-attendance.catalog';
 import { LeadFlowAgentType } from '../enums/leadflow-agent-type.enum';
 
 describe('agent-presets.catalog', () => {
@@ -73,5 +74,35 @@ describe('agent-presets.catalog', () => {
         slaMinutes: expect.any(Number),
       });
     }
+  });
+});
+
+describe('optical store presets', () => {
+  it('ship a valid Atendimento script and the prescription safety rules', () => {
+    const presets = getPresetsForBusinessMode(
+      LeadFlowBusinessMode.OpticalStore,
+    );
+    expect(presets.map((preset) => preset.type)).toEqual([
+      LeadFlowAgentType.Reception,
+      LeadFlowAgentType.Qualifier,
+      LeadFlowAgentType.Scheduler,
+      LeadFlowAgentType.Support,
+    ]);
+    const qualifier = presets.find(
+      (preset) => preset.type === LeadFlowAgentType.Qualifier,
+    )!;
+    expect(qualifier.safetyRules).toEqual(
+      expect.arrayContaining([
+        'no_prescription_interpretation',
+        'no_exam_conditioned_on_purchase',
+        'sensitive_health_data',
+      ]),
+    );
+    const attendance = qualifier.behaviorConfig.attendance;
+    expect(normalizeAgentAttendance(attendance)).toEqual(attendance);
+    expect(
+      presets.find((preset) => preset.type === LeadFlowAgentType.Reception)!
+        .behaviorConfig.attendance,
+    ).toBeUndefined();
   });
 });

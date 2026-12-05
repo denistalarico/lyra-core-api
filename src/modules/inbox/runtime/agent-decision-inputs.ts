@@ -86,6 +86,58 @@ export function playbookForAttendance(
   };
 }
 
+/**
+ * Capabilities a CTA may depend on that are actually enforced here. Only paid
+ * add-ons are: `appointments` and `human_handoff` stay informative.
+ */
+const GATED_CAPABILITIES = new Set(['forms']);
+
+/**
+ * Drops every CTA whose add-on is not on, from the policy and from each phase,
+ * so the model is never offered (and `assertDecision` never accepts) a form
+ * the workspace does not have. Unknown availability counts as off.
+ */
+export function playbookForCapabilities(
+  playbook: ConversationPlaybook | null,
+  available: Partial<Record<string, boolean>>,
+): ConversationPlaybook | null {
+  if (!playbook) return playbook;
+  const blocked = new Set(
+    Object.entries(playbook.ctaPolicy.requiresOperationalCapability ?? {})
+      .filter(
+        ([, capability]) =>
+          GATED_CAPABILITIES.has(capability) && available[capability] !== true,
+      )
+      .map(([cta]) => cta),
+  );
+  if (!blocked.size) return playbook;
+  const keep = (ctas: string[]) => ctas.filter((cta) => !blocked.has(cta));
+  return {
+    ...playbook,
+    phases: playbook.phases.map((phase) => ({
+      ...phase,
+      allowedCtas: keep(phase.allowedCtas),
+    })),
+    ctaPolicy: {
+      ...playbook.ctaPolicy,
+      allowed: keep(playbook.ctaPolicy.allowed),
+    },
+  };
+}
+
+/** Asks for the Forms add-on only when the playbook has a CTA that needs it. */
+export async function playbookWithAddons(
+  playbook: ConversationPlaybook | null,
+  isFormsEnabled: () => Promise<boolean>,
+): Promise<ConversationPlaybook | null> {
+  const needsForms = Object.values(
+    playbook?.ctaPolicy.requiresOperationalCapability ?? {},
+  ).includes('forms');
+  return playbookForCapabilities(playbook, {
+    forms: needsForms ? await isFormsEnabled() : false,
+  });
+}
+
 export function playbookForRole(
   playbook: ConversationPlaybook | null,
   rolePolicy: AgentRolePolicy,

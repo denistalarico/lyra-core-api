@@ -11,4 +11,5 @@ export enum LeadFlowBusinessMode {
   EventsTourism = 'events_tourism',
   LegalAccounting = 'legal_accounting',
   FitnessWellness = 'fitness_wellness',
+  OpticalStore = 'optical_store',
 }

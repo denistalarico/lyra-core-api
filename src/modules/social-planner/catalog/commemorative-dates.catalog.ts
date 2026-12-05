@@ -496,6 +496,12 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     sectorDate('br_pink_october', 'Início do Outubro Rosa', 10, 1, ['clinics_esthetics', 'fitness_wellness']),
     sectorDate('br_physiotherapist_day', 'Dia do Fisioterapeuta', 10, 13, ['clinics_esthetics', 'fitness_wellness']),
     sectorDate('br_blue_november', 'Início do Novembro Azul', 11, 1, ['clinics_esthetics', 'fitness_wellness']),
+    // Optical stores / eye health
+    sectorDate('world_optometry_day', 'Dia Mundial da Optometria', 3, 23, ['optical_store']),
+    sectorDate('br_brown_april', 'Início do Abril Marrom (prevenção da cegueira)', 4, 1, ['optical_store']),
+    sectorDate('br_glaucoma_day', 'Dia Nacional de Combate ao Glaucoma', 5, 26, ['optical_store']),
+    // Second Thursday of October.
+    { ...sectorDate('world_sight_day', 'Dia Mundial da Visão', 10, 1, ['optical_store']), rule: { kind: 'weekday' as const, month: 10, weekday: 5, ordinal: 2 } },
     // Food
     sectorDate('br_barbecue_day', 'Dia do Churrasco', 4, 24, ['restaurants_food']),
     sectorDate('br_coffee_day', 'Dia Nacional do Café', 5, 24, ['restaurants_food']),

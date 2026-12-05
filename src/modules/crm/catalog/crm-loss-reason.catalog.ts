@@ -94,6 +94,11 @@ export const CRM_LOSS_REASONS_BY_MODE: Partial<
     ['location_mismatch', 'Localização não atende'],
     ['medical_restriction', 'Restrição médica'],
   ]),
+  [LeadFlowBusinessMode.OpticalStore]: modeReasons([
+    ['prescription_expired', 'Receita vencida e não quis fazer exame'],
+    ['product_unavailable', 'Armação ou lente indisponível'],
+    ['price_mismatch', 'Preço fora do esperado'],
+  ]),
 };
 
 /**

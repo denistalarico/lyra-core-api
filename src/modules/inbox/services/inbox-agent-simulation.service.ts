@@ -15,8 +15,10 @@ import type { SimulateAgentDecisionDto } from '../dto/simulate-agent-decision.dt
 import {
   businessModeInstructionFor,
   resolveDecisionActions,
+  playbookWithAddons,
   selectConversationPlaybook,
 } from '../runtime/agent-decision-inputs';
+import { readFormsAddonEnabled } from '../../forms/forms-addon.state';
 import {
   AgentDecisionPromptBuilder,
   AgentDecisionV1Service,
@@ -91,11 +93,18 @@ export class InboxAgentSimulationService {
       : null;
     const businessMode = settings?.businessModeKey ?? agent.businessModeKey;
     const agentProfile = agentPromptProfileFrom({ snapshot: contract, agent });
-    const playbook = selectConversationPlaybook(
-      template,
-      businessMode,
-      agent.type,
-      agentProfile.attendance,
+    const playbook = await playbookWithAddons(
+      selectConversationPlaybook(
+        template,
+        businessMode,
+        agent.type,
+        agentProfile.attendance,
+      ),
+      () =>
+        readFormsAddonEnabled(this.dataSource, {
+          tenantId: ctx.tenantId,
+          workspaceId,
+        }),
     );
     const operationalRules = settings
       ? projectLeadFlowOperationalRules(

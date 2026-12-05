@@ -302,6 +302,71 @@ const clientPromptSchema = {
   ],
 };
 
+/**
+ * Fields only one niche has, kept under the `segment` root of the company
+ * context so they never leak into other modes. A mode lists its own in
+ * `template({ segmentFields })`; the settings screen renders them like any
+ * other field, and the agent reads them as company data. The key is the
+ * context path itself, which is how the save maps them without a list.
+ */
+const OPTICAL_SEGMENT_FIELDS = [
+  {
+    key: 'segment.eyeExam',
+    label: 'Exame de vista',
+    type: 'textarea',
+    required: false,
+    visibility: 'basic',
+    source: 'user',
+    description:
+      'Se vocês fazem exame: quem faz (optometrista ou oftalmologista parceiro), valor e como agendar. Deixe em branco se não fazem.',
+    contextPath: 'segment.eyeExam',
+  },
+  {
+    key: 'segment.prescriptionIntake',
+    label: 'Como vocês recebem a receita',
+    type: 'textarea',
+    required: false,
+    visibility: 'basic',
+    source: 'user',
+    description:
+      'Por exemplo: foto ou PDF pelo WhatsApp, na loja ou por formulário. Diga também até quantos meses de validade vocês aceitam.',
+    contextPath: 'segment.prescriptionIntake',
+  },
+  {
+    key: 'segment.assemblyLeadTime',
+    label: 'Prazos de montagem',
+    type: 'text',
+    required: false,
+    visibility: 'basic',
+    source: 'user',
+    description:
+      'Prazo médio por tipo de lente, como visão simples e multifocal.',
+    contextPath: 'segment.assemblyLeadTime',
+  },
+  {
+    key: 'segment.brands',
+    label: 'Marcas e grifes',
+    type: 'textarea',
+    required: false,
+    visibility: 'advanced',
+    source: 'briefing',
+    contextPath: 'segment.brands',
+  },
+];
+
+/**
+ * How an optical store's agent treats a prescription, for every agent of the
+ * mode. Values read from a prescription are never stored as facts: the team
+ * checks them. An unreadable file is still a received prescription.
+ */
+const OPTICAL_GUIDANCE = [
+  'registre situacao_da_receita com um destes valores: sem receita, enviada, ilegivel, vencida',
+  'receita recebida por foto ou PDF que voce nao consegue ler: registre situacao_da_receita=enviada, agradeca, nao peca para reenviar e chame uma pessoa (handoff) para conferir',
+  'nunca grave grau, eixo, adicao, DNP ou altura como fato; se ler esses valores, cite-os somente no resumo para a equipe conferir',
+  'sem receita ou com receita vencida: ofereca schedule_eye_exam somente se companyContext.segment.eyeExam disser que a otica faz exame; senao, oriente procurar um oftalmologista',
+  'ofereca fill_prescription_form somente com o link do formulario presente no contexto da empresa ou nas instrucoes do negocio; nunca invente link',
+];
+
 const developerOverridesSchema = {
   allow: [
     'rawSystemPrompt',
@@ -462,6 +527,15 @@ function ctasFor(key: LeadFlowBusinessMode): string[] {
         'provide_order_details',
         'talk_to_specialist',
       ];
+    case LeadFlowBusinessMode.OpticalStore:
+      return [
+        'send_prescription',
+        'fill_prescription_form',
+        'request_quote',
+        'schedule_eye_exam',
+        'visit_store',
+        'talk_to_specialist',
+      ];
     default:
       return ['confirm_interest', 'request_quote', 'talk_to_specialist'];
   }
@@ -472,6 +546,7 @@ function conversationPlaybook(input: {
   goals: string[];
   fields: string[];
   recommendedApps: string[];
+  guidance?: string[];
 }): ConversationPlaybook {
   const allowedCtas = ctasFor(input.key);
   const isAgency = input.key === LeadFlowBusinessMode.AgencyServices;
@@ -544,6 +619,7 @@ function conversationPlaybook(input: {
         guidance: [
           'nao transforme a conversa em interrogatorio',
           'CTA pode ser apresentado antes de toda a qualificacao',
+          ...(input.guidance ?? []),
         ],
       },
       {
@@ -566,16 +642,21 @@ function conversationPlaybook(input: {
       minimumContextFields: requiredContextFields.length,
       requiredContextFields,
       maxAgentRepliesWithoutCta: 3,
-      requiresOperationalCapability: Object.fromEntries(
-        allowedCtas
+      // `forms` is a paid add-on: the runtime drops a CTA that needs it when
+      // the workspace has not turned it on (`playbookForCapabilities`).
+      requiresOperationalCapability: Object.fromEntries<string>([
+        ...allowedCtas
           .filter((cta) => /schedule|appointment|order/.test(cta))
-          .map((cta) => [
+          .map((cta): [string, string] => [
             cta,
             input.recommendedApps.includes('appointments')
               ? 'appointments'
               : 'human_handoff',
           ]),
-      ),
+        ...allowedCtas
+          .filter((cta) => /_form$/.test(cta))
+          .map((cta): [string, string] => [cta, 'forms']),
+      ]),
     },
     handoffRules: [
       { key: 'human_requested', condition: 'lead solicita uma pessoa' },
@@ -606,6 +687,8 @@ function template(input: {
   promptUser: string;
   recommendedApps: string[];
   supportedIntegrations: string[];
+  segmentFields?: LeadFlowJsonObject[];
+  guidance?: string[];
 }): LeadFlowBusinessModeTemplateCatalogItem {
   return {
     key: input.key,
@@ -625,7 +708,12 @@ function template(input: {
     },
     qualificationFields: qualificationFields(input.fields),
     agentPromptTemplate: prompt(input.promptSystem, input.promptUser),
-    clientPromptSchema,
+    clientPromptSchema: input.segmentFields?.length
+      ? {
+          ...clientPromptSchema,
+          fields: [...clientPromptSchema.fields, ...input.segmentFields],
+        }
+      : clientPromptSchema,
     inboxRules: defaultInboxRules,
     handoffRules: defaultHandoffRules,
     recommendedApps: apps(input.recommendedApps),
@@ -642,6 +730,7 @@ function template(input: {
         goals: input.goals,
         fields: input.fields,
         recommendedApps: input.recommendedApps,
+        guidance: input.guidance,
       }) as unknown as LeadFlowJsonObject,
       operationsChat: getOperationsChatCatalog(input.key),
     },
@@ -953,6 +1042,39 @@ export const LEADFLOW_BUSINESS_MODE_TEMPLATES: LeadFlowBusinessModeTemplateCatal
         'Colete objetivo, experiencia, disponibilidade e preferencias para encaminhar o melhor plano.',
       recommendedApps: ['whatsapp', 'appointments', 'contacts'],
       supportedIntegrations: ['whatsapp', 'webchat'],
+    }),
+    template({
+      key: LeadFlowBusinessMode.OpticalStore,
+      name: 'Óticas',
+      description:
+        'Atende quem procura óculos de grau, solares, lentes de contato e exame de vista, da receita ao orçamento conferido.',
+      category: 'health_retail',
+      stageNames: [
+        'Novo contato',
+        'Receita ou exame',
+        'Orcamento',
+        'Pedido em montagem',
+        'Entregue',
+      ],
+      goals: [
+        'enviar orcamento conferido',
+        'agendar exame de vista',
+        'receber a receita',
+      ],
+      fields: [
+        'Necessidade',
+        'Situacao da receita',
+        'Tipo de lente',
+        'Preferencia de armacao',
+      ],
+      promptSystem:
+        'Atue como consultor optico: entenda a necessidade, receba a receita e encaminhe um orcamento conferido pela equipe. Nao diagnostique, nao indique grau, nao substitua o exame e nao trate a receita como parecer clinico.',
+      promptUser:
+        'Identifique se e oculos de grau, solar, lentes de contato, exame ou ajuste/conserto; peca a receita (foto, PDF ou formulario, se houver); colete preferencias de armacao e lente.',
+      recommendedApps: ['whatsapp', 'forms', 'appointments', 'contacts'],
+      supportedIntegrations: ['whatsapp', 'webchat'],
+      segmentFields: OPTICAL_SEGMENT_FIELDS,
+      guidance: OPTICAL_GUIDANCE,
     }),
   ];
 

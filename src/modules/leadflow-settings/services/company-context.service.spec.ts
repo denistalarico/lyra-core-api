@@ -23,6 +23,7 @@ describe('CompanyContextService', () => {
         'faq',
         'links',
         'legacyTone',
+        'segment',
       ]),
     );
     expect(keys).not.toContain('schemaVersion');
@@ -70,6 +71,19 @@ describe('CompanyContextService', () => {
       service: { businessHours: '9-18', handoffRules: 'Cobrança' },
       legacyTone: 'consultivo',
     });
+  });
+
+  it('stores niche answers under segment, and only when there are any', () => {
+    expect(
+      service.fromLegacy({ businessName: 'Ótica Sol' }),
+    ).not.toHaveProperty('segment');
+    expect(
+      service.fromLegacy({
+        'segment.eyeExam': 'Optometrista, R$ 80',
+        'segment.brands': '',
+        eyeExam: 'chave sem prefixo é ignorada',
+      }).segment,
+    ).toEqual({ eyeExam: 'Optometrista, R$ 80' });
   });
 
   it('converts legacy multiline list fields without empty items', () => {

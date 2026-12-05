@@ -91,6 +91,12 @@ const SAFETY_RULES: Record<string, string> = {
     'Faça somente a triagem inicial; a análise do caso é de um especialista.',
   no_individual_training_or_diet_prescription:
     'Não prescreva treino, dieta ou conduta de saúde individual.',
+  no_prescription_interpretation:
+    'Não interprete receita de óculos nem indique grau ou lente por critério clínico; o que ler de uma receita é só para a equipe conferir.',
+  no_exam_conditioned_on_purchase:
+    'Nunca condicione o exame de vista à compra nem ofereça exame grátis na compra.',
+  sensitive_health_data:
+    'Receita e informações de saúde são dados sensíveis: peça só o necessário e não repita os valores da receita na conversa.',
 };
 
 const LANGUAGE_CODE = /^[a-z]{2}(-[A-Z]{2})?$/;

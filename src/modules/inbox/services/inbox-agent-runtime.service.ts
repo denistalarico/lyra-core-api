@@ -39,8 +39,10 @@ import { LeadFlowSettingsContextType } from '../../leadflow-settings/enums/leadf
 import {
   businessModeInstructionFor,
   resolveDecisionActions,
+  playbookWithAddons,
   selectConversationPlaybook,
 } from '../runtime/agent-decision-inputs';
+import { readFormsAddonEnabled } from '../../forms/forms-addon.state';
 import { agentPromptProfileFrom } from '../runtime/agent-prompt-profile';
 import { InboxAgentDecisionEntity } from '../entities/inbox-agent-decision.entity';
 import type { InboxAgentDecisionReviewOutcome } from '../entities/inbox-agent-decision.entity';
@@ -545,11 +547,14 @@ export class InboxAgentRuntimeService {
         snapshot: version?.snapshot,
         agent,
       });
-      const conversationPlaybook = selectConversationPlaybook(
-        businessModeTemplate,
-        effectiveBusinessMode,
-        agent.type,
-        agentProfile.attendance,
+      const conversationPlaybook = await playbookWithAddons(
+        selectConversationPlaybook(
+          businessModeTemplate,
+          effectiveBusinessMode,
+          agent.type,
+          agentProfile.attendance,
+        ),
+        () => readFormsAddonEnabled(this.dataSource, batch),
       );
       const canonicalFacts = canonicalConversationFacts({
         conversationTitle: conversation.title,
