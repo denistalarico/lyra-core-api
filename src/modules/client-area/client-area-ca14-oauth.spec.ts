@@ -141,6 +141,14 @@ describe('CA14 OAuth session binding (canonical Ads service, provider mocked)', 
       new URL(clientAreaOAuthRedirect(target, { clientAreaBinding: binding }))
         .origin,
     ).toBe('https://agency.example.test');
+    // 2026-12-05: Inbox channels return to LeadFlow › Apps e integrações.
+    expect(
+      new URL(
+        clientAreaOAuthRedirect(target, {
+          clientAreaBinding: { ...binding, module: 'leadflow_inbox' },
+        }),
+      ).pathname,
+    ).toBe(`/client-area/c/${scope.companyContextId}/settings/apps`);
     expect(
       clientAreaOAuthRedirect(target, {
         clientAreaBinding: {

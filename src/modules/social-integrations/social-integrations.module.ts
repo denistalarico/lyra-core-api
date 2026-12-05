@@ -189,6 +189,9 @@ import { SocialIntegrationsController } from './social-integrations.controller';
   // reaching for the connection repository instead.
   exports: [
     MetaAdsOAuthService,
+    // 2026-12-05: the Client Area integrations facade starts and selects these too.
+    LinkedInAdsOAuthService,
+    TikTokAdsOAuthService,
     SocialAdBreakdownReadService,
     MetaAdsGraphService,
     SocialAdConnectionService,

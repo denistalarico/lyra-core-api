@@ -42,12 +42,39 @@ export const CLIENT_AREA_INTEGRATION_PROVIDERS = [
   'facebook',
   'instagram_facebook',
   'instagram_direct',
+  // 2026-12-05: the rest of the Social grid whose OAuth already binds to a
+  // Client Area session. Google stays agency-only (social-google.client-area.spec).
+  'linkedin',
+  'tiktok',
+  'tiktok_business',
+  'threads',
+  'linkedin_ads',
+  'tiktok_ads',
   'inbox_instagram',
   'inbox_messenger',
   'inbox_whatsapp',
 ] as const;
 export type ClientAreaIntegrationProvider =
   (typeof CLIENT_AREA_INTEGRATION_PROVIDERS)[number];
+export const CLIENT_AREA_AD_PROVIDERS = [
+  'meta_ads',
+  'linkedin_ads',
+  'tiktok_ads',
+] as const;
+export type ClientAreaAdProvider = (typeof CLIENT_AREA_AD_PROVIDERS)[number];
+export const isClientAreaAdProvider = (
+  provider: ClientAreaIntegrationProvider,
+): provider is ClientAreaAdProvider =>
+  (CLIENT_AREA_AD_PROVIDERS as readonly string[]).includes(provider);
+/** The company module whose Owner may manage the provider's connections. */
+export function clientAreaIntegrationModule(
+  provider: ClientAreaIntegrationProvider,
+): 'leadflow_inbox' | 'social_campaigns' | 'social_planner' {
+  if (provider.startsWith('inbox_')) return 'leadflow_inbox';
+  return isClientAreaAdProvider(provider)
+    ? 'social_campaigns'
+    : 'social_planner';
+}
 export class ClientAreaConnectIntegrationDto {
   @IsOptional() @IsBoolean() acceptedRules?: boolean;
 }
@@ -97,14 +124,7 @@ export class ClientAreaProductSettingsController {
     ctx: ClientAreaContext,
     provider: ClientAreaIntegrationProvider,
   ) {
-    this.owner(
-      ctx,
-      provider.startsWith('inbox_')
-        ? 'leadflow_inbox'
-        : provider === 'meta_ads'
-          ? 'social_campaigns'
-          : 'social_planner',
-    );
+    this.owner(ctx, clientAreaIntegrationModule(provider));
   }
   private mutation(ctx: ClientAreaContext) {
     this.limits.consume({ security_identity: `${ctx.tenantId}:${ctx.userId}` });

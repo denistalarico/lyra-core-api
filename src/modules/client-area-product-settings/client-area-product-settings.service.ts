@@ -11,9 +11,12 @@ import {
 import type { RequestContext } from '../../common/context/request-context.interface';
 import { toCompanyAwareScope } from '../client-area/client-area-scope';
 import type { ClientAreaContext } from '../client-area/client-area.types';
-import type {
-  ClientAreaCompleteWhatsAppDto,
-  ClientAreaIntegrationProvider,
+import {
+  clientAreaIntegrationModule,
+  isClientAreaAdProvider,
+  type ClientAreaAdProvider,
+  type ClientAreaCompleteWhatsAppDto,
+  type ClientAreaIntegrationProvider,
 } from '../client-area/controllers/client-area-product-settings.controller';
 import { PlatformBusinessProfileService } from '../platform-settings/services/platform-business-profile.service';
 import type { UpdateBusinessProfileDto } from '../platform-settings/dto/update-business-profile.dto';
@@ -22,6 +25,8 @@ import { LeadFlowBusinessModeTemplateService } from '../leadflow-settings/servic
 import { mapBusinessModeSummaryResponse } from '../platform-settings/dto/business-mode-summary.view';
 import { MetaAdsOAuthService } from '../social-integrations/services/meta-ads-oauth.service';
 import { SocialAdConnectionService } from '../social-integrations/services/social-ad-connection.service';
+import { LinkedInAdsOAuthService } from '../social-integrations/services/linkedin-ads-oauth.service';
+import { TikTokAdsOAuthService } from '../social-integrations/services/tiktok-ads-oauth.service';
 import { SocialOrganicOAuthService } from '../social-organic/connections/social-organic-oauth.service';
 import { SocialOrganicConnectionService } from '../social-organic/connections/social-organic-connection.service';
 import { CONNECTION_MODES } from '../social-organic/connections/social-organic.controller';
@@ -56,6 +61,8 @@ export class ClientAreaProductSettingsService implements OnModuleInit {
     private readonly whatsapp: WhatsAppEmbeddedSignupService,
     private readonly inbox: InboxService,
     private readonly lifecycle: InboxChannelLifecycleService,
+    private readonly linkedInAdsOAuth: LinkedInAdsOAuthService,
+    private readonly tikTokAdsOAuth: TikTokAdsOAuthService,
   ) {}
 
   onModuleInit() {
@@ -164,12 +171,16 @@ export class ClientAreaProductSettingsService implements OnModuleInit {
       userId: ctx.userId,
       sessionId: ctx.sessionId,
       companyContextId: ctx.companyContextId,
-      module: provider.startsWith('inbox_')
-        ? 'leadflow_inbox'
-        : provider === 'meta_ads'
-          ? 'social_campaigns'
-          : 'social_planner',
+      module: clientAreaIntegrationModule(provider),
     };
+  }
+  /** Each ad network keeps its own OAuth service; listing and disconnect are shared. */
+  private adsOAuthFor(provider: ClientAreaAdProvider) {
+    return provider === 'linkedin_ads'
+      ? this.linkedInAdsOAuth
+      : provider === 'tiktok_ads'
+        ? this.tikTokAdsOAuth
+        : this.adsOAuth;
   }
   private inboxInput(ctx: ClientAreaContext) {
     return {
@@ -182,7 +193,11 @@ export class ClientAreaProductSettingsService implements OnModuleInit {
     if (
       provider === 'facebook' ||
       provider === 'instagram_facebook' ||
-      provider === 'instagram_direct'
+      provider === 'instagram_direct' ||
+      provider === 'linkedin' ||
+      provider === 'tiktok' ||
+      provider === 'tiktok_business' ||
+      provider === 'threads'
     )
       return { ...CONNECTION_MODES[provider], connectionMode: provider };
     throw new NotFoundException('Integration is unavailable.');
@@ -191,8 +206,8 @@ export class ClientAreaProductSettingsService implements OnModuleInit {
   async connect(ctx: ClientAreaContext, input: IntegrationInput) {
     const scope = toCompanyAwareScope(ctx),
       clientAreaBinding = this.binding(ctx, input.provider);
-    if (input.provider === 'meta_ads')
-      return this.adsOAuth.start({
+    if (isClientAreaAdProvider(input.provider))
+      return this.adsOAuthFor(input.provider).start({
         ...scope,
         userId: ctx.userId,
         clientAreaBinding,
@@ -219,28 +234,30 @@ export class ClientAreaProductSettingsService implements OnModuleInit {
   }
   async list(ctx: ClientAreaContext, input: IntegrationInput) {
     const scope = toCompanyAwareScope(ctx);
-    if (input.provider === 'meta_ads')
+    if (isClientAreaAdProvider(input.provider))
       return {
         items: (
           await this.ads.list({ ...scope, clientAreaSessionId: ctx.sessionId })
-        ).map((row) => ({
-          id: row.id,
-          provider: row.provider,
-          state: row.state,
-          status: row.status,
-          maskedAccountId: row.maskedAccountId,
-          accountName: row.accountName,
-          currency: row.currency,
-          timezone: row.timezone,
-          tokenExpiresAt: row.tokenExpiresAt,
-          hasCredential: row.hasCredential,
-          availableAccounts: row.availableAccounts?.map((account) => ({
-            externalAccountId: account.externalAccountId,
-            accountName: account.accountName,
-            currency: account.currency,
-            timezone: account.timezone,
+        )
+          .filter((row) => row.provider === input.provider)
+          .map((row) => ({
+            id: row.id,
+            provider: row.provider,
+            state: row.state,
+            status: row.status,
+            maskedAccountId: row.maskedAccountId,
+            accountName: row.accountName,
+            currency: row.currency,
+            timezone: row.timezone,
+            tokenExpiresAt: row.tokenExpiresAt,
+            hasCredential: row.hasCredential,
+            availableAccounts: row.availableAccounts?.map((account) => ({
+              externalAccountId: account.externalAccountId,
+              accountName: account.accountName,
+              currency: account.currency,
+              timezone: account.timezone,
+            })),
           })),
-        })),
       };
     if (input.provider.startsWith('inbox_')) {
       const type =
@@ -299,10 +316,10 @@ export class ClientAreaProductSettingsService implements OnModuleInit {
   }
   async select(ctx: ClientAreaContext, input: IntegrationInput) {
     const scope = toCompanyAwareScope(ctx);
-    if (input.provider === 'meta_ads') {
+    if (isClientAreaAdProvider(input.provider)) {
       if (input.externalIds.length !== 1)
         throw new BadRequestException('Select one account.');
-      await this.adsOAuth.select({
+      await this.adsOAuthFor(input.provider).select({
         ...scope,
         userId: ctx.userId,
         clientAreaSessionId: ctx.sessionId,
@@ -380,9 +397,15 @@ export class ClientAreaProductSettingsService implements OnModuleInit {
   }
   async disconnect(ctx: ClientAreaContext, input: IntegrationInput) {
     const scope = toCompanyAwareScope(ctx);
-    if (input.provider === 'meta_ads')
+    if (isClientAreaAdProvider(input.provider)) {
+      // The card disconnects only its own network's connection.
+      const { items } = (await this.list(ctx, input)) as {
+        items: Array<{ id: string }>;
+      };
+      if (!items.some((row) => row.id === input.connectionId))
+        throw new NotFoundException('Connection is unavailable.');
       await this.ads.disconnect({ ...scope, connectionId: input.connectionId });
-    else if (input.provider.startsWith('inbox_')) {
+    } else if (input.provider.startsWith('inbox_')) {
       const channel = await this.inbox.assertChannelInContext(
         this.requestContext(ctx),
         input.connectionId,

@@ -9,6 +9,8 @@ import { LeadFlowBusinessModeTemplateService } from '../leadflow-settings/servic
 import { SocialIntegrationsModule } from '../social-integrations/social-integrations.module';
 import { MetaAdsOAuthService } from '../social-integrations/services/meta-ads-oauth.service';
 import { SocialAdConnectionService } from '../social-integrations/services/social-ad-connection.service';
+import { LinkedInAdsOAuthService } from '../social-integrations/services/linkedin-ads-oauth.service';
+import { TikTokAdsOAuthService } from '../social-integrations/services/tiktok-ads-oauth.service';
 import { SocialOrganicModule } from '../social-organic/social-organic.module';
 import { SocialOrganicOAuthService } from '../social-organic/connections/social-organic-oauth.service';
 import { SocialOrganicConnectionService } from '../social-organic/connections/social-organic-connection.service';
@@ -47,7 +49,13 @@ const ads = {
         { externalAccountId: 'account', accessToken: 'must-not-escape' },
       ],
     },
+    { id: 'linkedin-connection', provider: 'linkedin_ads', state: 'connected' },
   ]),
+};
+const linkedInAdsOAuth = {
+  start: jest
+    .fn()
+    .mockResolvedValue({ authorizationUrl: 'https://linkedin.example.test' }),
 };
 const adsOAuth = {
   start: jest
@@ -71,8 +79,24 @@ const tokens = [
   WhatsAppEmbeddedSignupService,
   InboxService,
   InboxChannelLifecycleService,
+  LinkedInAdsOAuthService,
+  TikTokAdsOAuthService,
 ];
-const values = [business, {}, adsOAuth, ads, {}, {}, {}, {}, whatsapp, {}, {}];
+const values = [
+  business,
+  {},
+  adsOAuth,
+  ads,
+  {},
+  {},
+  {},
+  {},
+  whatsapp,
+  {},
+  {},
+  linkedInAdsOAuth,
+  {},
+];
 @Module({
   providers: tokens.map((provide, index) => ({
     provide,
@@ -135,6 +159,34 @@ describe('CA14 product settings real module/registry wiring', () => {
     });
     expect(JSON.stringify(listed)).not.toMatch(
       /must-not-escape|clientAreaBinding|metadata/,
+    );
+    // 2026-12-05: each ad card lists only its own network.
+    expect(listed).toEqual({
+      items: [expect.objectContaining({ id: 'connection' })],
+    });
+    expect(
+      await registry.call('integrations.list', context, {
+        provider: 'linkedin_ads',
+      }),
+    ).toEqual({
+      items: [expect.objectContaining({ id: 'linkedin-connection' })],
+    });
+    await registry.call('integrations.connect', context, {
+      provider: 'linkedin_ads',
+    });
+    expect(linkedInAdsOAuth.start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        companyContextId: 'company',
+        clientAreaBinding: {
+          tenantId: 'tenant',
+          workspaceId: 'workspace',
+          agencyClientId: 'client',
+          userId: 'user',
+          sessionId: 'session',
+          companyContextId: 'company',
+          module: 'social_campaigns',
+        },
+      }),
     );
     await registry.call('integrations.connect', context, {
       provider: 'meta_ads',
