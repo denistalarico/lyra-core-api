@@ -214,6 +214,69 @@ describe('InboxProviderService', () => {
     ).toBe('a.wav');
   });
 
+  it('reads a PDF as a file input on the decision model and flags an unreadable one', async () => {
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(
+        Response.json({
+          choices: [
+            {
+              message: { content: ' OD -1,25  OE -1,00 ' },
+              finish_reason: 'stop',
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          choices: [
+            { message: { content: 'ILEGIVEL' }, finish_reason: 'stop' },
+          ],
+        }),
+      );
+    const provider = liveDecisionProvider();
+    const input = {
+      tenantId: 't',
+      workspaceId: 'w',
+      assetId: 'a',
+      mimeType: 'application/pdf',
+      checksum: 'sum',
+      bytes: Buffer.from('%PDF-1.7'),
+      idempotencyKey: 'i',
+    };
+
+    await expect(provider.readDocument(input)).resolves.toMatchObject({
+      text: 'OD -1,25  OE -1,00',
+      readable: true,
+      model: 'gpt-5.6-terra',
+      processorVersion: 'document-v1',
+    });
+    const body = JSON.parse(
+      (fetchMock.mock.calls[0][1] as RequestInit).body as string,
+    ) as {
+      model: string;
+      messages: Array<{ content: unknown }>;
+    };
+    expect(body.model).toBe('gpt-5.6-terra');
+    expect(body.messages[1].content).toEqual([
+      {
+        type: 'file',
+        file: {
+          filename: 'a.pdf',
+          file_data: `data:application/pdf;base64,${Buffer.from('%PDF-1.7').toString('base64')}`,
+        },
+      },
+    ]);
+    expect(budget.reserve).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: 'vision' }),
+    );
+
+    await expect(provider.readDocument(input)).resolves.toMatchObject({
+      text: '',
+      readable: false,
+    });
+  });
+
   it('preserves verbose JSON for Whisper transcription compatibility', async () => {
     const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(
       Response.json({

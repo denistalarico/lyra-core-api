@@ -61,7 +61,10 @@ import {
   AgentDecisionV1Service,
   BusinessModeActionPlanner,
 } from '../runtime/agent-decision-v1.service';
-import { InboxProviderService } from '../runtime/inbox-provider.service';
+import {
+  INBOX_DOCUMENT_PROCESSOR_VERSION,
+  InboxProviderService,
+} from '../runtime/inbox-provider.service';
 import { InboxRuntimeConfigService } from '../runtime/inbox-runtime-config.service';
 import {
   AgentDecisionV1,
@@ -615,6 +618,11 @@ export class InboxAgentRuntimeService {
       ) {
         transcriptionProjection.push(
           ...(await this.loadVisionFallback(media, derivatives)),
+        );
+      }
+      if (this.provider.supportsMultimodal()) {
+        transcriptionProjection.push(
+          ...(await this.loadDocumentReadings(media, derivatives)),
         );
       }
       const images = this.provider.supportsMultimodal()
@@ -2101,6 +2109,108 @@ export class InboxAgentRuntimeService {
         kind: 'vision_fallback',
         text: result.text.slice(0, 4_000),
       });
+    }
+    return output;
+  }
+
+  /**
+   * PDFs the lead sent, read once per file (cached as a `vision` derivative
+   * of `INBOX_DOCUMENT_PROCESSOR_VERSION`, keyed by checksum) and given to the
+   * decision as text. A PDF that cannot be read — too large, rejected by the
+   * provider, or that the model says it cannot read — still reaches the
+   * decision as `outcome: 'unreadable'`, so the agent knows it arrived (an
+   * optical store's guidance then records the prescription as received and
+   * hands off). Only a failed provider read is retried, on the next turn; a
+   * retryable error retries the batch.
+   */
+  private async loadDocumentReadings(
+    media: InboxMediaAssetEntity[],
+    derivatives: InboxMediaDerivativeEntity[],
+  ): Promise<Array<Record<string, unknown>>> {
+    const pdfs = media
+      .filter(
+        (asset) =>
+          asset.kind === 'document' &&
+          asset.status === 'available' &&
+          asset.mimeType === 'application/pdf' &&
+          Boolean(asset.objectKey) &&
+          Boolean(asset.checksum),
+      )
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, this.config.maxImagesPerRun);
+    const output: Array<Record<string, unknown>> = [];
+    for (const asset of pdfs) {
+      const reading = (text: string | null | undefined) => ({
+        assetId: asset.id,
+        messageEvidenceRef: `message:${asset.messageId}`,
+        evidenceRef: `document:${asset.id}`,
+        kind: 'document_reading',
+        mimeType: asset.mimeType,
+        outcome: text ? 'content' : 'unreadable',
+        text: text?.slice(0, 4_000) ?? '',
+      });
+      const cached = derivatives.find(
+        (item) =>
+          item.mediaAssetId === asset.id &&
+          item.kind === 'vision' &&
+          item.processorVersion === INBOX_DOCUMENT_PROCESSOR_VERSION &&
+          item.assetChecksum === asset.checksum &&
+          item.status === 'available',
+      );
+      if (cached) {
+        output.push(
+          reading(cached.outcome === 'content' ? cached.content : ''),
+        );
+        continue;
+      }
+      if (Number(asset.byteSize ?? 0) > this.config.maxImageBytes) {
+        output.push(reading(''));
+        continue;
+      }
+      try {
+        const file = await this.files.getPrivateAsset(asset.objectKey!);
+        const bytes = await readStream(file.body, this.config.maxImageBytes);
+        const result = await this.provider.readDocument({
+          tenantId: asset.tenantId,
+          workspaceId: asset.workspaceId,
+          assetId: asset.id,
+          mimeType: 'application/pdf',
+          checksum: asset.checksum!,
+          bytes,
+          idempotencyKey: `document:${asset.workspaceId}:${asset.checksum}:${INBOX_DOCUMENT_PROCESSOR_VERSION}`,
+        });
+        await this.dataSource.getRepository(InboxMediaDerivativeEntity).upsert(
+          {
+            tenantId: asset.tenantId,
+            workspaceId: asset.workspaceId,
+            mediaAssetId: asset.id,
+            kind: 'vision',
+            status: 'available',
+            content: result.text,
+            outcome: result.readable ? 'content' : 'empty',
+            provider: result.provider,
+            model: result.model,
+            processorVersion: INBOX_DOCUMENT_PROCESSOR_VERSION,
+            assetChecksum: asset.checksum,
+            usage: result.usage,
+            latencyMs: result.latencyMs,
+            availableAt: new Date(),
+            completedAt: new Date(),
+            errorCode: null,
+          },
+          [
+            'tenantId',
+            'workspaceId',
+            'mediaAssetId',
+            'kind',
+            'processorVersion',
+          ],
+        );
+        output.push(reading(result.readable ? result.text : ''));
+      } catch (error) {
+        if (error instanceof InboxProviderError && error.retryable) throw error;
+        output.push(reading(''));
+      }
     }
     return output;
   }

@@ -22,6 +22,8 @@ const ALLOWED_MIME = new Set([
   'audio/aac',
   'audio/amr',
   'video/mp4',
+  // A prescription or a quote sent as a file; the agent reads it as text.
+  'application/pdf',
 ]);
 const MAX_MEDIA_BYTES = 15 * 1024 * 1024;
 
@@ -243,7 +245,9 @@ export class MetaMediaIngestionWorker {
       (mime === 'audio/mpeg' &&
         (body.subarray(0, 3).toString() === 'ID3' || body[0] === 0xff)) ||
       (mime.startsWith('audio/') && body.length > 8) ||
-      (mime === 'video/mp4' && body.subarray(4, 8).toString() === 'ftyp');
+      (mime === 'video/mp4' && body.subarray(4, 8).toString() === 'ftyp') ||
+      (mime === 'application/pdf' &&
+        body.subarray(0, 5).toString() === '%PDF-');
     if (!valid) throw new Error('mime_signature_mismatch');
   }
   private sanitizeError(error: unknown) {

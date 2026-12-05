@@ -1,4 +1,5 @@
 import { ConflictException } from '@nestjs/common';
+import { Readable } from 'stream';
 import {
   canonicalConversationFacts,
   decisionRepairInstruction,
@@ -144,6 +145,116 @@ describe('InboxAgentRuntimeService safety contracts', () => {
     ).mediaPolicy([original], [{ mediaAssetId: 'media', status: 'failed' }]);
     expect(result).toBe('partial');
     expect(original.status).toBe('available');
+  });
+
+  it('reads a PDF once, reuses the cached reading and passes an unreadable one as unreadable', async () => {
+    const upsert = jest
+      .fn<Promise<void>, [Record<string, unknown>]>()
+      .mockResolvedValue(undefined);
+    const readDocument = jest
+      .fn()
+      .mockResolvedValueOnce({
+        text: 'OD -1,25',
+        readable: true,
+        provider: 'mock',
+        model: 'm',
+        usage: {},
+        latencyMs: 1,
+      })
+      .mockRejectedValueOnce(
+        Object.assign(new Error('provider_request_rejected'), {
+          retryable: false,
+        }),
+      );
+    const service = new InboxAgentRuntimeService(
+      { getRepository: () => ({ upsert }) } as never,
+      {
+        getPrivateAsset: jest.fn().mockResolvedValue({
+          body: Readable.from([Buffer.from('%PDF-1.7')]),
+        }),
+      } as never,
+      { readDocument } as never,
+      { maxImagesPerRun: 3, maxImageBytes: 1024 } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const pdf = (id: string, createdAt: string, byteSize = '8') => ({
+      id,
+      messageId: `m-${id}`,
+      tenantId: 't',
+      workspaceId: 'w',
+      kind: 'document',
+      status: 'available',
+      mimeType: 'application/pdf',
+      objectKey: `k-${id}`,
+      checksum: `sum-${id}`,
+      byteSize,
+      createdAt: new Date(createdAt),
+    });
+    const media = [
+      pdf('cached', '2026-12-01'),
+      pdf('fresh', '2026-12-04'),
+      pdf('rejected', '2026-12-03'),
+      pdf('huge', '2026-12-02', '4096'),
+      { ...pdf('word', '2026-12-05'), mimeType: 'application/msword' },
+    ];
+    const derivatives = [
+      {
+        mediaAssetId: 'cached',
+        kind: 'vision',
+        processorVersion: 'document-v1',
+        assetChecksum: 'sum-cached',
+        status: 'available',
+        outcome: 'content',
+        content: 'Receita de 10/2026',
+      },
+    ];
+    const load = (items: unknown[], cache: unknown[]) =>
+      (
+        service as unknown as {
+          loadDocumentReadings: (
+            media: unknown[],
+            derivatives: unknown[],
+          ) => Promise<Array<Record<string, unknown>>>;
+        }
+      ).loadDocumentReadings(items, cache);
+
+    const readings = await load(media, derivatives);
+
+    // Most recent first, capped at maxImagesPerRun: "cached" is left out.
+    expect(
+      readings.map(({ assetId, outcome, text }) => ({
+        assetId,
+        outcome,
+        text,
+      })),
+    ).toEqual([
+      { assetId: 'fresh', outcome: 'content', text: 'OD -1,25' },
+      { assetId: 'rejected', outcome: 'unreadable', text: '' },
+      { assetId: 'huge', outcome: 'unreadable', text: '' },
+    ]);
+    expect(readings[0]).toMatchObject({
+      evidenceRef: 'document:fresh',
+      messageEvidenceRef: 'message:m-fresh',
+      kind: 'document_reading',
+    });
+    expect(readDocument).toHaveBeenCalledTimes(2);
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(upsert.mock.calls[0][0]).toMatchObject({
+      mediaAssetId: 'fresh',
+      kind: 'vision',
+      processorVersion: 'document-v1',
+      assetChecksum: 'sum-fresh',
+      outcome: 'content',
+    });
+
+    await expect(
+      load([pdf('cached', '2026-12-01')], derivatives),
+    ).resolves.toMatchObject([
+      { assetId: 'cached', text: 'Receita de 10/2026' },
+    ]);
+    expect(readDocument).toHaveBeenCalledTimes(2);
   });
 
   it('orders equal and out-of-order timestamps deterministically', () => {
