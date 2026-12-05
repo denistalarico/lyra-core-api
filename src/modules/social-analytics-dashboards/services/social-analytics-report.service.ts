@@ -23,6 +23,10 @@ import {
   isAllowedReportRequest,
   normalizeReportTimezone,
 } from '../../analytics-reports/analytics-report.helpers';
+import {
+  AGENCY_DASHBOARD_PRINCIPAL,
+  type AnalyticsDashboardPrincipal,
+} from '../../analytics-overview/analytics-dashboard-client-area.policy';
 import type { DashboardChannelId } from '../dashboard-layout.contract';
 import { SocialAnalyticsReportEntity } from '../entities';
 import {
@@ -101,14 +105,24 @@ export class SocialAnalyticsReportService {
     private readonly shares: AnalyticsReportSharesService,
   ) {}
 
-  async list(scope: CompanyAwareScope): Promise<SocialAnalyticsReportView[]> {
+  /**
+   * Every emission retention keeps (`MAX_REPORTS_PER_SCOPE`), newest first: the
+   * Relatórios list reads each report's last emission from here, so a cut
+   * below the retention would report an emitted report as never emitted.
+   */
+  async list(
+    scope: CompanyAwareScope,
+    principal: AnalyticsDashboardPrincipal = AGENCY_DASHBOARD_PRINCIPAL,
+  ): Promise<SocialAnalyticsReportView[]> {
     const rows = await this.reports.find({
       where: this.where(scope),
       order: { createdAt: 'DESC' },
-      take: 60,
+      take: MAX_REPORTS_PER_SCOPE,
     });
 
-    return rows.map((row) => this.toView(row));
+    return (await this.visibleTo(rows, principal)).map((row) =>
+      this.toView(row),
+    );
   }
 
   /**
@@ -294,12 +308,17 @@ export class SocialAnalyticsReportService {
   async getFile(
     scope: CompanyAwareScope,
     id: string,
+    principal: AnalyticsDashboardPrincipal = AGENCY_DASHBOARD_PRINCIPAL,
   ): Promise<{ body: Readable; contentType: string; filename: string }> {
     const report = await this.reports.findOne({
       where: { ...this.where(scope), id },
     });
 
-    if (!report?.storageKey) {
+    // Another user's private emission is as absent as one of another company.
+    if (
+      !report?.storageKey ||
+      (await this.visibleTo([report], principal)).length === 0
+    ) {
       throw new NotFoundException(
         'O arquivo deste relatório não está disponível.',
       );
@@ -400,6 +419,47 @@ export class SocialAnalyticsReportService {
       scope.companyContextId ?? 'root',
       `${id}.${extension}`,
     ].join('/');
+  }
+
+  /**
+   * D-AR-11 — on the Client Area, an emission of another user's private report
+   * is not listed nor served; the issuer keeps theirs. The Agency, which does
+   * not own private reports, is not limited here (as in the share routes).
+   */
+  private async visibleTo<Row extends SocialAnalyticsReportEntity>(
+    rows: Row[],
+    principal: AnalyticsDashboardPrincipal,
+  ): Promise<Row[]> {
+    const viewer = principal.clientAreaUserId;
+    if (!viewer) return rows;
+
+    const sources = [
+      ...new Set(
+        rows
+          .filter((row) => row.dashboardId && row.createdById !== viewer)
+          .map((row) => row.dashboardId as string),
+      ),
+    ];
+    if (sources.length === 0) return rows;
+
+    const hidden = new Set(
+      (
+        await this.reports.manager.query<Array<{ id: string }>>(
+          `SELECT id FROM social_analytics_dashboards
+            WHERE id = ANY($1::uuid[])
+              AND client_area_owner_user_id IS NOT NULL
+              AND client_area_owner_user_id <> $2`,
+          [sources, viewer],
+        )
+      ).map((row) => row.id),
+    );
+
+    return rows.filter(
+      (row) =>
+        row.createdById === viewer ||
+        !row.dashboardId ||
+        !hidden.has(row.dashboardId),
+    );
   }
 
   private where(scope: CompanyAwareScope) {

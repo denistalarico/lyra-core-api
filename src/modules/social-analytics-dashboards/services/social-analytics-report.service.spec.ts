@@ -34,6 +34,7 @@ function fixture() {
     find: jest.fn().mockResolvedValue([]),
     findOne: jest.fn(),
     remove: jest.fn().mockResolvedValue(undefined),
+    manager: { query: jest.fn().mockResolvedValue([]) },
   };
   const profiles = {
     findOne: jest.fn().mockResolvedValue({
@@ -201,5 +202,86 @@ describe('SocialAnalyticsReportService stored files', () => {
         companyContextId: 'company-1',
       }),
     });
+  });
+
+  it('AR-6 review: lists every emission retention keeps, newest first', async () => {
+    const { service, reports } = fixture();
+
+    await service.list(scope);
+
+    expect(reports.find).toHaveBeenCalledWith(
+      expect.objectContaining({ order: { createdAt: 'DESC' }, take: 200 }),
+    );
+    // The Agency is not limited: no ownership lookup.
+    expect(reports.manager.query).not.toHaveBeenCalled();
+  });
+
+  it("AR-6 review (D-AR-11): a Client Area user does not list another user's private emission", async () => {
+    const { service, reports } = fixture();
+    const row = (
+      id: string,
+      dashboardId: string | null,
+      createdById: string,
+    ) => ({
+      id,
+      title: id,
+      dashboardId,
+      channels: [],
+      periodSince: '2026-09-01',
+      periodUntil: '2026-09-30',
+      pageMode: 'paginated',
+      createdAt: new Date('2026-10-01T12:00:00Z'),
+      issuedByName: null,
+      issuedTimezone: 'UTC',
+      storageKey: `${id}.pdf`,
+      createdById,
+    });
+    reports.find.mockResolvedValue([
+      row('others-private', 'private-of-owner', 'owner-1'),
+      row('agency-report', 'shared-report', 'agency-user'),
+      row('legacy', null, 'agency-user'),
+      row('mine', 'private-of-me', 'operator-1'),
+    ]);
+    reports.manager.query.mockResolvedValue([{ id: 'private-of-owner' }]);
+
+    const items = await service.list(scope, { clientAreaUserId: 'operator-1' });
+
+    expect(items.map((item) => item.id)).toEqual([
+      'agency-report',
+      'legacy',
+      'mine',
+    ]);
+    // Only the sources the viewer did not issue are looked up.
+    expect(reports.manager.query).toHaveBeenCalledWith(
+      expect.stringContaining('client_area_owner_user_id <> $2'),
+      [['private-of-owner', 'shared-report'], 'operator-1'],
+    );
+  });
+
+  it("AR-6 review (D-AR-11): another user's private emission is not served to a Client Area user", async () => {
+    const { service, reports, files } = fixture();
+    reports.findOne.mockResolvedValue({
+      id: 'report-1',
+      title: 'Privado',
+      dashboardId: 'private-of-owner',
+      createdById: 'owner-1',
+      storageKey: 'social-analytics-reports/report-1.pdf',
+      fileName: 'privado.pdf',
+    });
+    reports.manager.query.mockResolvedValue([{ id: 'private-of-owner' }]);
+
+    await expect(
+      service.getFile(scope, 'report-1', { clientAreaUserId: 'operator-1' }),
+    ).rejects.toThrow('O arquivo deste relatório não está disponível.');
+    expect(files.getPrivateAsset).not.toHaveBeenCalled();
+
+    // The owner who issued it still opens it.
+    files.getPrivateAsset.mockResolvedValue({
+      body: Readable.from(Buffer.from('%PDF-1.7')),
+      contentType: 'application/pdf',
+    });
+    await expect(
+      service.getFile(scope, 'report-1', { clientAreaUserId: 'owner-1' }),
+    ).resolves.toEqual(expect.objectContaining({ filename: 'privado.pdf' }));
   });
 });
