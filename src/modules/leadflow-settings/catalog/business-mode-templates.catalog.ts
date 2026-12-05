@@ -100,13 +100,16 @@ const clientPromptSchema = {
       contextPath: 'identity.regionsServed',
     },
 
-    // --- basic: the only questions the product genuinely has to ask ---------
+    // --- advanced: company-wide defaults. Each agent now sets its own success,
+    // invitation and "when to call a person" in its Atendimento tab
+    // (`behaviorConfig.attendance`); these still apply to an agent that left
+    // those blank, as company context. ---------------------------------------
     {
       key: 'conversionGoal',
       label: 'O que conta como sucesso',
       type: 'text',
       required: false,
-      visibility: 'basic',
+      visibility: 'advanced',
       source: 'user',
       description:
         'O próximo passo que você quer que a conversa alcance. É por ele que a Lyra conduz o atendimento.',
@@ -117,7 +120,7 @@ const clientPromptSchema = {
       label: 'Convite usado na conversa',
       type: 'text',
       required: false,
-      visibility: 'basic',
+      visibility: 'advanced',
       source: 'user',
       description: 'A frase com que a Lyra convida o contato a avançar.',
       contextPath: 'qualification.preferredCta',
@@ -127,7 +130,7 @@ const clientPromptSchema = {
       label: 'Quando chamar uma pessoa do time',
       type: 'textarea',
       required: false,
-      visibility: 'basic',
+      visibility: 'advanced',
       source: 'user',
       description:
         'As situações em que a Lyra deve parar de responder e passar a conversa para alguém.',

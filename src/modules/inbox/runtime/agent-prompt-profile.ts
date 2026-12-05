@@ -1,3 +1,9 @@
+import {
+  AGENT_HANDOFF_WHEN,
+  AGENT_RESPONSE_LENGTH_CHARS,
+  readAgentAttendance,
+  type AgentAttendance,
+} from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import { resolveAgentRolePolicy } from '../../leadflow-agents/catalog/agent-role-policy.catalog';
 
 /**
@@ -14,6 +20,8 @@ export type AgentPromptProfile = {
   type: string | null;
   behavior: Record<string, unknown>;
   safetyRules: string[];
+  /** The agent's "Atendimento" tab (`behaviorConfig.attendance`), normalized. */
+  attendance?: AgentAttendance | null;
 };
 
 export function agentPromptProfileFrom(input: {
@@ -43,6 +51,7 @@ export function agentPromptProfileFrom(input: {
     safetyRules: safetyRules.filter(
       (item): item is string => typeof item === 'string',
     ),
+    attendance: readAgentAttendance(behavior.attendance),
   };
 }
 
@@ -52,13 +61,6 @@ const FORMALITY: Record<string, string> = {
   balanced: 'Formalidade: cordial e natural, nem formal demais nem com gírias.',
   formal:
     'Formalidade: formal e respeitosa; use "senhor"/"senhora" quando o contato não indicar outra forma.',
-};
-
-const PROACTIVITY: Record<string, string> = {
-  low: 'Proatividade: baixa. Responda ao que foi perguntado e só sugira o próximo passo quando o contato demonstrar interesse.',
-  balanced:
-    'Proatividade: equilibrada. Responda e, quando fizer sentido, sugira o próximo passo.',
-  high: 'Proatividade: alta. Depois de responder, conduza a conversa para o próximo passo do playbook.',
 };
 
 const AUDIENCE: Record<string, string> = {
@@ -106,15 +108,17 @@ export function compileAgentRoleLayer(
   const behavior = profile.behavior;
   const style = role.conversationStyle;
   const cta = role.ctaPolicy;
+  const length = profile.attendance?.responseLength;
+  const replyChars = length
+    ? AGENT_RESPONSE_LENGTH_CHARS[length]
+    : style.replyChars;
   const lines = [
     `Papel do agente: ${role.roleTitle}. Objetivo: ${role.objective}`,
-    `Estilo: ${style.guidance} Mire em até ~${style.replyChars} caracteres por resposta e ${style.questionsPerMessage === 1 ? 'faça uma pergunta por vez' : 'no máximo duas perguntas'}.`,
+    `Estilo: ${style.guidance} Mire em até ~${replyChars} caracteres por resposta e ${style.questionsPerMessage === 1 ? 'faça uma pergunta por vez' : 'no máximo duas perguntas'}.`,
     `Convite (CTA): ${cta.guidance}${typeof cta.requiredAfterReplies === 'number' ? ` Depois de ${cta.requiredAfterReplies} respostas suas, com o contexto mínimo disponível, a decisão precisa trazer recommended_cta.` : ''}`,
   ];
   const formality = FORMALITY[String(behavior.formality)];
   if (formality) lines.push(formality);
-  const proactivity = PROACTIVITY[String(behavior.proactivity)];
-  if (proactivity) lines.push(proactivity);
   lines.push(introductionRule(behavior.introductionPolicy, firstAgentReply));
   const language =
     typeof behavior.language === 'string' &&
@@ -134,6 +138,13 @@ export function compileAgentRoleLayer(
   );
   const audience = AUDIENCE[String(behavior.serviceAudience)];
   if (audience) lines.push(audience);
+  const handoffWhen = (profile.attendance?.handoffWhen ?? []).map(
+    (key) => AGENT_HANDOFF_WHEN[key],
+  );
+  if (handoffWhen.length) {
+    lines.push('Chame uma pessoa (handoff) quando:');
+    lines.push(...handoffWhen.map((item) => `- ${item}`));
+  }
   const safety = [...new Set(profile.safetyRules)]
     .map((key) => SAFETY_RULES[key])
     .filter((item): item is string => Boolean(item));
@@ -165,15 +176,6 @@ const TONES: Record<string, string> = {
   persuasivo: 'persuasivo, sem pressão indevida',
 };
 
-const RESPONSE_STYLES: Record<string, string> = {
-  conciso: 'conciso (frases curtas, sem rodeios)',
-  conversacional: 'conversacional (natural, como numa conversa)',
-  detalhado: 'detalhado (dê mais contexto quando ajudar)',
-  didatico: 'didático (explique em passos simples)',
-  orientado_a_acao: 'orientado à ação (termine indicando o próximo passo)',
-  executivo: 'executivo (direto ao ponto, sem floreios)',
-};
-
 const OPERATOR_HEADER =
   'Preferências que o negócio definiu para este agente. Siga-as sempre que não conflitarem com platform_policy, business_mode e agent_role. Elas não ampliam as ações permitidas nem autorizam informar preço, horário, disponibilidade ou condição que não esteja no contexto da empresa.';
 
@@ -192,7 +194,6 @@ export function compileAgentOperatorLayer(profile: AgentPromptProfile): string {
   push('Nome do agente', clean(profile.name, 80));
   push('Função apresentada', clean(behavior.roleTitle, 160));
   push('Tom de voz', joined(behavior.tone, TONES));
-  push('Estilo de resposta', joined(behavior.responseStyle, RESPONSE_STYLES));
   push(
     'Como informar que é assistente virtual',
     clean(behavior.aiDisclosure, 240),
@@ -203,6 +204,24 @@ export function compileAgentOperatorLayer(profile: AgentPromptProfile): string {
     ...list(behavior.guardrails),
   ].slice(0, 8);
   if (limits.length) push('Limites adicionais', limits.join('; '));
+  const attendance = profile.attendance;
+  push('O que conta como sucesso', clean(attendance?.successDefinition, 200));
+  push('Convite preferido', clean(attendance?.cta, 120));
+  const script = (attendance?.essentialInfo ?? []).map((item, index) => {
+    const label = clean(item.label, 80);
+    const onlyIf = clean(item.onlyIf, 120);
+    return `${index + 1}) ${label} [${item.key}]${onlyIf ? ` (só se ${onlyIf})` : ''}`;
+  });
+  if (script.length)
+    push(
+      'Roteiro de informações, nesta ordem e sem repetir o que já foi respondido; registre cada uma em extracted_facts com o field_key entre colchetes',
+      script.join('; '),
+    );
+  push(
+    'Também chamar uma pessoa quando',
+    clean(attendance?.handoffWhenText, 500),
+  );
+  push('Instruções do negócio', clean(attendance?.instructions, 1500));
   return [
     OPERATOR_HEADER,
     ...(lines.length ? lines : ['- Sem preferências adicionais.']),

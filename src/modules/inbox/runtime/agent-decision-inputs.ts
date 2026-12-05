@@ -1,3 +1,4 @@
+import type { AgentAttendance } from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import {
   resolveAgentRolePolicy,
   type AgentRolePolicy,
@@ -19,13 +20,15 @@ import {
  * The Business Mode playbook as this agent's role runs it. The persisted
  * playbook wins only when it is at least as new as the catalog's; the role then
  * decides when a CTA becomes mandatory (a support agent is never forced to
- * pitch). The same object feeds the prompt and `assertDecision`, so the model
+ * pitch), and the agent's own script of essential information replaces the
+ * mode's. The same object feeds the prompt and `assertDecision`, so the model
  * is told exactly the rule it is held to.
  */
 export function selectConversationPlaybook(
   template: LeadFlowBusinessModeTemplateEntity | null,
   businessMode: string,
   agentType: string | null | undefined,
+  attendance?: AgentAttendance | null,
 ): ConversationPlaybook | null {
   const persisted = readConversationPlaybook(template?.metadata);
   const catalog = getCatalogConversationPlaybook(businessMode);
@@ -33,7 +36,54 @@ export function selectConversationPlaybook(
     persisted && persisted.version >= (catalog?.version ?? 0)
       ? persisted
       : (catalog ?? persisted);
-  return playbookForRole(playbook, resolveAgentRolePolicy(agentType));
+  return playbookForAttendance(
+    playbookForRole(playbook, resolveAgentRolePolicy(agentType)),
+    attendance ?? null,
+  );
+}
+
+/**
+ * The agent's script ("Informações essenciais") compiled into the playbook:
+ * each item becomes an extractable field (stored on the opportunity under
+ * `business_context.<key>`), the essential fields of the `qualify` phase, and —
+ * except conditional items, which the model judges — what must be known before
+ * a CTA. The version is kept, so governed stage transitions stay valid.
+ */
+export function playbookForAttendance(
+  playbook: ConversationPlaybook | null,
+  attendance: AgentAttendance | null,
+): ConversationPlaybook | null {
+  const script = attendance?.essentialInfo ?? [];
+  if (!playbook || !script.length) return playbook;
+  const keys = script.map((item) => item.key);
+  const required = script
+    .filter((item) => !item.onlyIf)
+    .map((item) => item.key);
+  const known = new Set(playbook.qualificationFields.map((rule) => rule.key));
+  return {
+    ...playbook,
+    qualificationFields: [
+      ...playbook.qualificationFields,
+      ...script
+        .filter((item) => !known.has(item.key))
+        .map((item) => ({
+          key: item.key,
+          source: 'conversation' as const,
+          requiredFor: ['qualification'],
+          crmTarget: `business_context.${item.key}`,
+          valueType: 'string' as const,
+          overwritePolicy: 'human_verified_wins' as const,
+        })),
+    ],
+    phases: playbook.phases.map((phase) =>
+      phase.key === 'qualify' ? { ...phase, essentialFields: keys } : phase,
+    ),
+    ctaPolicy: {
+      ...playbook.ctaPolicy,
+      requiredContextFields: required,
+      minimumContextFields: required.length,
+    },
+  };
 }
 
 export function playbookForRole(

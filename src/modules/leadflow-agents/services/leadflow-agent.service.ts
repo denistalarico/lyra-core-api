@@ -26,6 +26,11 @@ import { PlatformPermissionService } from '../../permissions';
 import type { PermissionContext } from '../../permissions';
 import type { LeadFlowAgentPresetCatalogItem } from '../catalog/agent-presets.catalog';
 import {
+  AgentAttendanceInvalidError,
+  normalizeAgentAttendance,
+  type AgentAttendance,
+} from '../catalog/agent-attendance.catalog';
+import {
   getAllowedActionsForType,
   getHandoffDefaultsByType,
   getHandoffPolicyDefaultsForType,
@@ -1362,8 +1367,23 @@ export class LeadFlowAgentService {
       throw new BadRequestException(
         'Agent cannot claim to be human or an employee.',
       );
+    let attendance: AgentAttendance | undefined;
+    try {
+      attendance = normalizeAgentAttendance(value.attendance);
+    } catch (error) {
+      throw new BadRequestException(
+        error instanceof AgentAttendanceInvalidError
+          ? `Agent attendance is invalid: ${error.message}`
+          : 'Agent attendance is invalid.',
+      );
+    }
+    const rest = { ...value };
+    delete rest.attendance;
     return {
-      ...value,
+      ...rest,
+      ...(attendance
+        ? { attendance: attendance as unknown as LeadFlowJsonObject }
+        : {}),
       introductionPolicy: introduction,
       aiDisclosure: disclosure,
     };

@@ -90,10 +90,12 @@ export class InboxAgentSimulationService {
           .getOne()
       : null;
     const businessMode = settings?.businessModeKey ?? agent.businessModeKey;
+    const agentProfile = agentPromptProfileFrom({ snapshot: contract, agent });
     const playbook = selectConversationPlaybook(
       template,
       businessMode,
       agent.type,
+      agentProfile.attendance,
     );
     const operationalRules = settings
       ? projectLeadFlowOperationalRules(
@@ -166,7 +168,7 @@ export class InboxAgentSimulationService {
       appointmentHandoffMode:
         rolePolicy.appointmentHandoff && isAppointmentHandoffMode(template),
       conversationProgress: { canonicalFacts },
-      agent: agentPromptProfileFrom({ snapshot: contract, agent }),
+      agent: agentProfile,
       agentProfileVersion: 0,
       companyContext: settings?.companyContextPublished ?? {},
       companyContextVersion: settings?.companyContextPublishedVersion ?? 0,

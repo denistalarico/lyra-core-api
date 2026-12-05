@@ -541,10 +541,15 @@ export class InboxAgentRuntimeService {
       const opportunity = incompatibleActiveOpportunity
         ? null
         : activeOpportunityCandidate;
+      const agentProfile = agentPromptProfileFrom({
+        snapshot: version?.snapshot,
+        agent,
+      });
       const conversationPlaybook = selectConversationPlaybook(
         businessModeTemplate,
         effectiveBusinessMode,
         agent.type,
+        agentProfile.attendance,
       );
       const canonicalFacts = canonicalConversationFacts({
         conversationTitle: conversation.title,
@@ -659,10 +664,7 @@ export class InboxAgentRuntimeService {
           ...(currentProgress ?? {}),
           canonicalFacts,
         },
-        agent: agentPromptProfileFrom({
-          snapshot: version?.snapshot,
-          agent,
-        }),
+        agent: agentProfile,
         agentProfileVersion: version?.version ?? 0,
         companyContext: settings?.companyContextPublished ?? {},
         companyContextVersion: settings?.companyContextPublishedVersion ?? 0,

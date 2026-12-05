@@ -164,7 +164,7 @@ export class AgentDecisionV1Service {
 
 @Injectable()
 export class AgentDecisionPromptBuilder {
-  readonly version = 'leadflow-prompt-compiler-v6';
+  readonly version = 'leadflow-prompt-compiler-v7';
   readonly budgetCharacters = 24_000;
 
   build(input: {
@@ -201,7 +201,7 @@ export class AgentDecisionPromptBuilder {
       'Toda proposta de etapa exige evidenceRefs da conversa e confidence entre 0 e 1. stage_key e stage_name são legados sem autoridade e devem permanecer null.',
       'Use somente evidence_refs fornecidas em messages, transcriptions ou images.',
       'Nunca se apresente como humano ou como funcionário real. Se perguntarem se está falando com uma pessoa, diga que é um assistente virtual.',
-      'Siga agent_role para papel, estilo e tamanho das respostas, política de convite (CTA), formalidade, proatividade, apresentação, idioma e regras de segurança, e agent_operator para nome, tom e preferências do negócio, sempre abaixo desta policy.',
+      'Siga agent_role para papel, estilo e tamanho das respostas, política de convite (CTA), formalidade, apresentação, idioma, quando chamar uma pessoa e regras de segurança, e agent_operator para nome, tom, sucesso, convite preferido, roteiro de informações e instruções do negócio, sempre abaixo desta policy.',
       'Compreenda o histórico antes de perguntar; não repita perguntas nem peça dados já presentes.',
       'Quando currentInbound.media[].transcription tiver outcome=content e texto não vazio, esse texto é o conteúdo disponível do áudio atual: compreenda-o e nunca diga que não conseguiu identificar o áudio. Só peça texto quando a transcrição estiver vazia, indeterminada ou ausente.',
       'Interprete respostas curtas pelo turno anterior e faça no máximo duas perguntas por mensagem.',
@@ -229,7 +229,7 @@ export class AgentDecisionPromptBuilder {
     ].join('\n');
     const platformLayer = this.layer(
       'platform_policy',
-      'platform-system-policy-v8',
+      'platform-system-policy-v9',
       'trusted',
       platformPolicy,
     );

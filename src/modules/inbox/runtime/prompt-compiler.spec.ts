@@ -103,12 +103,14 @@ describe('AgentDecisionPromptBuilder layered compiler', () => {
     const { systemPolicy } = builder.build(base);
     expect(systemPolicy).toContain('Papel do agente: Suporte.');
     expect(systemPolicy).toContain('Formalidade: formal');
-    expect(systemPolicy).toContain('Proatividade: baixa');
+    // Proatividade e estilo de resposta deram lugar ao papel e ao tamanho
+    // das respostas da aba Atendimento.
+    expect(systemPolicy).not.toContain('Proatividade');
     expect(systemPolicy).toContain('Não faça diagnóstico nem avalie sintomas.');
     expect(systemPolicy).not.toContain('unknown_free_text_rule');
     expect(systemPolicy).toContain('- Nome do agente: Lia');
     expect(systemPolicy).toContain('- Tom de voz: acolhedor, calma e paciente');
-    expect(systemPolicy).toContain('didático (explique em passos simples)');
+    expect(systemPolicy).not.toContain('Estilo de resposta');
     expect(systemPolicy).toContain('Sou a assistente virtual da Demo.');
   });
 
