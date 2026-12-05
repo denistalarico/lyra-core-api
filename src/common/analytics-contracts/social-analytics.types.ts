@@ -53,6 +53,14 @@ export type SocialAdAnalyticsTotals = SocialAdKpis & {
   messagingConversations: string | null;
 
   /**
+   * AR-11 — Ads Manager's "Resultados": on Meta, each ad set's optimization
+   * event; elsewhere, `conversions`. Null when nothing in the period has a
+   * mapped goal. Absent from APIs older than AR-11.
+   */
+  results?: string | null;
+  costPerResult?: string | null;
+
+  /**
    * ThruPlays — watched to the end or for at least 15 seconds.
    *
    * Null when no day in the period reported it, which includes every period
@@ -426,6 +434,9 @@ export type SocialAdCampaignRow = SocialAdKpis & {
   videoViews: string;
   reach: string | null;
   hasPartialData: boolean;
+  /** AR-11 — as in the totals; absent from APIs older than AR-11. */
+  results?: string | null;
+  costPerResult?: string | null;
 };
 
 export type SocialAdAnalyticsCampaigns = {

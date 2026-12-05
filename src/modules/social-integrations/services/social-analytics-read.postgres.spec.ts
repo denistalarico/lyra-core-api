@@ -2209,4 +2209,214 @@ run('Social analytics read against PostgreSQL', () => {
       expect(row?.timezone).toBe('America/Sao_Paulo');
     });
   });
+
+  /**
+   * AR-11 — "Resultados" as Ads Manager counts them: each ad set's own
+   * optimization event, falling back to the campaign objective.
+   */
+  describe('results by optimization goal', () => {
+    const metaId = randomUUID();
+    const googleId = randomUUID();
+    const day = '2027-03-10';
+
+    function insertResultFact(input: {
+      connectionId: string;
+      provider?: string;
+      level: 'account' | 'adset';
+      adset?: string;
+      campaign?: string;
+      spend: string;
+      linkClicks?: string;
+      leads?: string;
+      conversions?: string;
+      messagingConversations?: string | null;
+    }) {
+      const campaign = input.campaign ? `'${input.campaign}'` : 'NULL';
+      return queryRunner.query(`
+        INSERT INTO "social_ad_metrics_daily"
+          ("tenant_id", "workspace_id", "connection_id", "provider", "source",
+           "entity_level", "entity_external_id", "campaign_external_id",
+           "metric_date", "account_timezone", "currency", "attribution_setting",
+           "spend", "impressions", "reach", "clicks", "link_clicks", "leads",
+           "conversions", "conversion_value", "video_views",
+           "messaging_conversations", "is_partial")
+        VALUES (
+          '${tenantId}', '${workspaceId}', '${input.connectionId}',
+          '${input.provider ?? 'meta_ads'}', 'paid', '${input.level}',
+          '${input.adset ?? 'act_results'}', ${campaign},
+          '${day}', 'America/Sao_Paulo', 'BRL', 'account_default',
+          ${input.spend}, 1000, 300, 20, ${input.linkClicks ?? '0'},
+          ${input.leads ?? '0'}, ${input.conversions ?? '0'}, 0, 0,
+          ${input.messagingConversations ?? 'NULL'}, false
+        )
+      `);
+    }
+
+    beforeAll(async () => {
+      await queryRunner.query(`
+        INSERT INTO "social_ad_account_connections"
+          ("id", "tenant_id", "workspace_id", "provider", "external_account_id",
+           "timezone", "currency")
+        VALUES
+          ('${metaId}', '${tenantId}', '${workspaceId}', 'meta_ads',
+           'act_results_meta', 'America/Sao_Paulo', 'BRL'),
+          ('${googleId}', '${tenantId}', '${workspaceId}', 'google_ads',
+           'google_results', 'America/Sao_Paulo', 'BRL')
+      `);
+
+      // A: engagement campaign whose ad set optimizes for conversations.
+      await insertCampaignEntity({
+        connectionId: metaId,
+        externalId: 'cmp_a',
+        name: 'A',
+        objective: 'OUTCOME_ENGAGEMENT',
+      });
+      await insertAdsetEntity({
+        connectionId: metaId,
+        externalId: 'set_a',
+        campaignExternalId: 'cmp_a',
+        name: 'A1',
+        optimizationGoal: 'CONVERSATIONS',
+      });
+      await insertResultFact({
+        connectionId: metaId,
+        level: 'adset',
+        adset: 'set_a',
+        campaign: 'cmp_a',
+        spend: '30.000000',
+        leads: '1',
+        messagingConversations: '6',
+      });
+      // B: awareness — no result, and its spend stays out of the cost.
+      await insertCampaignEntity({
+        connectionId: metaId,
+        externalId: 'cmp_b',
+        name: 'B',
+        objective: 'OUTCOME_AWARENESS',
+      });
+      await insertAdsetEntity({
+        connectionId: metaId,
+        externalId: 'set_b',
+        campaignExternalId: 'cmp_b',
+        name: 'B1',
+        optimizationGoal: 'REACH',
+      });
+      await insertResultFact({
+        connectionId: metaId,
+        level: 'adset',
+        adset: 'set_b',
+        campaign: 'cmp_b',
+        spend: '50.000000',
+        messagingConversations: '2',
+      });
+      // C: an unmirrored ad set falls back to its campaign's objective.
+      await insertCampaignEntity({
+        connectionId: metaId,
+        externalId: 'cmp_c',
+        name: 'C',
+        objective: 'MESSAGES',
+      });
+      await insertResultFact({
+        connectionId: metaId,
+        level: 'adset',
+        adset: 'set_c',
+        campaign: 'cmp_c',
+        spend: '10.000000',
+        messagingConversations: '4',
+      });
+      // D: lead goal — only the leads count, not the conversations beside them.
+      await insertCampaignEntity({
+        connectionId: metaId,
+        externalId: 'cmp_d',
+        name: 'D',
+        objective: 'OUTCOME_LEADS',
+      });
+      await insertAdsetEntity({
+        connectionId: metaId,
+        externalId: 'set_d',
+        campaignExternalId: 'cmp_d',
+        name: 'D1',
+        optimizationGoal: 'LEAD_GENERATION',
+      });
+      await insertResultFact({
+        connectionId: metaId,
+        level: 'adset',
+        adset: 'set_d',
+        campaign: 'cmp_d',
+        spend: '20.000000',
+        leads: '3',
+        messagingConversations: '5',
+      });
+      // The account row Meta reports, with no conversions at all.
+      await insertResultFact({
+        connectionId: metaId,
+        level: 'account',
+        spend: '110.000000',
+        leads: '4',
+        messagingConversations: '17',
+      });
+
+      await insertResultFact({
+        connectionId: googleId,
+        provider: 'google_ads',
+        level: 'account',
+        spend: '40.000000',
+        conversions: '8.000000',
+      });
+    });
+
+    it('counts each ad set by its own goal on the overview', async () => {
+      const result = await service.overview({
+        ...scope,
+        connectionId: metaId,
+        since: day,
+        until: day,
+      });
+
+      // 6 conversations (A) + 4 conversations (C) + 3 leads (D).
+      expect(result.current.results).toBe('13.000000');
+      // (30 + 10 + 20) / 13: the awareness spend is not in it.
+      expect(result.current.costPerResult).toBe('4.615385');
+      expect(result.current.conversions).toBe('0.000000');
+      expect(result.current.leads).toBe('4');
+      // The day before has no ad-set facts: no result, not a zero.
+      expect(result.previous.results).toBeNull();
+      expect(result.previous.costPerResult).toBeNull();
+    });
+
+    it('reports the results of each campaign', async () => {
+      // Campaign rows come from the campaign facts; the results from the ad sets.
+      for (const id of ['cmp_a', 'cmp_b', 'cmp_c', 'cmp_d'])
+        await insertCampaignFact({
+          connectionId: metaId,
+          campaignExternalId: id,
+          metricDate: day,
+        });
+      const result = await service.campaigns({
+        ...scope,
+        connectionId: metaId,
+        since: day,
+        until: day,
+      });
+      const rows = new Map(result.items.map((item) => [item.externalId, item]));
+
+      expect(rows.get('cmp_a')?.results).toBe('6.000000');
+      expect(rows.get('cmp_a')?.costPerResult).toBe('5.000000');
+      expect(rows.get('cmp_b')?.results).toBeNull();
+      expect(rows.get('cmp_c')?.results).toBe('4.000000');
+      expect(rows.get('cmp_d')?.results).toBe('3.000000');
+    });
+
+    it('keeps conversions as the result of other providers', async () => {
+      const result = await service.overview({
+        ...scope,
+        connectionId: googleId,
+        since: day,
+        until: day,
+      });
+
+      expect(result.current.results).toBe('8.000000');
+      expect(result.current.costPerResult).toBe('5.000000');
+    });
+  });
 });

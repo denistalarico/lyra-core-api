@@ -66,6 +66,9 @@ export type SocialAdCampaignRow = SocialAdKpis & {
    * a messaging campaign, which is exactly the kind this column exists for.
    */
   messagingConversations: string | null;
+  /** AR-11 — the campaign's results and cost per result; see the overview. */
+  results?: string | null;
+  costPerResult?: string | null;
   conversions: string;
   conversionValue: string;
   videoViews: string;

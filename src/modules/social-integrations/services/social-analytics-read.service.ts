@@ -21,6 +21,7 @@ import {
   isGroupedActionType,
   readActionGroup,
 } from '../analytics/meta-action-type-catalog';
+import { metaResultSql } from '../analytics/meta-ad-results';
 import type { MetaActionBreakdown } from '../sync/meta-action-mapping';
 import {
   SocialAdAnalyticsPeriod,
@@ -408,6 +409,7 @@ export class SocialAnalyticsReadService {
       'timezone',
       'currency',
       'externalAccountId',
+      'provider',
     ]);
 
     const [
@@ -419,6 +421,8 @@ export class SocialAnalyticsReadService {
       counts,
       previousCounts,
       actionFacts,
+      currentResults,
+      previousResults,
     ] = await Promise.all([
       this.aggregate(connection.id, period),
       this.aggregate(connection.id, comparison),
@@ -436,6 +440,8 @@ export class SocialAnalyticsReadService {
       // rows with the same filter, so a second query would double the scan to
       // re-derive facts already in hand.
       this.aggregateActionFacts(connection.id, period),
+      this.aggregateResults(connection, period),
+      this.aggregateResults(connection, comparison),
     ]);
 
     return {
@@ -447,8 +453,14 @@ export class SocialAnalyticsReadService {
       currency: current.currency ?? connection.currency ?? null,
       period: { since: period.since, until: period.until },
       comparisonPeriod: { since: comparison.since, until: comparison.until },
-      current: this.toTotals(current, currentReach),
-      previous: this.toTotals(previous, previousReach),
+      current: {
+        ...this.toTotals(current, currentReach),
+        ...toResults(current, currentResults, ACCOUNT_RESULTS),
+      },
+      previous: {
+        ...this.toTotals(previous, previousReach),
+        ...toResults(previous, previousResults, ACCOUNT_RESULTS),
+      },
       change: this.toChange(current, previous),
       counts,
       previousCounts,
@@ -806,7 +818,12 @@ export class SocialAnalyticsReadService {
     const sort = input.sort ?? 'spend';
     const direction = input.direction ?? 'desc';
 
-    const connection = await this.findInScope(input);
+    const connection = await this.findInScope(input, [
+      'id',
+      'timezone',
+      'currency',
+      'provider',
+    ]);
 
     const rows = await this.metricsRepository
       .createQueryBuilder('fact')
@@ -858,10 +875,13 @@ export class SocialAnalyticsReadService {
       .addOrderBy('fact.campaign_external_id', 'ASC')
       .getRawMany<AggregateRow & { campaign_external_id: string }>();
 
-    const identities = await this.findCampaignIdentities(
-      connection,
-      rows.map((row) => row.campaign_external_id),
-    );
+    const [identities, results] = await Promise.all([
+      this.findCampaignIdentities(
+        connection,
+        rows.map((row) => row.campaign_external_id),
+      ),
+      this.aggregateResults(connection, period, true),
+    ]);
 
     return {
       connectionId: connection.id,
@@ -870,9 +890,10 @@ export class SocialAnalyticsReadService {
       period: { since: period.since, until: period.until },
       sort,
       direction,
-      items: rows.map((row) =>
-        this.toCampaignRow(row, identities.get(row.campaign_external_id)),
-      ),
+      items: rows.map((row) => ({
+        ...this.toCampaignRow(row, identities.get(row.campaign_external_id)),
+        ...toResults(row, results, row.campaign_external_id),
+      })),
       total: rows.length,
     };
   }
@@ -1499,6 +1520,90 @@ export class SocialAnalyticsReadService {
    * become "how many measurements do we hold?" the moment a second attribution
    * window is ingested.
    */
+  /**
+   * AR-11 — Meta results by each ad set's optimization goal (see
+   * `meta-ad-results.ts`), over the ad-set facts of the period: the account
+   * total under `ACCOUNT_RESULTS`, or one entry per campaign.
+   *
+   * Null for the other providers, whose results are their `conversions`.
+   * The hierarchy is joined under the full five-part identity, as in
+   * `findCampaignIdentities`; an unmirrored ad set falls back to its campaign's
+   * objective, and with neither it has no result.
+   */
+  private async aggregateResults(
+    connection: Pick<
+      SocialAdAccountConnectionEntity,
+      'id' | 'tenantId' | 'workspaceId' | 'provider'
+    >,
+    period: SocialAdAnalyticsPeriod,
+    byCampaign = false,
+  ): Promise<Map<string, ResultRow> | null> {
+    if (connection.provider !== 'meta_ads') return null;
+
+    const identity = (alias: string, level: string, externalId: string) =>
+      [
+        `${alias}.tenant_id = fact.tenant_id`,
+        `${alias}.workspace_id = fact.workspace_id`,
+        `${alias}.connection_id = fact.connection_id`,
+        `${alias}.entity_level = '${level}'`,
+        `${alias}.external_id = ${externalId}`,
+      ].join(' AND ');
+    const result = metaResultSql(
+      'fact',
+      'adset.optimization_goal',
+      'campaign.objective',
+    );
+
+    const query = this.metricsRepository
+      .createQueryBuilder('fact')
+      .leftJoin(
+        SocialAdEntity,
+        'adset',
+        identity('adset', ADSET_ENTITY_LEVEL, 'fact.entity_external_id'),
+      )
+      .leftJoin(
+        SocialAdEntity,
+        'campaign',
+        identity(
+          'campaign',
+          CAMPAIGN_ENTITY_LEVEL,
+          'fact.campaign_external_id',
+        ),
+      )
+      .select(
+        byCampaign ? 'fact.campaign_external_id' : `'${ACCOUNT_RESULTS}'`,
+        'key',
+      )
+      .addSelect(`SUM(${result})`, 'results')
+      .addSelect(
+        `SUM(fact.spend) FILTER (WHERE (${result}) IS NOT NULL)`,
+        'result_spend',
+      )
+      .addSelect(
+        `COUNT(*) FILTER (WHERE (${result}) IS NOT NULL)`,
+        'result_rows',
+      )
+      .where('fact.connection_id = :connectionId', {
+        connectionId: connection.id,
+      })
+      .andWhere('fact.entity_level = :level', { level: ADSET_ENTITY_LEVEL })
+      .andWhere('fact.source = :source', { source: OVERVIEW_SOURCE })
+      .andWhere('fact.attribution_setting = :attribution', {
+        attribution: ANALYTICS_ATTRIBUTION,
+      })
+      .andWhere('fact.metric_date BETWEEN :since AND :until', {
+        since: period.since,
+        until: period.until,
+      });
+    if (byCampaign)
+      query
+        .andWhere('fact.campaign_external_id IS NOT NULL')
+        .groupBy('fact.campaign_external_id');
+
+    const rows = await query.getRawMany<ResultRow & { key: string }>();
+    return new Map(rows.map((row) => [row.key, row]));
+  }
+
   private async aggregate(
     connectionId: string,
     period: SocialAdAnalyticsPeriod,
@@ -1959,6 +2064,49 @@ function readWeightedAverage(row: AggregateRow): string | null {
   const fraction = (scaled % SCALE_FACTOR).toString().padStart(6, '0');
 
   return `${whole}.${fraction}`;
+}
+
+/** The key of the account-wide entry `aggregateResults` returns. */
+const ACCOUNT_RESULTS = 'account';
+
+/** One `aggregateResults` entry, all columns as text. */
+type ResultRow = {
+  results: string | null;
+  result_spend: string | null;
+  result_rows: string | null;
+};
+
+/**
+ * AR-11 — `results` and `costPerResult` of a totals row or a campaign row.
+ *
+ * Without a Meta map (other providers) they are the row's own conversions and
+ * CPA. With one, an entry whose ad sets have no mapped goal — or no entry at
+ * all, a period without ad-set facts — is null ("—"), never a zero. The cost
+ * divides only the spend of the ad sets that have a result.
+ */
+function toResults(
+  row: AggregateRow,
+  results: Map<string, ResultRow> | null,
+  key: string,
+): { results: string | null; costPerResult: string | null } {
+  if (!results) {
+    return {
+      results: formatAmountText(row.conversions),
+      costPerResult: formatDerived(
+        divideScaled(toAmount(row.spend), toAmount(row.conversions)),
+      ),
+    };
+  }
+  const entry = results.get(key);
+  if (!entry || toCount(entry.result_rows) === 0n) {
+    return { results: null, costPerResult: null };
+  }
+  return {
+    results: formatAmountText(entry.results),
+    costPerResult: formatDerived(
+      divideScaled(toAmount(entry.result_spend), toAmount(entry.results)),
+    ),
+  };
 }
 
 function toKpiInputs(row: AggregateRow): SocialAdKpiInputs {

@@ -90,6 +90,15 @@ export type SocialAdAnalyticsTotals = SocialAdTotalsKpis & {
   messagingConversations: string | null;
 
   /**
+   * AR-11 — Ads Manager's "Resultados": on Meta, each ad set's own optimization
+   * event (see `meta-ad-results.ts`); elsewhere, `conversions`. Null when no
+   * ad set of the period has a mapped goal. `costPerResult` divides only the
+   * spend of the ad sets that have one. Optional: other builders omit them.
+   */
+  results?: string | null;
+  costPerResult?: string | null;
+
+  /**
    * ThruPlays — watched to the end, or at least 15 seconds.
    *
    * Null when no day in the period reported it, which includes every period
