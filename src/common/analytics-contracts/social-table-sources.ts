@@ -923,7 +923,9 @@ export function readTableCell(
   columnId: string,
 ): string | null {
   const record = row as unknown as Record<string, unknown>;
-  const value = record[columnId];
+  // AR-12: the "Resultados" column (id `conversions`) shows the results the
+  // API counts by objective; an older API without them shows the conversions.
+  const value = columnId === "conversions" && record.results !== undefined ? record.results : record[columnId];
 
   if (value === null || value === undefined) return null;
 

@@ -78,6 +78,10 @@ export type SocialAdSeriesPoint = SocialAdSeriesKpis & {
 
   /** True while the day is still accumulating; see the intraday pass. */
   isPartial: boolean;
+
+  /** AR-12 — the day's results and cost per result; see the overview. */
+  results?: string | null;
+  costPerResult?: string | null;
 };
 
 /** KPIs are null on an unobserved day, and independently null on a zero denominator. */

@@ -594,8 +594,11 @@ export const SOCIAL_METRIC_CATALOG: MetricDefinition[] = [
   {
     id: "conversions",
     label: "Resultados",
+    // AR-12: the same reading as the Dashboard. The id stays `conversions` so
+    // saved reports keep their cards; the API's `results` answers it, and the
+    // raw `conversions` only where `results` is absent (an older API).
     description:
-      "Conversões atribuídas aos anúncios pela configuração da conta.",
+      "Na Meta, o resultado da meta de otimização de cada conjunto (conversas, cadastros, conversões ou cliques no link), como no Gerenciador de Anúncios. Nas demais plataformas, as conversões.",
     channels: PAID_CHANNELS,
     format: "integer",
     polarity: "higher_is_better",
@@ -705,7 +708,8 @@ export const SOCIAL_METRIC_CATALOG: MetricDefinition[] = [
   {
     id: "cpa",
     label: "CPR",
-    description: "Custo médio por resultado.",
+    description:
+      "Custo médio por resultado. Na Meta, divide só o investimento dos conjuntos que têm resultado.",
     channels: PAID_CHANNELS,
     format: "currency",
     polarity: "lower_is_better",

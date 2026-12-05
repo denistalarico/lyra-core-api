@@ -381,6 +381,9 @@ export type SocialAdSeriesPoint = {
   costPerConversation: string | null;
 
   isPartial: boolean;
+  /** AR-12 — the day's results and cost per result; absent from older APIs. */
+  results?: string | null;
+  costPerResult?: string | null;
 };
 
 export type SocialAdAnalyticsSeries = {
@@ -493,6 +496,9 @@ export type SocialAdAdSetRow = SocialAdKpis & {
   /** Null for any period longer than a day. Reach is never summed. */
   reach: string | null;
   hasPartialData: boolean;
+  /** AR-12 — as in the totals; absent from APIs older than AR-12. */
+  results?: string | null;
+  costPerResult?: string | null;
 };
 
 export type SocialAdAnalyticsAdSets = {
@@ -556,6 +562,9 @@ export type SocialAdAdRow = SocialAdKpis & {
   /** Null for any period longer than a day. Reach is never summed. */
   reach: string | null;
   hasPartialData: boolean;
+  /** AR-12 — as in the totals; absent from APIs older than AR-12. */
+  results?: string | null;
+  costPerResult?: string | null;
 };
 
 export type SocialAdAnalyticsAds = {

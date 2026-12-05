@@ -68,6 +68,9 @@ export type SocialAdAdRow = SocialAdKpis & {
   leads: string;
   /** Conversations started. Beside `leads`, never summed with it. */
   messagingConversations: string | null;
+  /** AR-12 — the row's results and cost per result; see the overview. */
+  results?: string | null;
+  costPerResult?: string | null;
   conversions: string;
   conversionValue: string;
   videoViews: string;

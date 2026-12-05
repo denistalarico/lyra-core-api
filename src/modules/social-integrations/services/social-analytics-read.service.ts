@@ -697,7 +697,12 @@ export class SocialAnalyticsReadService {
       until: input.until,
     });
 
-    const connection = await this.findInScope(input);
+    const connection = await this.findInScope(input, [
+      'id',
+      'timezone',
+      'currency',
+      'provider',
+    ]);
 
     const query = this.metricsRepository
       .createQueryBuilder('fact')
@@ -757,12 +762,18 @@ export class SocialAnalyticsReadService {
       query.andWhere('fact.campaign_external_id = :campaignExternalId', {
         campaignExternalId: input.campaignExternalId,
       });
-    const rows = await query
-      .groupBy('fact.metric_date')
-      .orderBy('fact.metric_date', 'ASC')
-      .getRawMany<
-        AggregateRow & { metric_date: string; is_partial: boolean }
-      >();
+    const [rows, results] = await Promise.all([
+      query
+        .groupBy('fact.metric_date')
+        .orderBy('fact.metric_date', 'ASC')
+        .getRawMany<
+          AggregateRow & { metric_date: string; is_partial: boolean }
+        >(),
+      this.aggregateResults(connection, period, {
+        by: 'day',
+        campaignExternalId: input.campaignExternalId,
+      }),
+    ]);
 
     const byDate = new Map(rows.map((row) => [row.metric_date, row]));
 
@@ -778,7 +789,10 @@ export class SocialAnalyticsReadService {
       }
 
       currency ??= row.currency ?? null;
-      points.push(toSeriesPoint(day, row));
+      points.push({
+        ...toSeriesPoint(day, row),
+        ...toResults(row, results, day),
+      });
     }
 
     return {
@@ -880,7 +894,7 @@ export class SocialAnalyticsReadService {
         connection,
         rows.map((row) => row.campaign_external_id),
       ),
-      this.aggregateResults(connection, period, true),
+      this.aggregateResults(connection, period, { by: 'campaign' }),
     ]);
 
     return {
@@ -890,10 +904,13 @@ export class SocialAnalyticsReadService {
       period: { since: period.since, until: period.until },
       sort,
       direction,
-      items: rows.map((row) => ({
-        ...this.toCampaignRow(row, identities.get(row.campaign_external_id)),
-        ...toResults(row, results, row.campaign_external_id),
-      })),
+      items: sortByResults(
+        rows.map((row) => ({
+          ...this.toCampaignRow(row, identities.get(row.campaign_external_id)),
+          ...toResults(row, results, row.campaign_external_id),
+        })),
+        results && sort === 'conversions' ? direction : null,
+      ),
       total: rows.length,
     };
   }
@@ -924,7 +941,12 @@ export class SocialAnalyticsReadService {
     const sort = input.sort ?? 'spend';
     const direction = input.direction ?? 'desc';
 
-    const connection = await this.findInScope(input);
+    const connection = await this.findInScope(input, [
+      'id',
+      'timezone',
+      'currency',
+      'provider',
+    ]);
 
     const rows = await this.metricsRepository
       .createQueryBuilder('fact')
@@ -981,10 +1003,13 @@ export class SocialAnalyticsReadService {
         }
       >();
 
-    const identities = await this.findAdSetIdentities(
-      connection,
-      rows.map((row) => row.entity_external_id),
-    );
+    const [identities, results] = await Promise.all([
+      this.findAdSetIdentities(
+        connection,
+        rows.map((row) => row.entity_external_id),
+      ),
+      this.aggregateResults(connection, period, { by: 'entity' }),
+    ]);
 
     return {
       connectionId: connection.id,
@@ -993,8 +1018,12 @@ export class SocialAnalyticsReadService {
       period: { since: period.since, until: period.until },
       sort,
       direction,
-      items: rows.map((row) =>
-        this.toAdSetRow(row, identities.get(row.entity_external_id)),
+      items: sortByResults(
+        rows.map((row) => ({
+          ...this.toAdSetRow(row, identities.get(row.entity_external_id)),
+          ...toResults(row, results, row.entity_external_id),
+        })),
+        results && sort === 'conversions' ? direction : null,
       ),
       total: rows.length,
     };
@@ -1033,7 +1062,12 @@ export class SocialAnalyticsReadService {
     const sort = input.sort ?? 'spend';
     const direction = input.direction ?? 'desc';
 
-    const connection = await this.findInScope(input);
+    const connection = await this.findInScope(input, [
+      'id',
+      'timezone',
+      'currency',
+      'provider',
+    ]);
 
     const rows = await this.metricsRepository
       .createQueryBuilder('fact')
@@ -1090,10 +1124,16 @@ export class SocialAnalyticsReadService {
         }
       >();
 
-    const identities = await this.findAdIdentities(
-      connection,
-      rows.map((row) => row.entity_external_id),
-    );
+    const [identities, results] = await Promise.all([
+      this.findAdIdentities(
+        connection,
+        rows.map((row) => row.entity_external_id),
+      ),
+      this.aggregateResults(connection, period, {
+        by: 'entity',
+        level: AD_ENTITY_LEVEL,
+      }),
+    ]);
 
     return {
       connectionId: connection.id,
@@ -1102,8 +1142,12 @@ export class SocialAnalyticsReadService {
       period: { since: period.since, until: period.until },
       sort,
       direction,
-      items: rows.map((row) =>
-        this.toAdRow(row, identities.get(row.entity_external_id)),
+      items: sortByResults(
+        rows.map((row) => ({
+          ...this.toAdRow(row, identities.get(row.entity_external_id)),
+          ...toResults(row, results, row.entity_external_id),
+        })),
+        results && sort === 'conversions' ? direction : null,
       ),
       total: rows.length,
     };
@@ -1523,7 +1567,9 @@ export class SocialAnalyticsReadService {
   /**
    * AR-11 — Meta results by each ad set's optimization goal (see
    * `meta-ad-results.ts`), over the ad-set facts of the period: the account
-   * total under `ACCOUNT_RESULTS`, or one entry per campaign.
+   * total under `ACCOUNT_RESULTS`, or one entry per campaign, per day or (AR-12)
+   * per ad set. At `level: 'ad'` it reads the ad facts instead, each under the
+   * goal of its ad set in the mirror, one entry per ad.
    *
    * Null for the other providers, whose results are their `conversions`.
    * The hierarchy is joined under the full five-part identity, as in
@@ -1531,12 +1577,17 @@ export class SocialAnalyticsReadService {
    * objective, and with neither it has no result.
    */
   private async aggregateResults(
-    connection: Pick<
-      SocialAdAccountConnectionEntity,
-      'id' | 'tenantId' | 'workspaceId' | 'provider'
-    >,
+    connection: Pick<SocialAdAccountConnectionEntity, 'id' | 'provider'>,
     period: SocialAdAnalyticsPeriod,
-    byCampaign = false,
+    {
+      by = 'account',
+      level = ADSET_ENTITY_LEVEL,
+      campaignExternalId,
+    }: {
+      by?: 'account' | 'campaign' | 'day' | 'entity';
+      level?: typeof ADSET_ENTITY_LEVEL | typeof AD_ENTITY_LEVEL;
+      campaignExternalId?: string;
+    } = {},
   ): Promise<Map<string, ResultRow> | null> {
     if (connection.provider !== 'meta_ads') return null;
 
@@ -1554,13 +1605,33 @@ export class SocialAnalyticsReadService {
       'campaign.objective',
     );
 
-    const query = this.metricsRepository
-      .createQueryBuilder('fact')
-      .leftJoin(
+    const key = {
+      account: `'${ACCOUNT_RESULTS}'`,
+      campaign: 'fact.campaign_external_id',
+      day: `to_char(fact.metric_date, 'YYYY-MM-DD')`,
+      entity: 'fact.entity_external_id',
+    }[by];
+
+    const query = this.metricsRepository.createQueryBuilder('fact');
+    if (level === AD_ENTITY_LEVEL)
+      query
+        .leftJoin(
+          SocialAdEntity,
+          'ad',
+          identity('ad', AD_ENTITY_LEVEL, 'fact.entity_external_id'),
+        )
+        .leftJoin(
+          SocialAdEntity,
+          'adset',
+          identity('adset', ADSET_ENTITY_LEVEL, 'ad.parent_external_id'),
+        );
+    else
+      query.leftJoin(
         SocialAdEntity,
         'adset',
         identity('adset', ADSET_ENTITY_LEVEL, 'fact.entity_external_id'),
-      )
+      );
+    query
       .leftJoin(
         SocialAdEntity,
         'campaign',
@@ -1570,10 +1641,7 @@ export class SocialAnalyticsReadService {
           'fact.campaign_external_id',
         ),
       )
-      .select(
-        byCampaign ? 'fact.campaign_external_id' : `'${ACCOUNT_RESULTS}'`,
-        'key',
-      )
+      .select(key, 'key')
       .addSelect(`SUM(${result})`, 'results')
       .addSelect(
         `SUM(fact.spend) FILTER (WHERE (${result}) IS NOT NULL)`,
@@ -1586,7 +1654,7 @@ export class SocialAnalyticsReadService {
       .where('fact.connection_id = :connectionId', {
         connectionId: connection.id,
       })
-      .andWhere('fact.entity_level = :level', { level: ADSET_ENTITY_LEVEL })
+      .andWhere('fact.entity_level = :level', { level })
       .andWhere('fact.source = :source', { source: OVERVIEW_SOURCE })
       .andWhere('fact.attribution_setting = :attribution', {
         attribution: ANALYTICS_ATTRIBUTION,
@@ -1595,10 +1663,13 @@ export class SocialAnalyticsReadService {
         since: period.since,
         until: period.until,
       });
-    if (byCampaign)
-      query
-        .andWhere('fact.campaign_external_id IS NOT NULL')
-        .groupBy('fact.campaign_external_id');
+    if (campaignExternalId)
+      query.andWhere('fact.campaign_external_id = :campaignExternalId', {
+        campaignExternalId,
+      });
+    if (by === 'campaign')
+      query.andWhere('fact.campaign_external_id IS NOT NULL');
+    if (by !== 'account') query.groupBy(key);
 
     const rows = await query.getRawMany<ResultRow & { key: string }>();
     return new Map(rows.map((row) => [row.key, row]));
@@ -1995,6 +2066,8 @@ function emptySeriesPoint(date: string): SocialAdSeriesPoint {
     cpa: null,
     roas: null,
     costPerConversation: null,
+    results: null,
+    costPerResult: null,
   };
 }
 
@@ -2107,6 +2180,30 @@ function toResults(
       divideScaled(toAmount(entry.result_spend), toAmount(entry.results)),
     ),
   };
+}
+
+/**
+ * AR-12 — the `conversions` sort ("Resultados" in a table card) on a Meta
+ * account, ordered by the results the rows show rather than by the raw
+ * `conversions` the SQL ranked. In memory: the result of a row needs the
+ * hierarchy join the ranking query avoids, and every row is returned anyway.
+ * Rows without a result go last either way; ties keep the external-id order.
+ * A null direction leaves the SQL order untouched.
+ */
+function sortByResults<
+  T extends { externalId: string; results: string | null },
+>(items: T[], direction: SocialAdSortDirection | null): T[] {
+  if (!direction) return items;
+  const sign = direction === 'asc' ? 1 : -1;
+  return [...items].sort((a, b) => {
+    if (a.results === null || b.results === null) {
+      if (a.results !== b.results) return a.results === null ? 1 : -1;
+    } else {
+      const delta = toAmount(a.results) - toAmount(b.results);
+      if (delta !== 0n) return delta > 0n ? sign : -sign;
+    }
+    return a.externalId.localeCompare(b.externalId);
+  });
 }
 
 function toKpiInputs(row: AggregateRow): SocialAdKpiInputs {

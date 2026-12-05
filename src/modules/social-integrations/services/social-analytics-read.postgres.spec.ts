@@ -2222,7 +2222,7 @@ run('Social analytics read against PostgreSQL', () => {
     function insertResultFact(input: {
       connectionId: string;
       provider?: string;
-      level: 'account' | 'adset';
+      level: 'account' | 'adset' | 'ad';
       adset?: string;
       campaign?: string;
       spend: string;
@@ -2363,6 +2363,43 @@ run('Social analytics read against PostgreSQL', () => {
         spend: '40.000000',
         conversions: '8.000000',
       });
+
+      // Campaign rows come from the campaign facts; the results from the ad sets.
+      for (const id of ['cmp_a', 'cmp_b', 'cmp_c', 'cmp_d'])
+        await insertCampaignFact({
+          connectionId: metaId,
+          campaignExternalId: id,
+          metricDate: day,
+        });
+
+      // AR-12 — ads: one under set_a (goal CONVERSATIONS) through the mirror,
+      // one unmirrored ad of campaign D (objective OUTCOME_LEADS).
+      await queryRunner.query(`
+        INSERT INTO "social_ad_entities"
+          ("tenant_id", "workspace_id", "connection_id", "provider",
+           "entity_level", "external_id", "parent_external_id",
+           "campaign_external_id", "name", "status", "effective_status")
+        VALUES ('${tenantId}', '${workspaceId}', '${metaId}', 'meta_ads',
+                'ad', 'ad_a', 'set_a', 'cmp_a', 'Ad A', 'ACTIVE', 'ACTIVE')
+      `);
+      await insertResultFact({
+        connectionId: metaId,
+        level: 'ad',
+        adset: 'ad_a',
+        campaign: 'cmp_a',
+        spend: '12.000000',
+        leads: '1',
+        messagingConversations: '3',
+      });
+      await insertResultFact({
+        connectionId: metaId,
+        level: 'ad',
+        adset: 'ad_d',
+        campaign: 'cmp_d',
+        spend: '8.000000',
+        leads: '2',
+        messagingConversations: '5',
+      });
     });
 
     it('counts each ad set by its own goal on the overview', async () => {
@@ -2385,13 +2422,6 @@ run('Social analytics read against PostgreSQL', () => {
     });
 
     it('reports the results of each campaign', async () => {
-      // Campaign rows come from the campaign facts; the results from the ad sets.
-      for (const id of ['cmp_a', 'cmp_b', 'cmp_c', 'cmp_d'])
-        await insertCampaignFact({
-          connectionId: metaId,
-          campaignExternalId: id,
-          metricDate: day,
-        });
       const result = await service.campaigns({
         ...scope,
         connectionId: metaId,
@@ -2417,6 +2447,67 @@ run('Social analytics read against PostgreSQL', () => {
 
       expect(result.current.results).toBe('8.000000');
       expect(result.current.costPerResult).toBe('5.000000');
+    });
+
+    it('puts the results on each day of the series (AR-12)', async () => {
+      const account = await service.timeseries({
+        ...scope,
+        connectionId: metaId,
+        since: '2027-03-09',
+        until: day,
+      });
+      const [before, point] = account.points;
+
+      expect(point.results).toBe('13.000000');
+      expect(point.costPerResult).toBe('4.615385');
+      expect(before.results).toBeNull();
+
+      const campaign = await service.timeseries({
+        ...scope,
+        connectionId: metaId,
+        since: day,
+        until: day,
+        campaignExternalId: 'cmp_d',
+      });
+      expect(campaign.points[0].results).toBe('3.000000');
+      expect(campaign.points[0].costPerResult).toBe('6.666667');
+    });
+
+    it('reports the results of each ad set and ranks them (AR-12)', async () => {
+      const result = await service.adSets({
+        ...scope,
+        connectionId: metaId,
+        since: day,
+        until: day,
+        sort: 'conversions',
+        direction: 'desc',
+      });
+
+      // Raw conversions are all zero; the order is the results', null last.
+      expect(
+        result.items.map((item) => [item.externalId, item.results]),
+      ).toEqual([
+        ['set_a', '6.000000'],
+        ['set_c', '4.000000'],
+        ['set_d', '3.000000'],
+        ['set_b', null],
+      ]);
+    });
+
+    it("counts each ad by its ad set's goal (AR-12)", async () => {
+      const result = await service.ads({
+        ...scope,
+        connectionId: metaId,
+        since: day,
+        until: day,
+      });
+      const rows = new Map(result.items.map((item) => [item.externalId, item]));
+
+      // Through the mirror: set_a optimizes for conversations.
+      expect(rows.get('ad_a')?.results).toBe('3.000000');
+      expect(rows.get('ad_a')?.costPerResult).toBe('4.000000');
+      // Unmirrored: campaign D's objective, the leads.
+      expect(rows.get('ad_d')?.results).toBe('2.000000');
     });
   });
 });
