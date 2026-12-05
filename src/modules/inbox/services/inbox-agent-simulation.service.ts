@@ -1,0 +1,307 @@
+import {
+  BadRequestException,
+  Injectable,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { randomUUID } from 'crypto';
+import { DataSource } from 'typeorm';
+import type { RequestContext } from '../../../common/context/request-context.interface';
+import { LeadFlowOperationsActionEntity } from '../../leadflow-agents/entities/leadflow-operations-action.entity';
+import { LeadFlowAgentService } from '../../leadflow-agents/services/leadflow-agent.service';
+import { projectLeadFlowOperationalRules } from '../../leadflow-agents/services/leadflow-operations-runtime-projection';
+import { LeadFlowBusinessModeTemplateEntity } from '../../leadflow-settings/entities/leadflow-business-mode-template.entity';
+import type { SimulateAgentDecisionDto } from '../dto/simulate-agent-decision.dto';
+import {
+  businessModeInstructionFor,
+  resolveDecisionActions,
+  selectConversationPlaybook,
+} from '../runtime/agent-decision-inputs';
+import {
+  AgentDecisionPromptBuilder,
+  AgentDecisionV1Service,
+  BusinessModeActionPlanner,
+} from '../runtime/agent-decision-v1.service';
+import { agentPromptProfileFrom } from '../runtime/agent-prompt-profile';
+import {
+  ConversationPlaybookDecisionError,
+  ConversationPlaybookStateService,
+  type ConversationPlaybookDecisionErrorDetails,
+} from '../runtime/conversation-playbook-state.service';
+import { InboxProviderService } from '../runtime/inbox-provider.service';
+import {
+  InboxProviderError,
+  type AgentDecisionResult,
+  type AgentDecisionV1,
+} from '../runtime/inbox-runtime.contracts';
+import {
+  canonicalConversationFacts,
+  canonicalStringList,
+  decisionRepairInstruction,
+  isAppointmentHandoffMode,
+} from './inbox-agent-runtime.service';
+
+/**
+ * Dry run of one agent decision over a made-up conversation.
+ *
+ * It compiles the same prompt the live runtime would compile for this agent
+ * (same helpers, same builder, same validation and repair), calls the model and
+ * returns the decision with its action plan. It writes nothing but the
+ * provider usage ledger row — no message, conversation, CRM change or handoff —
+ * so an operator can test an agent without a real contact. The configuration
+ * tested is the agent's current one, published or not.
+ */
+@Injectable()
+export class InboxAgentSimulationService {
+  constructor(
+    @InjectDataSource('agency') private readonly dataSource: DataSource,
+    private readonly agents: LeadFlowAgentService,
+    private readonly provider: InboxProviderService,
+    private readonly promptBuilder: AgentDecisionPromptBuilder,
+    private readonly schema: AgentDecisionV1Service,
+    private readonly actionPlanner: BusinessModeActionPlanner,
+    private readonly playbookState: ConversationPlaybookStateService,
+  ) {}
+
+  async simulate(
+    ctx: RequestContext,
+    agentId: string,
+    dto: SimulateAgentDecisionDto,
+  ) {
+    const workspaceId = ctx.workspaceId;
+    if (!workspaceId)
+      throw new BadRequestException('Workspace context is required.');
+    if (dto.messages[dto.messages.length - 1]?.from !== 'lead')
+      throw new BadRequestException(
+        'A última mensagem da simulação precisa ser do lead.',
+      );
+
+    const { agent, settings, contract } =
+      await this.agents.getSimulationSubject(ctx, agentId);
+    const template = settings?.businessModeTemplateId
+      ? await this.dataSource
+          .getRepository(LeadFlowBusinessModeTemplateEntity)
+          .createQueryBuilder('template')
+          .where('template.id = :id', { id: settings.businessModeTemplateId })
+          .andWhere(
+            '(template.tenant_id IS NULL OR template.tenant_id = :tenantId)',
+            { tenantId: ctx.tenantId },
+          )
+          .getOne()
+      : null;
+    const businessMode = settings?.businessModeKey ?? agent.businessModeKey;
+    const playbook = selectConversationPlaybook(template, businessMode);
+    const operationalRules = settings
+      ? projectLeadFlowOperationalRules(
+          await this.dataSource
+            .getRepository(LeadFlowOperationsActionEntity)
+            .find({
+              where: {
+                tenantId: ctx.tenantId,
+                workspaceId,
+                settingsId: settings.id,
+                status: 'confirmed',
+              },
+              order: { confirmedAt: 'ASC' },
+              take: 100,
+            }),
+        )
+      : [];
+    const canonicalFacts = canonicalConversationFacts({
+      conversationTitle: dto.leadName ?? null,
+    });
+    const leadName =
+      typeof canonicalFacts.lead_name?.value === 'string'
+        ? canonicalFacts.lead_name.value
+        : null;
+    // No opportunity exists in a simulation, so no stage transition catalog.
+    const { roleAllows, allowedActions } = resolveDecisionActions(
+      agent.type,
+      false,
+    );
+    const startedAt = Date.now() - dto.messages.length * 60_000;
+    const messages = dto.messages.map((message, index) => {
+      const id = `sim-${index + 1}`;
+      return {
+        id,
+        evidenceRef: `message:${id}`,
+        direction: message.from === 'lead' ? 'inbound' : 'outbound',
+        senderType: message.from === 'lead' ? 'contact' : 'agent',
+        type: 'text',
+        content: message.text,
+        occurredAt: new Date(startedAt + index * 60_000).toISOString(),
+        providerSequence: null,
+        media: [],
+      };
+    });
+    const priorAgentReplies = messages.filter(
+      (message) => message.senderType === 'agent',
+    ).length;
+    const ownership = { state: 'ai_active', version: 1 };
+    const contact = { id: null, displayName: leadName };
+    const prompt = this.promptBuilder.build({
+      businessMode,
+      ownership,
+      allowedActions,
+      workspaceConfig: {
+        clientPromptConfig: settings?.clientPromptConfig ?? {},
+        businessModeOverrides: settings?.businessModeOverrides ?? {},
+      },
+      contact,
+      opportunity: null,
+      messages,
+      transcriptions: [],
+      images: [],
+      businessModeInstruction: businessModeInstructionFor(
+        template,
+        businessMode,
+        playbook,
+      ),
+      businessModeVersion: template?.version ?? 1,
+      firstAgentReply: priorAgentReplies === 0,
+      appointmentHandoffMode: isAppointmentHandoffMode(template),
+      conversationProgress: { canonicalFacts },
+      agent: agentPromptProfileFrom({ snapshot: contract, agent }),
+      agentProfileVersion: 0,
+      companyContext: settings?.companyContextPublished ?? {},
+      companyContextVersion: settings?.companyContextPublishedVersion ?? 0,
+      companyContextHash: settings?.companyContextPublishedHash ?? null,
+      operationalRules,
+      stageTransitionCatalog: null,
+    });
+
+    const summary = {
+      simulation: true as const,
+      sideEffects: 'none' as const,
+      agent: {
+        id: agent.id,
+        name: agent.name,
+        type: agent.type,
+        status: agent.status,
+        configuration: 'current' as const,
+      },
+      businessMode,
+      companyContextVersion: settings?.companyContextPublishedVersion ?? 0,
+      allowedActions,
+      promptVersion: prompt.promptVersion,
+      promptHash: prompt.promptHash,
+      layers: prompt.layers,
+      budget: prompt.budget,
+      ...(dto.includePrompt || dto.promptOnly
+        ? {
+            prompt: {
+              systemPolicy: prompt.systemPolicy,
+              untrustedData: prompt.untrustedData,
+            },
+          }
+        : {}),
+    };
+    if (dto.promptOnly) return summary;
+
+    const allowedEvidenceRefs = messages.map((message) => message.evidenceRef);
+    const correlationId = randomUUID();
+    const attempts: Array<{
+      attempt: number;
+      outcome: string;
+      reason?: string;
+    }> = [];
+    let result: AgentDecisionResult | null = null;
+    let decision: AgentDecisionV1 | null = null;
+    let repairReason: string | null = null;
+    let repairDetails: ConversationPlaybookDecisionErrorDetails = {};
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        result = await this.provider.decide({
+          tenantId: ctx.tenantId,
+          workspaceId,
+          correlationId,
+          idempotencyKey: `simulation:${correlationId}:decision${attempt ? ':repair' : ''}`,
+          agent: { id: agent.id, versionId: null, snapshot: contract },
+          businessMode,
+          workspaceConfig: settings?.agentConfig ?? {},
+          contact,
+          opportunity: null,
+          ownership,
+          allowedActions,
+          allowedEvidenceRefs,
+          systemPolicy: repairReason
+            ? `${prompt.systemPolicy}\n${decisionRepairInstruction(
+                repairReason,
+                allowedEvidenceRefs,
+                repairDetails,
+              )}`
+            : prompt.systemPolicy,
+          untrustedData: prompt.untrustedData,
+          promptVersion: prompt.promptVersion,
+          promptHash: prompt.promptHash,
+          images: [],
+          repairAttempt: attempt === 1,
+        });
+        try {
+          this.schema.assert(result.decision);
+          this.schema.assertEvidenceRefs(result.decision, allowedEvidenceRefs);
+          if (playbook)
+            this.playbookState.assertDecision({
+              previous: null,
+              playbook,
+              decision: result.decision,
+              priorAgentReplies,
+              canonicalFacts,
+            });
+          decision = result.decision;
+          attempts.push({ attempt, outcome: 'valid' });
+          break;
+        } catch (error) {
+          const reason =
+            error instanceof Error && /^[a-z0-9_]{1,80}$/.test(error.message)
+              ? error.message
+              : 'decision_schema_invalid';
+          attempts.push({ attempt, outcome: 'rejected', reason });
+          repairReason = reason;
+          repairDetails =
+            error instanceof ConversationPlaybookDecisionError
+              ? error.details
+              : {};
+        }
+      }
+    } catch (error) {
+      if (error instanceof InboxProviderError)
+        throw new ServiceUnavailableException({
+          message: 'O provedor de IA recusou a simulação.',
+          code: error.code,
+        });
+      throw error;
+    }
+
+    const actionPlan = decision
+      ? await this.actionPlanner.plan({
+          tenantId: ctx.tenantId,
+          workspaceId,
+          businessMode,
+          opportunity: null,
+          decision,
+          playbook,
+          transitionCatalog: null,
+          opportunityWillBeEnsured: true,
+          allowedServices: canonicalStringList(
+            settings?.companyContextPublished?.offers,
+          ),
+          allowedDecisionActions: roleAllows,
+        })
+      : [];
+
+    return {
+      ...summary,
+      provider: result?.provider ?? null,
+      model: result?.model ?? null,
+      usage: result?.usage ?? null,
+      latencyMs: result?.latencyMs ?? null,
+      attempts,
+      decision,
+      // Unvalidated output is returned only when both attempts were rejected,
+      // so the operator can see what the model tried to do.
+      rejectedDecision: decision ? null : (result?.decision ?? null),
+      actionPlan,
+    };
+  }
+}

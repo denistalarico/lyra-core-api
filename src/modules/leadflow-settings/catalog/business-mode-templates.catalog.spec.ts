@@ -53,6 +53,25 @@ describe('LeadFlow Business Mode conversation playbooks', () => {
       requiredContextFields: ['lead_name', 'niche', 'paid_ads_experience'],
     });
   });
+
+  it('keeps agency qualification fields out of every other mode', () => {
+    for (const template of LEADFLOW_BUSINESS_MODE_TEMPLATES) {
+      if (template.key === LeadFlowBusinessMode.AgencyServices) continue;
+      const playbook = readConversationPlaybook(template.metadata);
+      const fieldKeys = playbook?.qualificationFields.map((rule) => rule.key);
+      const phaseFields = playbook?.phases.flatMap((phase) => [
+        ...phase.essentialFields,
+        ...phase.optionalFields,
+      ]);
+      for (const agencyOnly of ['niche', 'paid_ads_experience']) {
+        expect(fieldKeys).not.toContain(agencyOnly);
+        expect(phaseFields).not.toContain(agencyOnly);
+      }
+      for (const field of phaseFields ?? []) {
+        expect(fieldKeys).toContain(field);
+      }
+    }
+  });
 });
 
 describe('LeadFlow Operations Room chat catalog', () => {

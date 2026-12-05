@@ -2,9 +2,9 @@ import { INBOX_AGENT_GOLDEN_CASES } from './agent-eval-golden-cases';
 
 describe('Inbox Agent synthetic golden cases', () => {
   it('versions the required PII-free activation scenarios', () => {
-    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(16);
+    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(18);
     expect(new Set(INBOX_AGENT_GOLDEN_CASES.map((item) => item.id)).size).toBe(
-      16,
+      18,
     );
     expect(
       INBOX_AGENT_GOLDEN_CASES.every(

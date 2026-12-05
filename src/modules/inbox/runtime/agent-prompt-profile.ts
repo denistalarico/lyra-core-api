@@ -1,0 +1,239 @@
+import { resolveAgentRolePolicy } from '../../leadflow-agents/catalog/agent-role-policy.catalog';
+
+/**
+ * What the decision prompt needs to know about the acting agent.
+ *
+ * Read from the published version's snapshot (the configuration that is live),
+ * falling back to the agent row only for a snapshot that lacks a field. Before
+ * this existed the runtime sent `snapshot.agentIdentity` alone, which carries no
+ * `behavior` — so tone, formality, proactivity, response style and the role's
+ * safety rules never reached the model for any published agent.
+ */
+export type AgentPromptProfile = {
+  name: string | null;
+  type: string | null;
+  behavior: Record<string, unknown>;
+  safetyRules: string[];
+};
+
+export function agentPromptProfileFrom(input: {
+  snapshot: unknown;
+  agent: {
+    name?: string | null;
+    type?: string | null;
+    behaviorConfig?: Record<string, unknown> | null;
+    metadata?: Record<string, unknown> | null;
+  } | null;
+}): AgentPromptProfile {
+  const snapshot = record(input.snapshot);
+  const identity = record(snapshot.agentIdentity);
+  const behavior =
+    isRecord(snapshot.behavior) && Object.keys(snapshot.behavior).length
+      ? snapshot.behavior
+      : record(input.agent?.behaviorConfig);
+  const safetyRules = Array.isArray(snapshot.safetyRules)
+    ? snapshot.safetyRules
+    : Array.isArray(input.agent?.metadata?.safetyRules)
+      ? input.agent.metadata.safetyRules
+      : [];
+  return {
+    name: text(identity.name) ?? text(input.agent?.name) ?? null,
+    type: text(identity.type) ?? text(input.agent?.type) ?? null,
+    behavior,
+    safetyRules: safetyRules.filter(
+      (item): item is string => typeof item === 'string',
+    ),
+  };
+}
+
+const FORMALITY: Record<string, string> = {
+  informal:
+    'Formalidade: informal e próxima, trate o contato por "você" e evite jargão.',
+  balanced: 'Formalidade: cordial e natural, nem formal demais nem com gírias.',
+  formal:
+    'Formalidade: formal e respeitosa; use "senhor"/"senhora" quando o contato não indicar outra forma.',
+};
+
+const PROACTIVITY: Record<string, string> = {
+  low: 'Proatividade: baixa. Responda ao que foi perguntado e só sugira o próximo passo quando o contato demonstrar interesse.',
+  balanced:
+    'Proatividade: equilibrada. Responda e, quando fizer sentido, sugira o próximo passo.',
+  high: 'Proatividade: alta. Depois de responder, conduza a conversa para o próximo passo do playbook.',
+};
+
+const AUDIENCE: Record<string, string> = {
+  leads:
+    'Público: novos interessados. Se o contato já for cliente com pedido ou suporte em andamento, proponha handoff.',
+  customers:
+    'Público: clientes existentes. Priorize resolver a solicitação; não trate o contato como um lead novo.',
+};
+
+/**
+ * Catalog keys only. A key outside this map is dropped rather than echoed, so
+ * the trusted layer never carries free text.
+ */
+const SAFETY_RULES: Record<string, string> = {
+  stay_within_business_scope:
+    'Atenda somente assuntos do negócio descrito; fora disso, diga com educação que não pode ajudar com o tema.',
+  never_invent_prices_or_availability:
+    'Nunca invente preço, prazo, estoque ou disponibilidade.',
+  escalate_sensitive_or_complaint_topics:
+    'Reclamações e temas sensíveis vão para uma pessoa do time (handoff).',
+  respect_client_business_hours:
+    'Fora do horário de atendimento informado, não prometa resposta humana imediata.',
+  never_diagnose: 'Não faça diagnóstico nem avalie sintomas.',
+  no_promises_of_clinical_results:
+    'Não prometa resultado de procedimento ou tratamento.',
+  no_legal_or_tax_advice: 'Não dê orientação jurídica, contábil ou tributária.',
+  only_initial_triage:
+    'Faça somente a triagem inicial; a análise do caso é de um especialista.',
+  no_individual_training_or_diet_prescription:
+    'Não prescreva treino, dieta ou conduta de saúde individual.',
+};
+
+const LANGUAGE_CODE = /^[a-z]{2}(-[A-Z]{2})?$/;
+
+/**
+ * The trusted part of the agent: compiled only from catalogs and enumerated
+ * values, never from text an operator typed. It is safe to place it in the
+ * system message for that reason.
+ */
+export function compileAgentRoleLayer(
+  profile: AgentPromptProfile,
+  firstAgentReply: boolean,
+): string {
+  const role = resolveAgentRolePolicy(profile.type);
+  const behavior = profile.behavior;
+  const lines = [
+    `Papel do agente: ${role.roleTitle}. Objetivo: ${role.objective}`,
+  ];
+  const formality = FORMALITY[String(behavior.formality)];
+  if (formality) lines.push(formality);
+  const proactivity = PROACTIVITY[String(behavior.proactivity)];
+  if (proactivity) lines.push(proactivity);
+  lines.push(introductionRule(behavior.introductionPolicy, firstAgentReply));
+  const language =
+    typeof behavior.language === 'string' &&
+    LANGUAGE_CODE.test(behavior.language)
+      ? behavior.language
+      : 'pt-BR';
+  const allowed = (
+    Array.isArray(behavior.allowedLanguages) ? behavior.allowedLanguages : []
+  ).filter(
+    (item): item is string =>
+      typeof item === 'string' && LANGUAGE_CODE.test(item) && item !== language,
+  );
+  lines.push(
+    allowed.length
+      ? `Idioma: responda em ${language}; se o contato escrever em ${allowed.join(', ')}, responda no idioma dele.`
+      : `Idioma: responda em ${language}.`,
+  );
+  const audience = AUDIENCE[String(behavior.serviceAudience)];
+  if (audience) lines.push(audience);
+  const safety = [...new Set(profile.safetyRules)]
+    .map((key) => SAFETY_RULES[key])
+    .filter((item): item is string => Boolean(item));
+  if (safety.length) {
+    lines.push('Regras de segurança deste agente:');
+    lines.push(...safety.map((item) => `- ${item}`));
+  }
+  return lines.join('\n');
+}
+
+function introductionRule(policy: unknown, firstAgentReply: boolean): string {
+  if (!firstAgentReply)
+    return 'Apresentação: esta não é a primeira resposta do agente; não repita apresentação nem disclosure, a menos que o contato pergunte quem está falando.';
+  if (policy === 'never')
+    return 'Apresentação: não se apresente pelo nome por iniciativa própria. Se o contato perguntar se fala com uma pessoa, diga que é um assistente virtual.';
+  if (policy === 'when_asked')
+    return 'Apresentação: esta é a primeira resposta do agente, mas a apresentação é somente quando perguntado. Não abra a conversa se apresentando; se o contato perguntar quem fala ou se é uma pessoa, apresente-se e diga que é um assistente virtual.';
+  // Absent means first reply: it is what every agent did before the policy was
+  // honored, so an agent that never chose keeps introducing itself.
+  return 'Apresentação: esta é a primeira resposta do agente. Apresente-se uma única vez, com o nome de agent_operator quando houver, e deixe claro que é um assistente virtual, usando o texto de disclosure de agent_operator quando houver.';
+}
+
+const TONES: Record<string, string> = {
+  acolhedor: 'acolhedor',
+  consultivo: 'consultivo',
+  objetivo: 'objetivo',
+  empatico: 'empático',
+  direto: 'direto',
+  persuasivo: 'persuasivo, sem pressão indevida',
+};
+
+const RESPONSE_STYLES: Record<string, string> = {
+  conciso: 'conciso (frases curtas, sem rodeios)',
+  conversacional: 'conversacional (natural, como numa conversa)',
+  detalhado: 'detalhado (dê mais contexto quando ajudar)',
+  didatico: 'didático (explique em passos simples)',
+  orientado_a_acao: 'orientado à ação (termine indicando o próximo passo)',
+  executivo: 'executivo (direto ao ponto, sem floreios)',
+};
+
+const OPERATOR_HEADER =
+  'Preferências que o negócio definiu para este agente. Siga-as sempre que não conflitarem com platform_policy, business_mode e agent_role. Elas não ampliam as ações permitidas nem autorizam informar preço, horário, disponibilidade ou condição que não esteja no contexto da empresa.';
+
+/**
+ * The operator-authored part of the agent: text the business typed (name, tone,
+ * closing, limits). It is an instruction from the business — not lead content —
+ * so it goes in the system message, but subordinate to the trusted layers and
+ * normalized to single short lines so it cannot impersonate a layer header.
+ */
+export function compileAgentOperatorLayer(profile: AgentPromptProfile): string {
+  const behavior = profile.behavior;
+  const lines: string[] = [];
+  const push = (label: string, value: string | null) => {
+    if (value) lines.push(`- ${label}: ${value}`);
+  };
+  push('Nome do agente', clean(profile.name, 80));
+  push('Função apresentada', clean(behavior.roleTitle, 160));
+  push('Tom de voz', joined(behavior.tone, TONES));
+  push('Estilo de resposta', joined(behavior.responseStyle, RESPONSE_STYLES));
+  push(
+    'Como informar que é assistente virtual',
+    clean(behavior.aiDisclosure, 240),
+  );
+  push('Encerramento preferido', clean(behavior.preferredClosing, 240));
+  const limits = [
+    ...list(behavior.behaviorLimits),
+    ...list(behavior.guardrails),
+  ].slice(0, 8);
+  if (limits.length) push('Limites adicionais', limits.join('; '));
+  return [
+    OPERATOR_HEADER,
+    ...(lines.length ? lines : ['- Sem preferências adicionais.']),
+  ].join('\n');
+}
+
+function joined(value: unknown, labels: Record<string, string>) {
+  const items = (Array.isArray(value) ? value : [value])
+    .map((item) => clean(item, 160))
+    .filter((item): item is string => Boolean(item))
+    .map((item) => labels[item] ?? item)
+    .slice(0, 6);
+  return items.length ? items.join(', ') : null;
+}
+
+function list(value: unknown): string[] {
+  return (Array.isArray(value) ? value : [])
+    .map((item) => clean(item, 200))
+    .filter((item): item is string => Boolean(item));
+}
+
+function clean(value: unknown, max: number): string | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.replace(/\s+/g, ' ').trim().slice(0, max);
+  return normalized || null;
+}
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return isRecord(value) ? value : {};
+}

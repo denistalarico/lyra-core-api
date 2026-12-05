@@ -85,6 +85,8 @@ import { InboxGovernedActionWorker } from './services/inbox-governed-action.work
 import { InboxWebchatLeadService } from './services/inbox-webchat-lead.service';
 import { InboxAutonomyAdminService } from './services/inbox-autonomy-admin.service';
 import { InboxAutonomyAdminController } from './inbox-autonomy-admin.controller';
+import { InboxAgentSimulationController } from './inbox-agent-simulation.controller';
+import { InboxAgentSimulationService } from './services/inbox-agent-simulation.service';
 import { ConversationPlaybookStateService } from './runtime/conversation-playbook-state.service';
 import { CrmModule } from '../crm/crm.module';
 import { CrmPipelineEntity } from '../crm/entities/crm-pipeline.entity';
@@ -189,6 +191,7 @@ import { TelnyxSmsProvider } from './channels/sms/telnyx/telnyx-sms.provider';
     InboxMediaController,
     InboxOutboxAdminController,
     InboxAutonomyAdminController,
+    InboxAgentSimulationController,
     InstagramOAuthController,
     FacebookInstagramOAuthController,
     FacebookMessengerOAuthController,
@@ -244,6 +247,7 @@ import { TelnyxSmsProvider } from './channels/sms/telnyx/telnyx-sms.provider';
     InboxGovernedActionWorker,
     InboxWebchatLeadService,
     InboxAutonomyAdminService,
+    InboxAgentSimulationService,
     ConversationPlaybookStateService,
     InstagramOAuthService,
     InstagramChannelConnectionService,

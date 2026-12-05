@@ -701,6 +701,26 @@ export class LeadFlowAgentService {
     );
   }
 
+  /**
+   * The agent, its settings and the contract its current configuration would
+   * publish — scoped exactly like every other agent read. Used by the dry-run
+   * simulation, which must test what the operator just saved, published or not.
+   */
+  async getSimulationSubject(ctx: RequestContext, id: string) {
+    const active = await this.resolveActiveContext(ctx);
+    const agent = await this.findScopedAgent(ctx, active, id);
+    const bindings = await this.loadBindings(agent.id);
+    return {
+      agent,
+      settings: active.settings,
+      contract: this.runtimeConfigService.buildAgentContract(
+        agent,
+        active.settings,
+        bindings,
+      ),
+    };
+  }
+
   async getContextRuntimeConfig(
     ctx: RequestContext,
   ): Promise<LeadFlowAgentsRuntimeConfigResponse> {

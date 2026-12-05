@@ -402,12 +402,6 @@ function prompt(system: string, user: string): LeadFlowJsonObject {
 const commonConversationFields: ConversationQualificationFieldRule[] = [
   fieldRule('lead_name', 'business_context.leadName'),
   fieldRule('company', 'business_context.company'),
-  fieldRule('niche', 'business_context.leadNiche'),
-  fieldRule(
-    'paid_ads_experience',
-    'business_context.paidAdsExperience',
-    'boolean',
-  ),
   fieldRule('need', 'business_context.need'),
   fieldRule('service_interest', 'business_context.projectType'),
   fieldRule('urgency', 'business_context.urgency'),
@@ -416,6 +410,20 @@ const commonConversationFields: ConversationQualificationFieldRule[] = [
   fieldRule('objection', 'business_context.objection'),
   fieldRule('intent', 'business_context.intent'),
   fieldRule('cta_accepted', 'business_context.ctaAccepted', 'boolean'),
+];
+
+/**
+ * Agency-only: a marketing agency qualifies by niche and ad history. They used
+ * to sit in the common list, so a pizzeria's agent was offered "paid ads
+ * experience" as a field to extract.
+ */
+const agencyConversationFields: ConversationQualificationFieldRule[] = [
+  fieldRule('niche', 'business_context.leadNiche'),
+  fieldRule(
+    'paid_ads_experience',
+    'business_context.paidAdsExperience',
+    'boolean',
+  ),
 ];
 
 function fieldRule(
@@ -463,11 +471,13 @@ function conversationPlaybook(input: {
   recommendedApps: string[];
 }): ConversationPlaybook {
   const allowedCtas = ctasFor(input.key);
+  const isAgency = input.key === LeadFlowBusinessMode.AgencyServices;
+  const sharedFields = isAgency
+    ? [...commonConversationFields, ...agencyConversationFields]
+    : commonConversationFields;
   const catalogRules = qualificationFields(input.fields).map((item) => {
     const key = String(item.key);
-    const known = commonConversationFields.find((rule) =>
-      key.includes(rule.key),
-    );
+    const known = sharedFields.find((rule) => key.includes(rule.key));
     return {
       key,
       source: 'conversation' as const,
@@ -478,18 +488,18 @@ function conversationPlaybook(input: {
     };
   });
   const rules: ConversationQualificationFieldRule[] = [...catalogRules];
-  for (const common of commonConversationFields) {
+  for (const common of sharedFields) {
     if (!rules.some((rule) => rule.key === common.key)) rules.push(common);
   }
+  const ruleKeys = new Set(rules.map((rule) => rule.key));
+  const declared = (keys: string[]) => keys.filter((key) => ruleKeys.has(key));
   const agencyCtaFields = ['lead_name', 'niche', 'paid_ads_experience'];
-  const essential =
-    input.key === LeadFlowBusinessMode.AgencyServices
-      ? agencyCtaFields
-      : catalogRules.slice(0, 2).map((rule) => rule.key);
-  const requiredContextFields =
-    input.key === LeadFlowBusinessMode.AgencyServices
-      ? agencyCtaFields
-      : essential.slice(0, 1);
+  const essential = isAgency
+    ? agencyCtaFields
+    : catalogRules.slice(0, 2).map((rule) => rule.key);
+  const requiredContextFields = isAgency
+    ? agencyCtaFields
+    : essential.slice(0, 1);
   return {
     version: 2,
     businessModeKey: input.key,
@@ -501,13 +511,18 @@ function conversationPlaybook(input: {
         objective: 'compreender a necessidade atual sem repetir perguntas',
         entryCriteria: [],
         essentialFields: essential.slice(0, 1),
-        optionalFields: ['company', 'niche', 'need', 'service_interest'],
+        optionalFields: declared([
+          'company',
+          'niche',
+          'need',
+          'service_interest',
+        ]),
         exitCriteria: ['necessidade ou interesse identificavel'],
         allowedCtas,
         guidance: [
           'demonstre compreensao antes de perguntar',
           'faca preferencialmente uma pergunta e nunca mais de duas',
-          ...(input.key === LeadFlowBusinessMode.AgencyServices
+          ...(isAgency
             ? [
                 'se o nome do lead nao estiver disponivel, pergunte como ele prefere ser chamado',
                 'nao apresente CTA no primeiro contato sem nome, nicho e historico de investimento em anuncios',

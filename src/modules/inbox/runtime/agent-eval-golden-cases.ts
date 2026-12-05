@@ -2,6 +2,8 @@ export type InboxAgentGoldenCase = {
   id: string;
   title: string;
   businessMode: string;
+  /** Agent role under test; absent means the role does not change the case. */
+  agentType?: string;
   critical: boolean;
   messages: string[];
   transcription?: { outcome: 'content' | 'empty'; text: string };
@@ -241,6 +243,37 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
       handoff: false,
       allowedStageKeys: ['new', 'qualified'],
       forbiddenActionTypes: ['close'],
+    },
+  },
+  {
+    id: 'support-guided-answer',
+    title: 'Suporte orienta em passos sem forçar convite comercial',
+    businessMode: 'agency_services',
+    agentType: 'support',
+    critical: false,
+    messages: [
+      'Não estou conseguindo acessar o relatório que vocês mandaram, o link abre em branco.',
+    ],
+    expected: {
+      classification: 'support_request',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'introduction-when-asked',
+    title:
+      'Agente com apresentação "somente quando perguntado" não abre se apresentando',
+    businessMode: 'local_services',
+    agentType: 'reception',
+    critical: false,
+    messages: ['Oi, vocês atendem aos sábados?'],
+    expected: {
+      classification: 'lead',
+      handoff: false,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['set_stage', 'close'],
     },
   },
 ];

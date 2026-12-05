@@ -24,7 +24,6 @@ import {
   CrmStageTransitionPolicyService,
 } from '../../crm/services/crm-stage-transition-policy.service';
 import { LeadFlowAgentEntity } from '../../leadflow-agents/entities/leadflow-agent.entity';
-import { resolveAgentRolePolicy } from '../../leadflow-agents/catalog/agent-role-policy.catalog';
 import { LeadFlowAgentChannelBindingEntity } from '../../leadflow-agents/entities/leadflow-agent-channel-binding.entity';
 import { LeadFlowAgentVersionEntity } from '../../leadflow-agents/entities/leadflow-agent-version.entity';
 import { LeadFlowOperationsActionEntity } from '../../leadflow-agents/entities/leadflow-operations-action.entity';
@@ -37,8 +36,12 @@ import { projectLeadFlowOperationalRules } from '../../leadflow-agents/services/
 import { LeadFlowClientSettingsEntity } from '../../leadflow-settings/entities/leadflow-client-settings.entity';
 import { LeadFlowBusinessModeTemplateEntity } from '../../leadflow-settings/entities/leadflow-business-mode-template.entity';
 import { LeadFlowSettingsContextType } from '../../leadflow-settings/enums/leadflow-settings-context-type.enum';
-import { readConversationPlaybook } from '../../leadflow-settings/types/conversation-playbook.types';
-import { getCatalogConversationPlaybook } from '../../leadflow-settings/catalog/business-mode-templates.catalog';
+import {
+  businessModeInstructionFor,
+  resolveDecisionActions,
+  selectConversationPlaybook,
+} from '../runtime/agent-decision-inputs';
+import { agentPromptProfileFrom } from '../runtime/agent-prompt-profile';
 import { InboxAgentDecisionEntity } from '../entities/inbox-agent-decision.entity';
 import type { InboxAgentDecisionReviewOutcome } from '../entities/inbox-agent-decision.entity';
 import { InboxChannelEntity } from '../entities/inbox-channel.entity';
@@ -538,18 +541,10 @@ export class InboxAgentRuntimeService {
       const opportunity = incompatibleActiveOpportunity
         ? null
         : activeOpportunityCandidate;
-      const persistedConversationPlaybook = readConversationPlaybook(
-        businessModeTemplate?.metadata,
-      );
-      const catalogConversationPlaybook = getCatalogConversationPlaybook(
+      const conversationPlaybook = selectConversationPlaybook(
+        businessModeTemplate,
         effectiveBusinessMode,
       );
-      const conversationPlaybook =
-        persistedConversationPlaybook &&
-        persistedConversationPlaybook.version >=
-          (catalogConversationPlaybook?.version ?? 0)
-          ? persistedConversationPlaybook
-          : (catalogConversationPlaybook ?? persistedConversationPlaybook);
       const canonicalFacts = canonicalConversationFacts({
         conversationTitle: conversation.title,
         opportunityContactName: opportunity?.contactName,
@@ -590,26 +585,10 @@ export class InboxAgentRuntimeService {
               opportunity,
             )
           : null;
-      // The agent's role decides which commercial actions it may attempt; the
-      // stage transition is additionally gated by the governed catalog. Offering
-      // only role-permitted actions keeps the model from proposing what the
-      // planner would refuse anyway (the planner still enforces it server-side).
-      const rolePolicy = resolveAgentRolePolicy(agent.type);
-      const roleAllows = new Set<string>(rolePolicy.allowedDecisionActions);
-      const canProposeStage = Boolean(
-        stageTransitionCatalog?.capabilities.canProposeStageTransition &&
-        roleAllows.has('set_stage'),
+      const { roleAllows, allowedActions } = resolveDecisionActions(
+        agent.type,
+        Boolean(stageTransitionCatalog?.capabilities.canProposeStageTransition),
       );
-      const allowedActions = [
-        ...(canProposeStage ? ['set_stage'] : []),
-        'add_tag',
-        'set_summary',
-        'set_service',
-        'set_urgency',
-        'set_fact',
-        'close',
-        'handoff',
-      ].filter((action) => action === 'set_stage' || roleAllows.has(action));
       const projectedEvidence = projectConversationEvidence(
         orderedMessages,
         media,
@@ -662,16 +641,11 @@ export class InboxAgentRuntimeService {
           evidenceRef,
           mimeType,
         })),
-        businessModeInstruction: businessModeTemplate
-          ? {
-              prompt: businessModeTemplate.agentPromptTemplate,
-              conversionGoals: businessModeTemplate.conversionGoals,
-              qualificationFields: businessModeTemplate.qualificationFields,
-              handoffRules: businessModeTemplate.handoffRules,
-              recommendedApps: businessModeTemplate.recommendedApps,
-              conversationPlaybook,
-            }
-          : { key: effectiveBusinessMode },
+        businessModeInstruction: businessModeInstructionFor(
+          businessModeTemplate,
+          effectiveBusinessMode,
+          conversationPlaybook,
+        ),
         businessModeVersion: businessModeTemplate?.version ?? 1,
         firstAgentReply: !messageProjection.some(
           (message) =>
@@ -682,13 +656,10 @@ export class InboxAgentRuntimeService {
           ...(currentProgress ?? {}),
           canonicalFacts,
         },
-        agentProfile:
-          version?.snapshot && typeof version.snapshot === 'object'
-            ? ((version.snapshot as Record<string, unknown>).agentIdentity ??
-              {})
-            : agent
-              ? { name: agent.name, behavior: agent.behaviorConfig }
-              : {},
+        agent: agentPromptProfileFrom({
+          snapshot: version?.snapshot,
+          agent,
+        }),
         agentProfileVersion: version?.version ?? 0,
         companyContext: settings?.companyContextPublished ?? {},
         companyContextVersion: settings?.companyContextPublishedVersion ?? 0,
@@ -2328,7 +2299,7 @@ function isGovernedActionType(
   ].includes(String(value));
 }
 
-function canonicalStringList(value: unknown): string[] {
+export function canonicalStringList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value
     .filter((item): item is string => typeof item === 'string')

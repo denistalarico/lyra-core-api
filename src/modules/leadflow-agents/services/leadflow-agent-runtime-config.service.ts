@@ -71,7 +71,9 @@ export class LeadFlowAgentRuntimeConfigService {
         introductionPolicy:
           typeof agent.behaviorConfig?.introductionPolicy === 'string'
             ? agent.behaviorConfig.introductionPolicy
-            : 'when_asked',
+            : // Absent = what the runtime has always done: introduce itself
+              // on the first reply.
+              'first_reply',
         aiDisclosure:
           typeof agent.behaviorConfig?.aiDisclosure === 'string'
             ? agent.behaviorConfig.aiDisclosure
