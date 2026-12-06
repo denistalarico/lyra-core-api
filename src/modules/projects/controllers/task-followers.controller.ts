@@ -10,7 +10,11 @@ import {
 } from '@nestjs/common';
 import { ClientAreaExposed } from '../../client-area/client-area.decorators';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
-import { PermissionsGuard, RequirePermission } from '../../permissions';
+import {
+  PermissionsGuard,
+  RequireAnyPermission,
+  RequirePermission,
+} from '../../permissions';
 import {
   AuthorizedContext,
   type AuthorizedRequestContext,
@@ -61,6 +65,20 @@ export class TaskFollowersController {
       body?.userId,
       body?.userName ?? '',
     );
+  }
+
+  /** 2026-12-06 — the caller stops following (declared before `:followerId`). */
+  @Delete('me')
+  @RequireAnyPermission(
+    'agency.projects.project.view.assigned',
+    'agency.tasks.task.update.assigned',
+  )
+  @ClientAreaExposed('agency_projects')
+  leave(
+    @AuthorizedContext() context: AuthorizedRequestContext,
+    @Param('taskId') taskId: string,
+  ) {
+    return this.followers.leave(context, 'task', taskId);
   }
 
   @Delete(':followerId')

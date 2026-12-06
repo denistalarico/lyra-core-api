@@ -21,6 +21,10 @@ export type FollowerView = {
   /** A user of the client company (not of the agency team). */
   client: boolean;
   canRemove: boolean;
+  /** The caller's own follow. */
+  self: boolean;
+  /** The caller may stop following (not the client Owner's automatic follow). */
+  canLeave: boolean;
 };
 export type FollowerCandidate = {
   userId: string;
@@ -161,6 +165,24 @@ export class FollowersService {
     return { deleted: true };
   }
 
+  /** 2026-12-06 — anyone stops following; the client Owner's follow stays (agency only). */
+  async leave(context: ProjectRequestContext, kind: FollowerKind, id: string) {
+    const follower = (await this.list(context, kind, id)).find(
+      (row) => row.self,
+    );
+    if (!follower) throw new NotFoundException('Follower not found');
+    if (!follower.canLeave)
+      throw new ForbiddenException(
+        'O Owner do cliente segue todas as tarefas; só a agência remove.',
+      );
+    const table = TABLE[kind];
+    await this.db.query(
+      `DELETE FROM ${table.name} WHERE id = $1 AND tenant_id = $2 AND workspace_id = $3`,
+      [follower.id, context.tenantId, context.workspaceId],
+    );
+    return { deleted: true };
+  }
+
   /** Agency Owner/Admin/Manager; the client's Owner and Manager. */
   private canManage(context: ProjectRequestContext) {
     if (context.clientArea)
@@ -190,7 +212,10 @@ export class FollowersService {
         : context.clientArea?.agencyClientId
           ? Boolean(clientUser)
           : true;
-    return { ...row, client: Boolean(clientUser), canRemove };
+    const self = row.userId === context.userId;
+    const canLeave =
+      self && (!clientUser?.owner || this.isAgencyOwner(context));
+    return { ...row, client: Boolean(clientUser), canRemove, self, canLeave };
   }
 
   /** Resolves the parent inside the caller's scope (404 outside it). */

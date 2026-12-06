@@ -82,6 +82,20 @@ export class ProjectFollowersAttachmentsController {
     );
   }
 
+  /** 2026-12-06 — the caller stops following (declared before `:followerId`). */
+  @Delete('followers/me')
+  @RequireAnyPermission(
+    'agency.projects.project.view.assigned',
+    'agency.tasks.task.update.assigned',
+  )
+  @ClientAreaExposed('agency_projects')
+  leaveFollowers(
+    @AuthorizedContext() context: AuthorizedRequestContext,
+    @Param('projectId') projectId: string,
+  ) {
+    return this.followers.leave(context, 'project', projectId);
+  }
+
   @Delete('followers/:followerId')
   @RequireAnyPermission(
     'agency.projects.project.archive.department',

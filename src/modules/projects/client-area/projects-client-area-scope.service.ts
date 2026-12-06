@@ -48,6 +48,9 @@ export const PROJECT_CLIENT_ROUTES: Record<string, ProjectClientKind> = {
   [`${base}/tasks/:taskId/followers`]: 'follower',
   [`${base}/tasks/:taskId/followers/:followerId`]: 'follower',
   [`${base}/tasks/:taskId/followers/candidates`]: 'follower-candidates',
+  // The caller stops following: their own row, hence "created by me".
+  [`${base}/:projectId/followers/me`]: 'follower',
+  [`${base}/tasks/:taskId/followers/me`]: 'follower',
   // 2026-12-03 — the project's Atividades tab.
   [`${base}/:projectId/activities`]: 'activity',
   [`${base}/:projectId/activities/:activityId/complete`]: 'activity',
@@ -217,6 +220,7 @@ export class ProjectsClientAreaScopeService implements OnModuleInit {
     if (projectId && !(await project(projectId))) return null;
     if (kind === 'project' && params.id)
       creator = ((await project(params.id)) as Row).createdById!;
+    if (path.endsWith('/followers/me')) creator = context.userId;
     for (const data of [body, query]) {
       if (data.projectId && !(await project(data.projectId))) return null;
       if (data.parentTaskId && !(await task(data.parentTaskId))) return null;

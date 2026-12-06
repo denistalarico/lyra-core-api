@@ -508,8 +508,8 @@ describe('CA9 production Projects controllers through the real HTTP bridge', () 
         return [{ verb, url }];
       }),
     );
-    // 2026-12-06 — +3: follower candidates, add and remove on a project.
-    expect(endpoints).toHaveLength(35);
+    // 2026-12-06 — +4: follower candidates, add, remove and leave on a project.
+    expect(endpoints).toHaveLength(36);
     context.memberAccess = resolveMemberAccess(
       'client_member',
       { agency_projects: true },

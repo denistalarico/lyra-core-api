@@ -103,7 +103,16 @@ const fields: Record<ProjectClientKind, readonly string[]> = {
     'uploadedById',
     'createdAt',
   ],
-  follower: ['id', 'userId', 'userName', 'createdAt', 'client', 'canRemove'],
+  follower: [
+    'id',
+    'userId',
+    'userName',
+    'createdAt',
+    'client',
+    'canRemove',
+    'self',
+    'canLeave',
+  ],
   'follower-candidates': ['canManage', 'candidates'],
   activity: [
     'id',
