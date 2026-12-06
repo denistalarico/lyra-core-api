@@ -385,6 +385,8 @@ describe('SocialOrganicModule', () => {
       SocialOrganicOAuthProviderRegistry,
       SocialOrganicOAuthService,
       SocialOrganicConnectionService,
+      // The Client Area facade lets the Owner choose the YouTube channel.
+      SocialOrganicYoutubeService,
       SocialPublicationRunService,
       SocialPublicationService,
       SocialPublisherRegistry,
