@@ -1,6 +1,7 @@
 import { UseInterceptors } from '@nestjs/common';
 import { ClientAreaExposed } from '../../client-area/client-area.decorators';
 import { ProjectsClientAreaInterceptor } from '../client-area/projects-client-area.interceptor';
+import { ProjectVisibilityInterceptor } from '../client-area/project-visibility.interceptor';
 import {
   Body,
   Controller,
@@ -31,7 +32,7 @@ import {
 } from '../client-area/projects-client-area.context';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
-@UseInterceptors(ProjectsClientAreaInterceptor)
+@UseInterceptors(ProjectVisibilityInterceptor, ProjectsClientAreaInterceptor)
 @Controller('agency/projects')
 export class ProjectsCrudController {
   constructor(private readonly projectsCrudService: ProjectsCrudService) {}

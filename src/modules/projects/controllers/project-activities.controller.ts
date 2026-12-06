@@ -12,6 +12,7 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ClientAreaExposed } from '../../client-area/client-area.decorators';
 import { PermissionsGuard, RequirePermission } from '../../permissions';
 import { ProjectsClientAreaInterceptor } from '../client-area/projects-client-area.interceptor';
+import { ProjectVisibilityInterceptor } from '../client-area/project-visibility.interceptor';
 import {
   AuthorizedContext,
   type AuthorizedRequestContext,
@@ -25,7 +26,7 @@ import { ProjectActivitiesService } from '../services/project-activities.service
  * writing follows the task grants (Operator and Manager levels).
  */
 @UseGuards(JwtAuthGuard, PermissionsGuard)
-@UseInterceptors(ProjectsClientAreaInterceptor)
+@UseInterceptors(ProjectVisibilityInterceptor, ProjectsClientAreaInterceptor)
 @Controller('agency/projects/:projectId/activities')
 export class ProjectActivitiesController {
   constructor(private readonly projectActivities: ProjectActivitiesService) {}

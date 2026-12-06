@@ -3,6 +3,7 @@ import {
   clientProjectWhere,
   type ProjectRequestContext,
 } from '../client-area/projects-client-area.context';
+import { followedIds, followsOnly } from '../client-area/project-visibility';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, In, IsNull, Repository } from 'typeorm';
@@ -118,6 +119,16 @@ export class ProjectBoardsService {
       }),
     ]);
 
+    // A Member sees only the projects they follow (project-visibility.ts).
+    if (followsOnly(context)) {
+      const followed = await followedIds(this.query, context, 'project');
+      projects.splice(
+        0,
+        projects.length,
+        ...projects.filter((project) => followed.has(project.id)),
+      );
+    }
+
     const [taskCounts, projectProgress, clientNames] = await Promise.all([
       this.getProjectTaskCounts(context, projects.map((project) => project.id)),
       this.getProjectProgress(context, projects.map((project) => project.id)),
@@ -163,6 +174,7 @@ export class ProjectBoardsService {
         task.visibility === TaskVisibility.Workspace ||
         task.createdById === context.userId,
     );
+    await this.keepFollowedTasks(context, tasks);
     const stages = await this.listTaskStagesForBoard(context, null, tasks, 'stageId');
 
     return this.buildBoard(stages, await this.withChecklistCounts(context, tasks), 'Sem estágio', 'stageId');
@@ -190,6 +202,7 @@ export class ProjectBoardsService {
         task.visibility === TaskVisibility.Workspace ||
         task.createdById === context.userId,
     );
+    await this.keepFollowedTasks(context, tasks);
     const stages = await this.listTaskStagesForBoard(context, projectId, tasks, 'projectStageId');
 
     return this.buildBoard(
@@ -197,6 +210,23 @@ export class ProjectBoardsService {
       await this.withChecklistCounts(context, tasks),
       'Sem estágio',
       'projectStageId',
+    );
+  }
+
+  private readonly query = (sql: string, params: unknown[]) =>
+    this.tasksRepository.manager.query<unknown[]>(sql, params);
+
+  /** A Member sees only the tasks they follow (project-visibility.ts). */
+  private async keepFollowedTasks(
+    context: RequestContext,
+    tasks: AgencyTask[],
+  ) {
+    if (!followsOnly(context)) return;
+    const followed = await followedIds(this.query, context, 'task');
+    tasks.splice(
+      0,
+      tasks.length,
+      ...tasks.filter((task) => followed.has(task.id)),
     );
   }
 

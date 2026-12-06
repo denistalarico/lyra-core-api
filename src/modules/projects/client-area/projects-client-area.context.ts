@@ -4,13 +4,20 @@ import { AGENCY_SELF_CONTACT_SOURCE } from '../../agency/agency-self-contact';
 import { getAuthorizedContext } from '../../../common/context/authorized-context.decorator';
 import { hasModuleWideAccess } from '../../../common/context/module-access';
 import type { ClientAreaRequest } from '../../client-area/client-area.types';
+import { clientAreaFollowsOnly } from './project-visibility';
 
 /**
  * The client a Client Area request is confined to. `null` is the agency in its
  * own Client Area (CA15 / D-CA15-2): internal projects, i.e. no client or the
  * agency's own contact (`contacts.source = 'agency_self'`, 2026-11-25).
  */
-export type ProjectClientAreaScope = { agencyClientId: string | null };
+export type ProjectClientAreaScope = {
+  agencyClientId: string | null;
+  /** 2026-12-06 — a client Member sees only what they follow (`project-visibility.ts`). */
+  followersOnly?: boolean;
+  /** The client's Owner: their automatic follows are removable only by the agency's Owner. */
+  clientOwner?: boolean;
+};
 export type AuthorizedRequestContext = ReturnType<
   typeof getAuthorizedContext
 > & {
@@ -42,6 +49,9 @@ export const AuthorizedContext = createParamDecorator(
         ? {
             clientArea: {
               agencyClientId: request.clientAreaContext.agencyClientId,
+              followersOnly: clientAreaFollowsOnly(request.clientAreaContext),
+              clientOwner:
+                request.clientAreaContext.accountRole === 'client_owner',
             },
           }
         : request.clientAreaSelfContext

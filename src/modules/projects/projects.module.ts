@@ -29,6 +29,9 @@ import { ProjectSeedsController } from './controllers/project-seeds.controller';
 import { ProjectSettingsController } from './controllers/project-settings.controller';
 import { ProjectEventsController } from './controllers/project-events.controller';
 import { ProjectFollowersAttachmentsController } from './controllers/project-followers-attachments.controller';
+import { TaskFollowersController } from './controllers/task-followers.controller';
+import { FollowersService } from './services/followers.service';
+import { ProjectVisibilityInterceptor } from './client-area/project-visibility.interceptor';
 import { ProjectsPublicController } from './controllers/projects-public.controller';
 import { ProjectFollowersAttachmentsService } from './services/project-followers-attachments.service';
 import { ProjectsDashboardQueryService } from './services/projects-dashboard-query.service';
@@ -92,12 +95,15 @@ const AGENCY_CONNECTION = 'agency';
     ProjectEventsController,
     ProjectActivitiesController,
     ProjectFollowersAttachmentsController,
+    TaskFollowersController,
     ProjectsCrudController,
     ProjectsPublicController,
   ],
   providers: [
     ProjectsClientAreaScopeService,
     ProjectsClientAreaInterceptor,
+    ProjectVisibilityInterceptor,
+    FollowersService,
     ProjectActivitiesService,
     ProjectsService,
     ProjectsCrudService,

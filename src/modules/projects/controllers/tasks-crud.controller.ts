@@ -1,5 +1,6 @@
 import { ClientAreaExposed } from '../../client-area/client-area.decorators';
 import { ProjectsClientAreaInterceptor } from '../client-area/projects-client-area.interceptor';
+import { ProjectVisibilityInterceptor } from '../client-area/project-visibility.interceptor';
 import {
   Body,
   BadRequestException,
@@ -64,7 +65,7 @@ const TASK_COVER_UPLOAD_OPTIONS = {
 };
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
-@UseInterceptors(ProjectsClientAreaInterceptor)
+@UseInterceptors(ProjectVisibilityInterceptor, ProjectsClientAreaInterceptor)
 @Controller('agency/projects/tasks')
 export class TasksCrudController {
   constructor(

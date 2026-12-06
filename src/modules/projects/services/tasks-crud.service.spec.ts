@@ -17,7 +17,7 @@ import { TaskNotificationPublisher } from './task-notification.publisher';
 import { TasksCrudService } from './tasks-crud.service';
 
 describe('TasksCrudService notification triggers', () => {
-  it('scopes workspace task lists to assigned, created, or permitted project tasks for members', async () => {
+  it('scopes workspace task lists to assigned, created, followed or followed-project tasks for members', async () => {
     const { service, queryBuilder } = makeService();
 
     await service.listWorkspaceTasks(
@@ -25,22 +25,22 @@ describe('TasksCrudService notification triggers', () => {
       {},
     );
 
-    expect(queryBuilder.scopeClauses.join('\n')).toContain(
-      'task.assignee_id = :scopeUserId',
-    );
-    expect(queryBuilder.scopeClauses.join('\n')).toContain(
-      'task.created_by_id = :scopeUserId',
-    );
-    expect(queryBuilder.scopeClauses.join('\n')).toContain(
-      'agency_project_followers',
-    );
+    const clauses = queryBuilder.scopeClauses.join('\n');
+    expect(clauses).toContain('task.assignee_id = :visUserId');
+    expect(clauses).toContain('task.created_by_id = :visUserId');
+    expect(clauses).toContain('agency_task_followers');
+    expect(clauses).toContain('agency_project_followers');
   });
 
   it('assigns a Member-level task to its creator whatever the payload says', async () => {
     const { service } = makeService();
 
     const task = await service.createWorkspaceTask(
-      { ...makeContext(), role: 'member', moduleAccess: { projects: 'member' } },
+      {
+        ...makeContext(),
+        role: 'member',
+        moduleAccess: { projects: 'member' },
+      },
       {
         title: 'Revisar briefing',
         priority: TaskPriority.Medium,

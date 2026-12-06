@@ -1,5 +1,6 @@
 import { ClientAreaExposed } from '../../client-area/client-area.decorators';
 import { ProjectsClientAreaInterceptor } from '../client-area/projects-client-area.interceptor';
+import { ProjectVisibilityInterceptor } from '../client-area/project-visibility.interceptor';
 import {
   BadRequestException,
   Body,
@@ -27,18 +28,22 @@ const ATTACHMENT_UPLOAD_OPTIONS = {
   limits: { fileSize: 10 * 1024 * 1024 },
 };
 import { ProjectFollowersAttachmentsService } from '../services/project-followers-attachments.service';
+import { FollowersService } from '../services/followers.service';
 import {
   AuthorizedContext,
   type AuthorizedRequestContext,
 } from '../client-area/projects-client-area.context';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
-@UseInterceptors(ProjectsClientAreaInterceptor)
+@UseInterceptors(ProjectVisibilityInterceptor, ProjectsClientAreaInterceptor)
 @Controller('agency/projects/:projectId')
 export class ProjectFollowersAttachmentsController {
-  constructor(private readonly svc: ProjectFollowersAttachmentsService) {}
+  constructor(
+    private readonly svc: ProjectFollowersAttachmentsService,
+    private readonly followers: FollowersService,
+  ) {}
 
-  // ── Followers ──────────────────────────────────────────────────────────────
+  // ── Followers (2026-12-06: rules in FollowersService) ──────────────────────
 
   @Get('followers')
   @RequirePermission('agency.projects.project.view.assigned')
@@ -47,21 +52,33 @@ export class ProjectFollowersAttachmentsController {
     @AuthorizedContext() context: AuthorizedRequestContext,
     @Param('projectId') projectId: string,
   ) {
-    return this.svc.listFollowers(context, projectId);
+    return this.followers.list(context, 'project', projectId);
+  }
+
+  @Get('followers/candidates')
+  @RequirePermission('agency.projects.project.view.assigned')
+  @ClientAreaExposed('agency_projects')
+  listFollowerCandidates(
+    @AuthorizedContext() context: AuthorizedRequestContext,
+    @Param('projectId') projectId: string,
+  ) {
+    return this.followers.candidates(context, 'project', projectId);
   }
 
   @Post('followers')
   @RequirePermission('agency.projects.project.update.department')
+  @ClientAreaExposed('agency_projects')
   addFollower(
     @AuthorizedContext() context: AuthorizedRequestContext,
     @Param('projectId') projectId: string,
-    @Body() body: { userId: string; userName: string },
+    @Body() body: { userId: string; userName?: string },
   ) {
-    return this.svc.addFollower(
+    return this.followers.add(
       context,
+      'project',
       projectId,
-      body.userId,
-      body.userName ?? '',
+      body?.userId,
+      body?.userName ?? '',
     );
   }
 
@@ -70,13 +87,13 @@ export class ProjectFollowersAttachmentsController {
     'agency.projects.project.archive.department',
     'agency.projects.project.archive.own',
   )
-  @DangerousAction()
+  @ClientAreaExposed('agency_projects')
   removeFollower(
     @AuthorizedContext() context: AuthorizedRequestContext,
     @Param('projectId') projectId: string,
     @Param('followerId') followerId: string,
   ) {
-    return this.svc.removeFollower(context, projectId, followerId);
+    return this.followers.remove(context, 'project', projectId, followerId);
   }
 
   // ── Attachments ────────────────────────────────────────────────────────────

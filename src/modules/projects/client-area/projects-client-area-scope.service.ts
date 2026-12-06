@@ -16,6 +16,7 @@ export type ProjectClientKind =
   | 'event'
   | 'attachment'
   | 'follower'
+  | 'follower-candidates'
   | 'activity';
 const base = '/agency/projects';
 export const projectClientRoutePath = (path: string) =>
@@ -41,6 +42,12 @@ export const PROJECT_CLIENT_ROUTES: Record<string, ProjectClientKind> = {
   [`${base}/tasks/:id/attachments`]: 'attachment',
   [`${base}/:projectId/attachments`]: 'attachment',
   [`${base}/:projectId/followers`]: 'follower',
+  // 2026-12-06 — followers decide what a client Member sees (FollowersService).
+  [`${base}/:projectId/followers/:followerId`]: 'follower',
+  [`${base}/:projectId/followers/candidates`]: 'follower-candidates',
+  [`${base}/tasks/:taskId/followers`]: 'follower',
+  [`${base}/tasks/:taskId/followers/:followerId`]: 'follower',
+  [`${base}/tasks/:taskId/followers/candidates`]: 'follower-candidates',
   // 2026-12-03 — the project's Atividades tab.
   [`${base}/:projectId/activities`]: 'activity',
   [`${base}/:projectId/activities/:activityId/complete`]: 'activity',
@@ -93,7 +100,8 @@ const allowedFields: Record<ProjectClientKind, readonly string[]> = {
   comment: ['body'],
   event: ['kind', 'body', 'dueAt'],
   attachment: [],
-  follower: [],
+  follower: ['userId', 'userName'],
+  'follower-candidates': [],
   activity: ['type', 'summary', 'note', 'dueAt', 'priority', 'feedback'],
   'project-board': [],
   'task-board': [],
@@ -141,6 +149,8 @@ export class ProjectsClientAreaScopeService implements OnModuleInit {
         'assigneeId',
         'ownerId',
         'activityId',
+        'followerId',
+        'userId',
       ])
         if (data[key] !== undefined && data[key] !== null && !isUuid(data[key]))
           return null;

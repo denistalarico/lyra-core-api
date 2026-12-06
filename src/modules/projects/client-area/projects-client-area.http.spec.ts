@@ -26,6 +26,8 @@ import { ProjectSettingsService } from '../services/project-settings.service';
 import { ProjectBoardsService } from '../services/project-boards.service';
 import { ProjectsClientAreaScopeService } from './projects-client-area-scope.service';
 import { ProjectsClientAreaInterceptor } from './projects-client-area.interceptor';
+import { ProjectVisibilityInterceptor } from './project-visibility.interceptor';
+import { FollowersService } from '../services/followers.service';
 import type { ProjectRequestContext } from './projects-client-area.context';
 import type { Server } from 'node:http';
 import {
@@ -71,7 +73,9 @@ const tenant = randomUUID(),
   session = randomUUID();
 const task = randomUUID(),
   foreignTask = randomUUID(),
-  otherCreatorTask = randomUUID();
+  otherCreatorTask = randomUUID(),
+  // 2026-12-06 — in the company, but not followed by the Member.
+  unfollowedTask = randomUUID();
 const clientSecret = 'ca7-client-secret-012345678901234567890';
 const agencySecret = 'ca7-agency-secret-012345678901234567890';
 
@@ -171,6 +175,8 @@ describe('CA9 production Projects controllers through the real HTTP bridge', () 
       providers: [
         { provide: ProjectEventsService, useValue: {} },
         { provide: ProjectFollowersAttachmentsService, useValue: {} },
+        { provide: FollowersService, useValue: {} },
+        ProjectVisibilityInterceptor,
         ClientAreaMembershipGuard,
         {
           provide: ClientAgencyBillingService,
@@ -195,22 +201,29 @@ describe('CA9 production Projects controllers through the real HTTP bridge', () 
           useValue: {
             query: (sql: string, values: unknown[]) =>
               Promise.resolve(
-                sql.includes('agency_tasks') &&
-                  values[2] === client &&
-                  ([task, otherCreatorTask] as string[]).includes(
-                    String(values[3]),
-                  )
-                  ? [
-                      {
-                        id: values[3],
-                        createdById: values[3] === task ? user : 'other',
-                      },
-                    ]
-                  : sql.includes('agency_projects') &&
+                // ProjectVisibilityInterceptor: the Member follows these.
+                sql.includes('vis_row')
+                  ? ([task, otherCreatorTask, project] as string[]).includes(
+                      String(values[2]),
+                    )
+                    ? [{ id: values[2] }]
+                    : []
+                  : sql.includes('agency_tasks') &&
                       values[2] === client &&
-                      values[3] === project
-                    ? [{ id: project, createdById: user }]
-                    : [],
+                      (
+                        [task, otherCreatorTask, unfollowedTask] as string[]
+                      ).includes(String(values[3]))
+                    ? [
+                        {
+                          id: values[3],
+                          createdById: values[3] === task ? user : 'other',
+                        },
+                      ]
+                    : sql.includes('agency_projects') &&
+                        values[2] === client &&
+                        values[3] === project
+                      ? [{ id: project, createdById: user }]
+                      : [],
               ),
           },
         },
@@ -362,6 +375,20 @@ describe('CA9 production Projects controllers through the real HTTP bridge', () 
     await mutate('delete', otherCreatorTask).expect(404);
     await mutate('delete', task).expect(200);
   });
+  it('hides from a Member the company tasks they do not follow, not from a Manager', async () => {
+    expect((await get(`/agency/projects/tasks/${unfollowedTask}`)).status).toBe(
+      404,
+    );
+    expect((await get(`/agency/projects/tasks/${task}`)).status).toBe(200);
+    context.memberAccess = resolveMemberAccess(
+      'client_member',
+      { agency_projects: true },
+      { agency_projects: 'manager' },
+    );
+    expect((await get(`/agency/projects/tasks/${unfollowedTask}`)).status).toBe(
+      200,
+    );
+  });
   it('denies foreign resources, internal write fields and Viewer mutations', async () => {
     expect((await get(`/agency/projects/tasks/${foreignTask}`)).status).toBe(
       404,
@@ -481,7 +508,8 @@ describe('CA9 production Projects controllers through the real HTTP bridge', () 
         return [{ verb, url }];
       }),
     );
-    expect(endpoints).toHaveLength(32);
+    // 2026-12-06 — +3: follower candidates, add and remove on a project.
+    expect(endpoints).toHaveLength(35);
     context.memberAccess = resolveMemberAccess(
       'client_member',
       { agency_projects: true },

@@ -8,6 +8,8 @@ import type {
 import { ProjectsCrudService } from '../projects/services/projects-crud.service';
 import { TasksCrudService } from '../projects/services/tasks-crud.service';
 import { ProjectStatus } from '../projects/enums';
+import { clientAreaFollowsOnly } from '../projects/client-area/project-visibility';
+import type { ClientAreaContext } from '../client-area/client-area.types';
 import { ClientAgencyBillingService } from '../client-agency-billing/client-agency-billing.service';
 import { ClientApprovalsService } from '../social-approvals/client/client-approvals.service';
 import { SocialPlannerService } from '../social-planner/services/social-planner.service';
@@ -113,6 +115,12 @@ export function analyticsPeriod(input: AnalyticsSourceInput) {
     : new Date(to.getTime() - 7 * 86400000);
   return { from: from.toISOString(), to: to.toISOString() };
 }
+/** 2026-12-06 — a client Member counts only the projects and tasks they follow. */
+const projectsClientArea = (context?: ClientAreaContext) =>
+  context && {
+    ...context,
+    followersOnly: clientAreaFollowsOnly(context),
+  };
 /** The projection adapter registers real canonical readers at module init (D-09), never a DI token bound by a third module. */
 @Injectable()
 export class ClientAreaSourcesAdapter implements OnModuleInit {
@@ -141,7 +149,7 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
           await this.projects.list(
             {
               ...analyticsDomainContext(input, 'agency'),
-              clientArea: input.context,
+              clientArea: projectsClientArea(input.context),
             },
             {
               ...(input.scope ? { clientId: input.scope.agencyClientId } : {}),
@@ -164,7 +172,7 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
           await this.tasks.listWorkspaceTasks(
             {
               ...analyticsDomainContext(input, 'agency'),
-              clientArea: input.context,
+              clientArea: projectsClientArea(input.context),
             },
             input.scope ? { clientId: input.scope.agencyClientId } : {},
           )

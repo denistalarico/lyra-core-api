@@ -329,6 +329,8 @@ import { RemoveAnalyticsDefaultAndChannelDashboards1806400000000 } from './migra
 import { ScopeCrmTagSlugByCompany1806500000000 } from './migrations/1806500000000-scope-crm-tag-slug-by-company';
 import { AddGoogleOAuthSessionClientAreaBinding1806600000000 } from './migrations/1806600000000-add-google-oauth-session-client-area-binding';
 import { AllowExpiredInboxMedia1806700000000 } from './migrations/1806700000000-allow-expired-inbox-media';
+import { BackfillTaskClientFromProject1806800000000 } from './migrations/1806800000000-backfill-task-client-from-project';
+import { CreateAgencyTaskFollowers1806900000000 } from './migrations/1806900000000-create-agency-task-followers';
 import { CreateSocialTrendSnapshots1803600000000 } from './migrations/1803600000000-create-social-trend-snapshots';
 import { AddSocialApprovalCardCustomization1803300000000 } from './migrations/1803300000000-add-social-approval-card-customization';
 import { CreateSocialAnalyticsDashboards1794600000000 } from './migrations/1794600000000-create-social-analytics-dashboards';
@@ -688,5 +690,7 @@ export const AgencyDataSource = new DataSource({
     ScopeCrmTagSlugByCompany1806500000000,
     AddGoogleOAuthSessionClientAreaBinding1806600000000,
     AllowExpiredInboxMedia1806700000000,
+    BackfillTaskClientFromProject1806800000000,
+    CreateAgencyTaskFollowers1806900000000,
   ],
 });

@@ -23,9 +23,10 @@ describe('ProjectsCrudService collection scoping', () => {
     );
 
     const clauses = queryBuilder.scopeClauses.join('\n');
-    expect(clauses).toContain('project.owner_id = :scopeUserId');
+    expect(clauses).toContain('project.owner_id = :visUserId');
     expect(clauses).toContain('agency_project_followers');
     expect(clauses).toContain('agency_tasks');
+    expect(clauses).toContain('agency_task_followers');
   });
 
   it('does not add member collection scope for admin project lists', async () => {
@@ -95,8 +96,9 @@ function createQueryBuilderMock<T>() {
         typeof (condition as { whereFactory?: unknown }).whereFactory ===
           'function'
       ) {
-        (condition as { whereFactory: (qb: typeof bracketQb) => void })
-          .whereFactory(bracketQb);
+        (
+          condition as { whereFactory: (qb: typeof bracketQb) => void }
+        ).whereFactory(bracketQb);
       } else if (typeof condition === 'string') {
         scopeClauses.push(condition);
       }

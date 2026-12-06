@@ -1,4 +1,8 @@
-import { hasModuleWideAccess } from '../../../common/context/module-access';
+import {
+  canSee,
+  followedTaskSql,
+  followsOnly,
+} from '../client-area/project-visibility';
 import {
   clientAreaClientFilter,
   clientProjectWhere,
@@ -8,6 +12,7 @@ import {
 import {
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -49,6 +54,8 @@ function isCompletedTaskStatus(status: TaskStatus) {
 
 @Injectable()
 export class TasksCrudService {
+  private readonly logger = new Logger(TasksCrudService.name);
+
   constructor(
     @InjectRepository(AgencyTask, 'agency')
     private readonly tasksRepository: Repository<AgencyTask>,
@@ -349,6 +356,67 @@ export class TasksCrudService {
     return task;
   }
 
+  /**
+   * 2026-12-06 — automatic followers: the creator, the responsible (team-member
+   * ids resolve to their user) and the Owner of the task's client. Never fails
+   * the write that triggered it.
+   */
+  private async followTask(
+    context: RequestContext,
+    task: Pick<AgencyTask, 'id' | 'clientId'>,
+    userIds: Array<string | null | undefined>,
+  ) {
+    const ids = userIds.filter((id): id is string => Boolean(id));
+    try {
+      await this.tasksRepository.manager.query(
+        `WITH candidate(user_id) AS (
+           SELECT CASE WHEN member.id IS NOT NULL THEN member.user_id ELSE given.id END
+             FROM unnest($4::uuid[]) AS given(id)
+             LEFT JOIN team_members member ON member.id = given.id AND member.tenant_id = $1
+           UNION
+           SELECT membership.user_id FROM client_area_memberships membership
+            WHERE membership.tenant_id = $1 AND membership.workspace_id = $2
+              AND membership.agency_client_id = $5::uuid
+              AND membership.role = 'client_owner' AND membership.status = 'active'
+         )
+         INSERT INTO agency_task_followers (tenant_id, workspace_id, task_id, user_id)
+         SELECT $1, $2, $3, candidate.user_id FROM candidate WHERE candidate.user_id IS NOT NULL
+         ON CONFLICT (task_id, user_id) DO NOTHING`,
+        [
+          context.tenantId,
+          context.workspaceId,
+          task.id,
+          ids,
+          task.clientId ?? null,
+        ],
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Seguidores automáticos da tarefa ${task.id} não gravados: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  /**
+   * A task inside a client's project belongs to that client: the Client Area
+   * confines tasks by `agency_tasks.client_id` (2026-12-06).
+   */
+  private async getProjectClientId(
+    context: RequestContext,
+    projectId: string | null | undefined,
+  ) {
+    if (!projectId) return null;
+    const project = await this.projectsRepository.findOne({
+      where: {
+        id: projectId,
+        tenantId: context.tenantId,
+        workspaceId: context.workspaceId,
+      },
+      select: { id: true, clientId: true },
+    });
+    return project?.clientId ?? null;
+  }
+
   async createWorkspaceTask(context: RequestContext, dto: CreateTaskDto) {
     const projectId = dto.projectId ?? null;
     const narrowed = isNarrowedProjectsMember(context);
@@ -380,7 +448,9 @@ export class TasksCrudService {
       projectId: dto.projectId ?? null,
       clientId: context.clientArea
         ? context.clientArea.agencyClientId
-        : (dto.clientId ?? null),
+        : ((await this.getProjectClientId(context, dto.projectId)) ??
+          dto.clientId ??
+          null),
       stageId,
       projectStageId:
         dto.projectStageId !== undefined
@@ -408,6 +478,7 @@ export class TasksCrudService {
     });
 
     const saved = await this.tasksRepository.save(task);
+    await this.followTask(context, saved, [context.userId, saved.assigneeId]);
     if (dto.projectId) {
       void this.recordProjectEvent(
         context,
@@ -436,7 +507,9 @@ export class TasksCrudService {
       projectId: dto.projectId ?? null,
       clientId: context.clientArea
         ? context.clientArea.agencyClientId
-        : (dto.clientId ?? null),
+        : ((await this.getProjectClientId(context, dto.projectId)) ??
+          dto.clientId ??
+          null),
       stageId: null,
       projectStageId: null,
       personalStageId,
@@ -460,12 +533,15 @@ export class TasksCrudService {
       archivedAt: null,
     });
 
-    return this.tasksRepository.save(task);
+    const saved = await this.tasksRepository.save(task);
+    await this.followTask(context, saved, [context.userId]);
+    return saved;
   }
 
   async update(context: RequestContext, id: string, dto: UpdateTaskDto) {
     const task = await this.findOne(context, id);
     const previousAssigneeId = task.assigneeId;
+    const previousClientId = task.clientId;
     const previousStatus = task.status;
     const previousBlocked = this.isTaskBlocked(task);
 
@@ -484,6 +560,15 @@ export class TasksCrudService {
     if (dto.projectId !== undefined) task.projectId = dto.projectId;
     if (dto.clientId !== undefined && !context.clientArea)
       task.clientId = dto.clientId;
+    if (
+      !context.clientArea &&
+      (dto.projectId !== undefined || dto.clientId !== undefined)
+    ) {
+      // The project's client wins: it is what confines the Client Area.
+      task.clientId =
+        (await this.getProjectClientId(context, task.projectId)) ??
+        task.clientId;
+    }
     if (dto.stageId !== undefined) {
       const legacyProjectStageId =
         await this.getProjectStageIdFromLegacyStagePayload(
@@ -594,6 +679,11 @@ export class TasksCrudService {
       previousBlocked,
       previousStatus,
     });
+    if (
+      task.assigneeId !== previousAssigneeId ||
+      task.clientId !== previousClientId
+    )
+      await this.followTask(context, task, [task.assigneeId]);
 
     return saved;
   }
@@ -655,25 +745,13 @@ export class TasksCrudService {
 
   /** A Member works only inside projects they own or follow. */
   async assertCanSeeProject(context: RequestContext, projectId: string) {
-    const rows: Array<{ id: string }> = await this.tasksRepository.manager.query(
-      `SELECT project.id
-         FROM agency_projects project
-        WHERE project.id = $1
-          AND project.tenant_id = $2
-          AND project.workspace_id = $3
-          AND (
-            project.owner_id = $4
-            OR EXISTS (
-              SELECT 1 FROM agency_project_followers follower
-               WHERE follower.project_id = project.id
-                 AND follower.tenant_id = project.tenant_id
-                 AND follower.workspace_id = project.workspace_id
-                 AND follower.user_id = $4
-            )
-          )`,
-      [projectId, context.tenantId, context.workspaceId, context.userId],
+    const visible = await canSee(
+      (sql, params) => this.tasksRepository.manager.query(sql, params),
+      context,
+      'project',
+      projectId,
     );
-    if (rows.length === 0) {
+    if (!visible) {
       throw new ForbiddenException(
         'Você só pode criar tarefas em projetos que segue.',
       );
@@ -771,58 +849,20 @@ export class TasksCrudService {
     qb: ReturnType<Repository<AgencyTask>['createQueryBuilder']>,
     context: RequestContext,
   ) {
-    if (context.clientArea) {
+    if (context.clientArea)
       qb.andWhere(
         ...clientAreaClientFilter('task.client_id', context),
       ).andWhere(
         "(task.visibility = 'workspace' OR task.created_by_id = :clientAreaUser)",
         { clientAreaUser: context.userId },
       );
-      return;
-    }
-    if (hasModuleWideAccess(context, 'projects')) {
-      return;
-    }
-
+    if (!followsOnly(context)) return;
     if (!context.userId) {
       qb.andWhere('1 = 0');
       return;
     }
-
-    // TODO(permissions-sprint-9): expand manager department scope once tasks
-    // or projects expose explicit department ownership metadata.
-    qb.andWhere(
-      new Brackets((scopeQb) => {
-        scopeQb
-          .where('task.assignee_id = :scopeUserId', {
-            scopeUserId: context.userId,
-          })
-          .orWhere('task.created_by_id = :scopeUserId', {
-            scopeUserId: context.userId,
-          })
-          .orWhere(
-            `EXISTS (
-              SELECT 1
-              FROM agency_projects project_scope
-              WHERE project_scope.tenant_id = task.tenant_id
-                AND project_scope.workspace_id = task.workspace_id
-                AND project_scope.id = task.project_id
-                AND project_scope.archived_at IS NULL
-                AND project_scope.owner_id = :scopeUserId
-            )`,
-          )
-          .orWhere(
-            `EXISTS (
-              SELECT 1
-              FROM agency_project_followers follower_scope
-              WHERE follower_scope.tenant_id = task.tenant_id
-                AND follower_scope.workspace_id = task.workspace_id
-                AND follower_scope.project_id = task.project_id
-                AND follower_scope.user_id = :scopeUserId
-            )`,
-          );
-      }),
-    );
+    // A Member sees the tasks they follow (project-visibility.ts).
+    qb.andWhere(followedTaskSql('task'), { visUserId: context.userId });
   }
 
   private async publishUpdateNotifications(

@@ -1,4 +1,7 @@
-import { hasModuleWideAccess } from '../../../common/context/module-access';
+import {
+  followedProjectSql,
+  followsOnly,
+} from '../client-area/project-visibility';
 import {
   clientAreaClientFilter,
   clientProjectWhere,
@@ -6,7 +9,7 @@ import {
 } from '../client-area/projects-client-area.context';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 import { ActivityEntityType } from '../../activities/enums';
 import { saveWithArchivedActivities } from '../../activities/services/activity-archive';
 import {
@@ -119,53 +122,15 @@ export class ProjectsCrudService {
     qb: ReturnType<Repository<AgencyProject>['createQueryBuilder']>,
     context: RequestContext,
   ) {
-    if (context.clientArea) {
+    if (context.clientArea)
       qb.andWhere(...clientAreaClientFilter('project.client_id', context));
-      return;
-    }
-    if (hasModuleWideAccess(context, 'projects')) {
-      return;
-    }
-
+    if (!followsOnly(context)) return;
     if (!context.userId) {
       qb.andWhere('1 = 0');
       return;
     }
-
-    // TODO(permissions-sprint-9): expand manager department/portfolio scope
-    // once projects carry explicit department or portfolio ownership metadata.
-    qb.andWhere(
-      new Brackets((scopeQb) => {
-        scopeQb
-          .where('project.owner_id = :scopeUserId', {
-            scopeUserId: context.userId,
-          })
-          .orWhere(
-            `EXISTS (
-              SELECT 1
-              FROM agency_project_followers follower_scope
-              WHERE follower_scope.tenant_id = project.tenant_id
-                AND follower_scope.workspace_id = project.workspace_id
-                AND follower_scope.project_id = project.id
-                AND follower_scope.user_id = :scopeUserId
-            )`,
-          )
-          .orWhere(
-            `EXISTS (
-              SELECT 1
-              FROM agency_tasks task_scope
-              WHERE task_scope.tenant_id = project.tenant_id
-                AND task_scope.workspace_id = project.workspace_id
-                AND task_scope.project_id = project.id
-                AND task_scope.archived_at IS NULL
-                AND (
-                  task_scope.assignee_id = :scopeUserId
-                  OR task_scope.created_by_id = :scopeUserId
-                )
-            )`,
-          );
-      }),
-    );
+    // A Member sees what they own or follow (project-visibility.ts).
+    qb.andWhere(followedProjectSql('project'), { visUserId: context.userId });
   }
 
   async findOne(context: RequestContext, id: string) {
@@ -313,6 +278,32 @@ export class ProjectsCrudService {
       }
     }
     if (dto.clientId !== undefined && dto.clientId !== prev.clientId) {
+      // The tasks follow the project's client (Client Area scope), and the
+      // client's Owner follows them (2026-12-06).
+      if (saved.clientId) {
+        await this.tasksRepository.update(
+          {
+            tenantId: context.tenantId,
+            workspaceId: context.workspaceId,
+            projectId: id,
+          },
+          { clientId: saved.clientId },
+        );
+        await this.tasksRepository.manager.query(
+          `INSERT INTO agency_task_followers (tenant_id, workspace_id, task_id, user_id)
+           SELECT DISTINCT task.tenant_id, task.workspace_id, task.id, membership.user_id
+             FROM agency_tasks task
+             JOIN client_area_memberships membership
+               ON membership.tenant_id = task.tenant_id
+              AND membership.workspace_id = task.workspace_id
+              AND membership.agency_client_id = task.client_id
+              AND membership.role = 'client_owner'
+              AND membership.status = 'active'
+            WHERE task.tenant_id = $1 AND task.workspace_id = $2 AND task.project_id = $3
+           ON CONFLICT (task_id, user_id) DO NOTHING`,
+          [context.tenantId, context.workspaceId, id],
+        );
+      }
       void this.recordEvent(
         context, id,
         `Cliente atualizado`,
