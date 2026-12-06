@@ -1,16 +1,20 @@
 import type {
   OperationalAnalytics,
+  OperationalAnalyticsHandoffFact,
   OperationalAnalyticsMessageFact,
   OperationalAnalyticsProjectionInput,
   OperationalAnalyticsRunFact,
   OperationalAnalyticsScoreFact,
 } from '../types/operational-analytics.types';
 
+type Responder = 'ai' | 'human';
+
 type ResponsePair = {
   conversationId: string;
   durationSeconds: number;
   channelKey: string;
   businessMode: string;
+  responder: Responder;
   responderAgentId: string | null;
 };
 
@@ -19,16 +23,41 @@ type ConversationMetric = {
   hasInbound: boolean;
   firstResponseSeconds: number | null;
   responsePairs: ResponsePair[];
+  turnsOutsideResponseWindow: number;
   leadRepliedAfterFirstAgent: boolean;
   firstAgentId: string | null;
 };
 
 const SCORE_BAND_ORDER = ['cold', 'warm', 'hot'];
 
+/**
+ * A reply only answers the lead while the conversation is still "live": past
+ * 24 hours (WhatsApp's customer service window) the next outbound is a
+ * re-engagement, not a response. Without this cap a single "obrigado" answered
+ * days later by a new contact attempt dominated the average (100h+ on 90 days).
+ */
+export const RESPONSE_WINDOW_SECONDS = 24 * 60 * 60;
+
+/**
+ * Who answers a turn. `system` outbound (automations, follow-up cadences,
+ * templates) is proactive and never closes one; `external` is a person replying
+ * straight from the WhatsApp Business app (coexistence).
+ */
+function responderOf(fact: OperationalAnalyticsMessageFact): Responder | null {
+  if (fact.senderType === 'agent') return 'ai';
+  if (fact.senderType === 'user' || fact.senderType === 'external')
+    return 'human';
+  return null;
+}
+
 export function projectOperationalAnalytics(
   input: OperationalAnalyticsProjectionInput,
 ): OperationalAnalytics {
-  const messageProjection = projectMessages(input.messages, input.agentNames);
+  const messageProjection = projectMessages(
+    input.messages,
+    input.agentNames,
+    input.handoffs ?? [],
+  );
   const scoreProjection = projectScores(input.scores);
   const automationProjection = projectAutomations(input.runs, input.attempts);
 
@@ -50,6 +79,8 @@ export function projectOperationalAnalytics(
       scoreFacts: input.scores.length,
       runFacts: input.runs.length,
       responsePairs: messageProjection.responsePairs.length,
+      responseWindowSeconds: RESPONSE_WINDOW_SECONDS,
+      turnsOutsideResponseWindow: messageProjection.turnsOutsideResponseWindow,
       scoreDistributionBasis: 'latest_calculation_in_period_per_opportunity',
       messageDimensionAttribution: 'current_conversation',
       scoreDimensionAttribution: 'current_opportunity_and_conversation',
@@ -66,6 +97,7 @@ export function projectOperationalAnalytics(
 function projectMessages(
   facts: OperationalAnalyticsMessageFact[],
   agentNames: Map<string, string>,
+  handoffs: OperationalAnalyticsHandoffFact[],
 ) {
   const ordered = [...facts].sort(
     (left, right) =>
@@ -93,9 +125,21 @@ function projectMessages(
     .filter((value): value is number => value !== null);
   const inbound = facts.filter((fact) => fact.direction === 'inbound').length;
   const outbound = facts.filter(isSuccessfulOutbound);
+  const aiPairs = responsePairs.filter((pair) => pair.responder === 'ai');
+  const answeredHandoffs = handoffs
+    .filter((handoff) => handoff.answeredAt !== null)
+    .map((handoff) =>
+      secondsBetween(
+        toMillis(handoff.requestedAt),
+        toMillis(handoff.answeredAt as string),
+      ),
+    );
 
   return {
     responsePairs,
+    turnsOutsideResponseWindow: sum(
+      conversationMetrics.map((metric) => metric.turnsOutsideResponseWindow),
+    ),
     metrics: {
       summary: {
         total: facts.length,
@@ -122,9 +166,18 @@ function projectMessages(
         averageResponseSeconds: average(
           responsePairs.map((pair) => pair.durationSeconds),
         ),
+        aiResponses: aiPairs.length,
+        averageAiResponseSeconds: average(
+          aiPairs.map((pair) => pair.durationSeconds),
+        ),
         leadRepliesAfterFirstAgentReply: conversationMetrics.filter(
           (metric) => metric.leadRepliedAfterFirstAgent,
         ).length,
+      },
+      handoffs: {
+        requested: handoffs.length,
+        answered: answeredHandoffs.length,
+        averageResponseSeconds: average(answeredHandoffs),
       },
       byChannel: projectMessagesByChannel(facts, responsePairs),
       byBusinessMode: projectMessagesByBusinessMode(facts, responsePairs),
@@ -143,6 +196,8 @@ function projectConversation(
 ): ConversationMetric {
   const firstInbound = facts.find((fact) => fact.direction === 'inbound');
   let firstResponseSeconds: number | null = null;
+  let firstTurnClosed = false;
+  let turnsOutsideResponseWindow = 0;
   let pendingInboundAt: number | null = null;
   let firstAgentAt: number | null = null;
   let firstAgentId: string | null = null;
@@ -159,28 +214,28 @@ function projectConversation(
       continue;
     }
 
-    if (!isSuccessfulOutbound(fact)) {
+    const responder = isSuccessfulOutbound(fact) ? responderOf(fact) : null;
+    if (!responder) {
       continue;
     }
-    if (
-      firstInbound &&
-      firstResponseSeconds === null &&
-      occurredAt >= toMillis(firstInbound.occurredAt)
-    ) {
-      firstResponseSeconds = secondsBetween(
-        toMillis(firstInbound.occurredAt),
-        occurredAt,
-      );
-    }
     if (pendingInboundAt !== null && occurredAt >= pendingInboundAt) {
-      responsePairs.push({
-        conversationId: fact.conversationId,
-        durationSeconds: secondsBetween(pendingInboundAt, occurredAt),
-        channelKey: fact.channelId ?? 'unassigned',
-        businessMode: fact.businessMode || 'general',
-        responderAgentId:
-          fact.senderType === 'agent' ? fact.senderAgentId : null,
-      });
+      const durationSeconds = secondsBetween(pendingInboundAt, occurredAt);
+      const answered = durationSeconds <= RESPONSE_WINDOW_SECONDS;
+      // The first turn starts at the first inbound: it is the first response.
+      if (!firstTurnClosed && answered) firstResponseSeconds = durationSeconds;
+      firstTurnClosed = true;
+      if (answered) {
+        responsePairs.push({
+          conversationId: fact.conversationId,
+          durationSeconds,
+          channelKey: fact.channelId ?? 'unassigned',
+          businessMode: fact.businessMode || 'general',
+          responder,
+          responderAgentId: responder === 'ai' ? fact.senderAgentId : null,
+        });
+      } else {
+        turnsOutsideResponseWindow += 1;
+      }
       pendingInboundAt = null;
     }
     if (fact.senderType === 'agent' && firstAgentAt === null) {
@@ -194,6 +249,7 @@ function projectConversation(
     hasInbound: Boolean(firstInbound),
     firstResponseSeconds,
     responsePairs,
+    turnsOutsideResponseWindow,
     leadRepliedAfterFirstAgent,
     firstAgentId,
   };

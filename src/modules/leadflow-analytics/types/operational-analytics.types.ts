@@ -19,6 +19,13 @@ export type OperationalAnalyticsMessageFact = {
   assignedAgentId: string | null;
 };
 
+/** A handoff request and the first human reply after it (null: unanswered). */
+export type OperationalAnalyticsHandoffFact = {
+  conversationId: string;
+  requestedAt: string;
+  answeredAt: string | null;
+};
+
 export type OperationalAnalyticsScoreFact = {
   opportunityId: string;
   score: number;
@@ -95,7 +102,16 @@ export type OperationalAnalytics = {
       firstResponseRate: number;
       averageFirstResponseSeconds: number;
       averageResponseSeconds: number;
+      /** Turns answered by the AI agent within the response window. */
+      aiResponses: number;
+      averageAiResponseSeconds: number;
       leadRepliesAfterFirstAgentReply: number;
+    };
+    /** Handoffs requested in the period; time to the first human reply. */
+    handoffs: {
+      requested: number;
+      answered: number;
+      averageResponseSeconds: number;
     };
     byChannel: Array<{
       channelId: string | null;
@@ -200,6 +216,8 @@ export type OperationalAnalytics = {
     scoreFacts: number;
     runFacts: number;
     responsePairs: number;
+    responseWindowSeconds: number;
+    turnsOutsideResponseWindow: number;
     scoreDistributionBasis: 'latest_calculation_in_period_per_opportunity';
     messageDimensionAttribution: 'current_conversation';
     scoreDimensionAttribution: 'current_opportunity_and_conversation';
@@ -219,4 +237,5 @@ export type OperationalAnalyticsProjectionInput = {
   runs: OperationalAnalyticsRunFact[];
   attempts: OperationalAnalyticsAttemptMetric[];
   agentNames: Map<string, string>;
+  handoffs?: OperationalAnalyticsHandoffFact[];
 };

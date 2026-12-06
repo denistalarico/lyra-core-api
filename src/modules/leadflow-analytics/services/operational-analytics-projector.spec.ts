@@ -95,6 +95,76 @@ describe('projectOperationalAnalytics', () => {
     });
   });
 
+  it('splits AI from human replies and drops turns past the response window', () => {
+    const value = input();
+    value.messages = [
+      message('a1', 'c1', 'inbound', 'contact', '2026-07-01T10:00:00.000Z'),
+      message(
+        'a2',
+        'c1',
+        'outbound',
+        'agent',
+        '2026-07-01T10:00:30.000Z',
+        'agent-1',
+      ),
+      // "Obrigado" left unanswered; a reply three days later is a new attempt.
+      message('a3', 'c1', 'inbound', 'contact', '2026-07-01T10:05:00.000Z'),
+      message(
+        'a4',
+        'c1',
+        'outbound',
+        'agent',
+        '2026-07-04T10:05:00.000Z',
+        'agent-1',
+      ),
+      message('b1', 'c2', 'inbound', 'contact', '2026-07-02T09:00:00.000Z'),
+      // A follow-up cadence is proactive: it answers nothing.
+      message('b2', 'c2', 'outbound', 'system', '2026-07-02T09:01:00.000Z'),
+      message('b3', 'c2', 'outbound', 'external', '2026-07-02T09:20:00.000Z'),
+    ];
+
+    const result = projectOperationalAnalytics(value);
+
+    expect(result.messages.summary).toMatchObject({
+      respondedConversations: 2,
+      averageFirstResponseSeconds: 615,
+      averageResponseSeconds: 615,
+      aiResponses: 1,
+      averageAiResponseSeconds: 30,
+    });
+    expect(result.dataQuality).toMatchObject({
+      responsePairs: 2,
+      turnsOutsideResponseWindow: 1,
+    });
+  });
+
+  it('measures handoffs up to the first human reply', () => {
+    const value = input();
+    value.handoffs = [
+      {
+        conversationId: 'c1',
+        requestedAt: '2026-07-01T10:00:00.000Z',
+        answeredAt: '2026-07-01T10:10:00.000Z',
+      },
+      {
+        conversationId: 'c2',
+        requestedAt: '2026-07-01T11:00:00.000Z',
+        answeredAt: '2026-07-01T11:30:00.000Z',
+      },
+      {
+        conversationId: 'c3',
+        requestedAt: '2026-07-01T12:00:00.000Z',
+        answeredAt: null,
+      },
+    ];
+
+    expect(projectOperationalAnalytics(value).messages.handoffs).toEqual({
+      requested: 3,
+      answered: 2,
+      averageResponseSeconds: 1200,
+    });
+  });
+
   it('uses the latest score in the period for distribution', () => {
     const result = projectOperationalAnalytics(input());
 

@@ -7,6 +7,7 @@ import type { GetOperationalAnalyticsDto } from '../dto/get-operational-analytic
 import type {
   OperationalAnalyticsAttemptMetric,
   OperationalAnalyticsDimensionOptions,
+  OperationalAnalyticsHandoffFact,
   OperationalAnalyticsMessageFact,
   OperationalAnalyticsRunFact,
   OperationalAnalyticsScoreFact,
@@ -52,7 +53,7 @@ export class LeadFlowOperationalAnalyticsService {
       agentId: query.agentId ?? null,
     };
 
-    const [channels, agents, businessModes, messages, scores, runs] =
+    const [channels, agents, businessModes, messages, scores, runs, handoffs] =
       await Promise.all([
         this.loadChannels(scope),
         this.loadAgents(scope),
@@ -60,6 +61,7 @@ export class LeadFlowOperationalAnalyticsService {
         this.loadMessages(scope, from, to, filters),
         this.loadScores(scope, from, to, filters),
         this.loadRuns(scope, from, to, filters.businessMode),
+        this.loadHandoffs(scope, from, to, filters),
       ]);
 
     const options: OperationalAnalyticsDimensionOptions = {
@@ -101,7 +103,88 @@ export class LeadFlowOperationalAnalyticsService {
       runs: boundedRuns,
       attempts: attempts.map(mapAttemptMetric),
       agentNames: new Map(agents.map((agent) => [agent.id, agent.name])),
+      handoffs: handoffs.map(mapHandoffFact),
     });
+  }
+
+  /**
+   * Each handoff requested in the period (`ownership_request_handoff`) and the
+   * first human reply after it — from the Inbox (`user`) or straight from the
+   * phone (`external`). The reply may fall after the period: the handoff is what
+   * is being measured, not the window's messages.
+   */
+  private loadHandoffs(
+    scope: AnalyticsScope,
+    from: Date,
+    to: Date,
+    filters: {
+      channelId: string | null;
+      businessMode: string | null;
+      agentId: string | null;
+    },
+  ) {
+    const params: unknown[] = [
+      ...scopeParameters(scope),
+      from.toISOString(),
+      to.toISOString(),
+    ];
+    const clauses = [
+      'event.tenant_id = $1',
+      'event.workspace_id = $2',
+      "event.event_type = 'ownership_request_handoff'",
+      'event.created_at BETWEEN $6::timestamptz AND $7::timestamptz',
+      LEADFLOW_SCOPE_SQL_COMPANY.CHANNEL,
+    ];
+    if (filters.channelId) {
+      clauses.push(
+        `conversation.channel_id = ${bind(params, filters.channelId)}::uuid`,
+      );
+    }
+    if (filters.businessMode) {
+      clauses.push(
+        `conversation.business_mode = ${bind(params, filters.businessMode)}`,
+      );
+    }
+    if (filters.agentId) {
+      clauses.push(
+        `conversation.assigned_agent_id = ${bind(params, filters.agentId)}::uuid`,
+      );
+    }
+    params.push(MAX_MESSAGE_FACTS + 1);
+
+    return this.dataSource.query<Record<string, unknown>[]>(
+      `
+        /* leadflow-analytics:handoff-facts */
+        SELECT
+          event.conversation_id AS "conversationId",
+          event.created_at AS "requestedAt",
+          (
+            SELECT MIN(reply.occurred_at)
+            FROM inbox_messages reply
+            WHERE reply.tenant_id = event.tenant_id
+              AND reply.workspace_id = event.workspace_id
+              AND reply.conversation_id = event.conversation_id
+              AND reply.direction = 'outbound'
+              AND reply.sender_type IN ('user', 'external')
+              AND reply.status IN ('sent', 'delivered', 'read')
+              AND reply.occurred_at >= event.created_at
+          ) AS "answeredAt"
+        FROM inbox_conversation_events event
+        INNER JOIN inbox_conversations conversation
+          ON conversation.id = event.conversation_id
+         AND conversation.tenant_id = event.tenant_id
+         AND conversation.workspace_id = event.workspace_id
+        LEFT JOIN inbox_channels channel
+          ON channel.id = conversation.channel_id
+         AND channel.tenant_id = conversation.tenant_id
+         AND channel.workspace_id = conversation.workspace_id
+         AND channel.deleted_at IS NULL
+        WHERE ${clauses.join('\n          AND ')}
+        ORDER BY event.created_at ASC, event.id ASC
+        LIMIT $${params.length}
+      `,
+      params,
+    );
   }
 
   private loadChannels(scope: AnalyticsScope) {
@@ -547,6 +630,19 @@ function mapMessageFact(
     channelType: asNullableString(row.channelType),
     businessMode: asString(row.businessMode, 'general'),
     assignedAgentId: asNullableString(row.assignedAgentId),
+  };
+}
+
+function mapHandoffFact(
+  row: Record<string, unknown>,
+): OperationalAnalyticsHandoffFact {
+  return {
+    conversationId: asString(row.conversationId),
+    requestedAt: asIsoString(row.requestedAt),
+    answeredAt:
+      row.answeredAt === null || row.answeredAt === undefined
+        ? null
+        : asIsoString(row.answeredAt),
   };
 }
 
