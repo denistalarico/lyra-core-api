@@ -138,6 +138,30 @@ describe('projectOperationalAnalytics', () => {
     });
   });
 
+  it('measures human replies only in qualified conversations', () => {
+    const value = input();
+    const qualified = (fact: OperationalAnalyticsMessageFact) => ({
+      ...fact,
+      qualificationStatus: 'qualified',
+    });
+    value.messages = [
+      qualified(
+        message('q1', 'c1', 'inbound', 'contact', '2026-07-01T10:00:00.000Z'),
+      ),
+      qualified(
+        message('q2', 'c1', 'outbound', 'user', '2026-07-01T10:10:00.000Z'),
+      ),
+      // A personal chat on the same number: answered late, never counted.
+      message('p1', 'c2', 'inbound', 'contact', '2026-07-01T10:00:00.000Z'),
+      message('p2', 'c2', 'outbound', 'external', '2026-07-01T18:00:00.000Z'),
+    ];
+
+    expect(projectOperationalAnalytics(value).messages.summary).toMatchObject({
+      qualifiedHumanResponses: 1,
+      averageQualifiedHumanResponseSeconds: 600,
+    });
+  });
+
   it('measures handoffs up to the first human reply', () => {
     const value = input();
     value.handoffs = [

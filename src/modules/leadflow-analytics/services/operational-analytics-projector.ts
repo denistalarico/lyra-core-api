@@ -16,6 +16,7 @@ type ResponsePair = {
   businessMode: string;
   responder: Responder;
   responderAgentId: string | null;
+  qualified: boolean;
 };
 
 type ConversationMetric = {
@@ -126,6 +127,9 @@ function projectMessages(
   const inbound = facts.filter((fact) => fact.direction === 'inbound').length;
   const outbound = facts.filter(isSuccessfulOutbound);
   const aiPairs = responsePairs.filter((pair) => pair.responder === 'ai');
+  const qualifiedHumanPairs = responsePairs.filter(
+    (pair) => pair.responder === 'human' && pair.qualified,
+  );
   const answeredHandoffs = handoffs
     .filter((handoff) => handoff.answeredAt !== null)
     .map((handoff) =>
@@ -169,6 +173,10 @@ function projectMessages(
         aiResponses: aiPairs.length,
         averageAiResponseSeconds: average(
           aiPairs.map((pair) => pair.durationSeconds),
+        ),
+        qualifiedHumanResponses: qualifiedHumanPairs.length,
+        averageQualifiedHumanResponseSeconds: average(
+          qualifiedHumanPairs.map((pair) => pair.durationSeconds),
         ),
         leadRepliesAfterFirstAgentReply: conversationMetrics.filter(
           (metric) => metric.leadRepliedAfterFirstAgent,
@@ -232,6 +240,7 @@ function projectConversation(
           businessMode: fact.businessMode || 'general',
           responder,
           responderAgentId: responder === 'ai' ? fact.senderAgentId : null,
+          qualified: fact.qualificationStatus === 'qualified',
         });
       } else {
         turnsOutsideResponseWindow += 1;

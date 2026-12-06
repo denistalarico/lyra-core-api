@@ -338,7 +338,8 @@ export class LeadFlowOperationalAnalyticsService {
           channel.name AS "channelName",
           channel.type AS "channelType",
           conversation.business_mode AS "businessMode",
-          conversation.assigned_agent_id AS "assignedAgentId"
+          conversation.assigned_agent_id AS "assignedAgentId",
+          conversation.qualification_status AS "qualificationStatus"
         FROM inbox_messages message
         INNER JOIN inbox_conversations conversation
           ON conversation.id = message.conversation_id
@@ -630,6 +631,7 @@ function mapMessageFact(
     channelType: asNullableString(row.channelType),
     businessMode: asString(row.businessMode, 'general'),
     assignedAgentId: asNullableString(row.assignedAgentId),
+    qualificationStatus: asNullableString(row.qualificationStatus),
   };
 }
 

@@ -1970,6 +1970,7 @@ export class InboxAgentRuntimeService {
           };
         }
       } else if (type === 'handoff') {
+        const previousVersion = conversation.ownershipVersion;
         conversation.ownershipState = 'handoff_requested';
         conversation.aiEnabled = false;
         conversation.ownershipVersion += 1;
@@ -1979,6 +1980,23 @@ export class InboxAgentRuntimeService {
             : 'agent_decision_approved';
         conversation.ownershipChangedAt = new Date();
         conversation.status = 'handoff_requested';
+        // Same audit row `ConversationOwnershipService` writes: LeadFlow
+        // Analytics measures every handoff from it.
+        await manager.getRepository(InboxConversationEventEntity).save({
+          tenantId: conversation.tenantId,
+          workspaceId: conversation.workspaceId,
+          conversationId: conversation.id,
+          eventType: 'ownership_request_handoff',
+          actorType: 'user',
+          actorUserId: ctx.userId ?? null,
+          payload: {
+            ownershipState: conversation.ownershipState,
+            previousVersion,
+            ownershipVersion: conversation.ownershipVersion,
+            source: 'agent_decision_review',
+            decisionId: decision.id,
+          },
+        });
       }
     }
     if (opportunity) {

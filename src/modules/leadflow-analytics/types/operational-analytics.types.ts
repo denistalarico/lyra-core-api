@@ -17,6 +17,8 @@ export type OperationalAnalyticsMessageFact = {
   channelType: string | null;
   businessMode: string;
   assignedAgentId: string | null;
+  /** Current status of the conversation (`qualified`, `disqualified`…). */
+  qualificationStatus?: string | null;
 };
 
 /** A handoff request and the first human reply after it (null: unanswered). */
@@ -105,6 +107,12 @@ export type OperationalAnalytics = {
       /** Turns answered by the AI agent within the response window. */
       aiResponses: number;
       averageAiResponseSeconds: number;
+      /**
+       * Human replies (Inbox or phone) in qualified conversations only: on a
+       * shared number, personal and supplier chats would skew the average.
+       */
+      qualifiedHumanResponses: number;
+      averageQualifiedHumanResponseSeconds: number;
       leadRepliesAfterFirstAgentReply: number;
     };
     /** Handoffs requested in the period; time to the first human reply. */
