@@ -7,7 +7,7 @@ import { DataSource } from 'typeorm';
 import type { RequestContext } from '../../../common/context/request-context.interface';
 import type { RecordSuggestionInput } from '../dto';
 import { FilesService } from '../../../common/files/files.service';
-import { PlatformPermissionService } from '../../permissions/services/platform-permission.service';
+import { PlatformContextService } from '../../platform/platform-context.service';
 import { getCompanyContextFieldCatalog } from '../../leadflow-settings/services/company-context.service';
 import {
   LeadFlowBriefingExtractionJobEntity,
@@ -57,7 +57,7 @@ export class LeadFlowBriefingExtractionWorker {
     private readonly suggestionService: LeadFlowBriefingSuggestionService,
     private readonly provider: LeadFlowBriefingExtractionProvider,
     private readonly config: LeadFlowBriefingExtractionConfigService,
-    private readonly permissionService: PlatformPermissionService,
+    private readonly platformContext: PlatformContextService,
   ) {}
 
   @Interval(3_000)
@@ -134,13 +134,8 @@ export class LeadFlowBriefingExtractionWorker {
     let reservedCents: number | undefined;
 
     try {
-      const allowed = await this.permissionService.canAccessProduct(
-        {
-          tenantId: job.tenantId,
-          workspaceId: job.workspaceId,
-          userId: 'system',
-          role: 'system',
-        },
+      const allowed = await this.platformContext.isTenantProductAvailable(
+        job.tenantId,
         'leadflow',
       );
       if (!allowed)

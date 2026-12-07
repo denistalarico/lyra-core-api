@@ -35,8 +35,8 @@ function fakeExtractionConfig(overrides: Record<string, unknown> = {}) {
   } as never;
 }
 
-function fakePermissionService(allowed = true) {
-  return { canAccessProduct: jest.fn().mockResolvedValue(allowed) } as never;
+function fakePlatformContext(allowed = true) {
+  return { isTenantProductAvailable: jest.fn().mockResolvedValue(allowed) } as never;
 }
 
 run('LeadFlowBriefingExtractionWorker PostgreSQL', () => {
@@ -65,7 +65,7 @@ run('LeadFlowBriefingExtractionWorker PostgreSQL', () => {
       suggestionService,
       provider,
       fakeExtractionConfig(opts.configOverrides),
-      fakePermissionService(opts.entitlementAllowed ?? true),
+      fakePlatformContext(opts.entitlementAllowed ?? true),
     );
   }
 

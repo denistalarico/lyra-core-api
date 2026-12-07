@@ -141,6 +141,45 @@ function findProduct(
 }
 
 describe('PlatformContextService', () => {
+  it('checks tenant product availability without resolving user or client access', async () => {
+    const {
+      service,
+      entitlementsRepository,
+      platformAccountsRepository,
+      managedContextDirectory,
+    } = createService({
+      fallbackProduct: PlatformProductKey.Social,
+      entitlements: [
+        makeEntitlement(
+          PlatformProductKey.LeadFlow,
+          ProductEntitlementStatus.Active,
+        ),
+        makeEntitlement(
+          PlatformProductKey.Agency,
+          ProductEntitlementStatus.Trial,
+          { trialEndsAt: new Date(0) },
+        ),
+      ],
+    });
+
+    await expect(
+      service.isTenantProductAvailable('tenant-1', PlatformProductKey.LeadFlow),
+    ).resolves.toBe(true);
+    await expect(
+      service.isTenantProductAvailable('tenant-1', PlatformProductKey.Agency),
+    ).resolves.toBe(false);
+    await expect(
+      service.isTenantProductAvailable('tenant-1', PlatformProductKey.Social),
+    ).resolves.toBe(false);
+    expect(entitlementsRepository.find).toHaveBeenCalledWith({
+      where: { tenantId: 'tenant-1' },
+      order: { productKey: 'ASC' },
+    });
+    expect(platformAccountsRepository.findOne).not.toHaveBeenCalled();
+    expect(managedContextDirectory.resolveActiveContext).not.toHaveBeenCalled();
+    expect(managedContextDirectory.listAuthorizedClients).not.toHaveBeenCalled();
+  });
+
   it('returns Agency account when a persisted account exists', async () => {
     const { service } = createService({
       account: makeAccount(PlatformAccountType.Agency, {

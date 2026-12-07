@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { FilesModule } from '../../common/files/files.module';
 import { PermissionsModule } from '../permissions';
+import { PlatformModule } from '../platform/platform.module';
 import { LeadFlowClientSettingsEntity } from '../leadflow-settings/entities';
 import { LeadFlowSettingsModule } from '../leadflow-settings/leadflow-settings.module';
 import {
@@ -40,6 +41,7 @@ import { SsrfSafeUrlFetcherService } from './services/ssrf-safe-url-fetcher.serv
     LeadFlowSettingsModule,
     FilesModule,
     PermissionsModule,
+    PlatformModule,
     TypeOrmModule.forFeature(
       [
         LeadFlowClientSettingsEntity,

@@ -88,8 +88,10 @@ function setup(options: {
     maxExtractedChars: 1000,
     maxImagesPerJob: 3,
   };
-  const permissionService = {
-    canAccessProduct: jest.fn().mockResolvedValue(options.entitlementAllowed ?? true),
+  const platformContext = {
+    isTenantProductAvailable: jest
+      .fn()
+      .mockResolvedValue(options.entitlementAllowed ?? true),
   };
 
   const worker = new LeadFlowBriefingExtractionWorker(
@@ -99,10 +101,10 @@ function setup(options: {
     suggestionService as never,
     provider as never,
     config as never,
-    permissionService as never,
+    platformContext as never,
   );
 
-  return { worker, dataSource, files, jobRepo, versionRepo, jobService, suggestionService, provider, permissionService, manager };
+  return { worker, dataSource, files, jobRepo, versionRepo, jobService, suggestionService, provider, platformContext, manager };
 }
 
 describe('LeadFlowBriefingExtractionWorker', () => {
@@ -156,7 +158,8 @@ describe('LeadFlowBriefingExtractionWorker', () => {
   });
 
   it('records suggestions and transitions to Succeeded on a full success round trip', async () => {
-    const { worker, jobService, suggestionService, provider } = setup({});
+    const { worker, jobService, suggestionService, provider, platformContext } =
+      setup({});
     provider.extract.mockResolvedValue({
       suggestions: [{ fieldPath: 'identity.publicName', value: 'Acme', confidence: 0.8, rationale: 'r' }],
       provider: 'mock',
@@ -168,6 +171,10 @@ describe('LeadFlowBriefingExtractionWorker', () => {
 
     await worker.processPending(1);
 
+    expect(platformContext.isTenantProductAvailable).toHaveBeenCalledWith(
+      'tenant-1',
+      'leadflow',
+    );
     expect(suggestionService.recordSuggestions).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({

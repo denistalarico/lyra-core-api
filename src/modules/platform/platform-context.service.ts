@@ -70,20 +70,12 @@ export class PlatformContextService {
   ): Promise<PlatformContextResponse> {
     const requestedContext = input.requestedContext ?? EMPTY_REQUESTED_CONTEXT;
 
-    const [entitlements, account] = await Promise.all([
-      this.entitlementsRepository.find({
-        where: { tenantId: input.tenantId },
-        order: { productKey: 'ASC' },
-      }),
+    const [products, account] = await Promise.all([
+      this.loadTenantProducts(input.tenantId),
       this.platformAccountsRepository.findOne({
         where: { tenantId: input.tenantId },
       }),
     ]);
-
-    const products =
-      entitlements.length === 0
-        ? this.buildProductsWithCompatibilityFallback()
-        : this.buildProductsFromEntitlements(entitlements);
 
     const managedContext = await this.buildManagedContext(
       input,
@@ -108,6 +100,26 @@ export class PlatformContextService {
       modules: this.buildModules(products),
       managedContext,
     };
+  }
+
+  async isTenantProductAvailable(
+    tenantId: string,
+    productKey: string,
+  ): Promise<boolean> {
+    const products = await this.loadTenantProducts(tenantId);
+    return this.isProductAvailable(products, productKey);
+  }
+
+  private async loadTenantProducts(
+    tenantId: string,
+  ): Promise<PlatformContextProduct[]> {
+    const entitlements = await this.entitlementsRepository.find({
+      where: { tenantId },
+      order: { productKey: 'ASC' },
+    });
+    return entitlements.length === 0
+      ? this.buildProductsWithCompatibilityFallback()
+      : this.buildProductsFromEntitlements(entitlements);
   }
 
   /**
