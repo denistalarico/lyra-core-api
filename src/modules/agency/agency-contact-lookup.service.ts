@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { createHash } from 'crypto';
 import type { RequestContext } from '../../common/context/request-context.interface';
+import { isValidCnpj, normalizeCnpj } from '../../common/documents/cnpj';
 
 /**
  * E1 (docs/sprints/agency/2026-10-13-sales-contacts-refinements-and-enrichment-audit.md)
@@ -490,43 +491,8 @@ export function normalizeUsZip5(value: string): string | null {
   return match ? match[1] : null;
 }
 
-/**
- * Keeps letters: since July 2026 new CNPJs are alphanumeric (12 chars in
- * [0-9A-Z] + 2 numeric check digits). Never normalize with `\D`.
- */
-export function normalizeCnpj(value: string): string | null {
-  const compact = value
-    .trim()
-    .toUpperCase()
-    .replace(/[\s./-]/g, '');
-  return /^[0-9A-Z]{12}\d{2}$/.test(compact) ? compact : null;
-}
-
-/** Receita Federal check digits; letters weigh their ASCII code minus 48. */
-export function isValidCnpj(cnpj: string): boolean {
-  if (!/^[0-9A-Z]{12}\d{2}$/.test(cnpj) || /^(.)\1{13}$/.test(cnpj)) {
-    return false;
-  }
-
-  const digit = (base: string, weights: number[]) => {
-    const sum = [...base].reduce(
-      (total, char, index) =>
-        total + (char.charCodeAt(0) - 48) * weights[index],
-      0,
-    );
-    const remainder = sum % 11;
-    return remainder < 2 ? 0 : 11 - remainder;
-  };
-
-  const base = cnpj.slice(0, 12);
-  const first = digit(base, [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
-  const second = digit(
-    `${base}${first}`,
-    [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2],
-  );
-
-  return cnpj.slice(12) === `${first}${second}`;
-}
+// F0.5-A (FIS-CNPJ): the CNPJ rules live in common/documents/cnpj.ts.
+export { isValidCnpj, normalizeCnpj };
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)

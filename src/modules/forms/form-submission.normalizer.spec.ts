@@ -134,6 +134,19 @@ describe('form-submission.normalizer', () => {
     expect(isValidCnpj('11.222.333/0001-82')).toBe(false);
   });
 
+  it('accepts the alphanumeric CNPJ and stores it in the canonical form (F0.5-A)', () => {
+    const field: FormField = { key: 'doc', label: 'CNPJ', type: 'cnpj' };
+    expect(
+      normalizeSubmission([field], { doc: '12.abc.345/01de-35' }).values,
+    ).toEqual({ doc: '12ABC34501DE35' });
+    expect(
+      normalizeSubmission([field], { doc: '11.222.333/0001-81' }).values,
+    ).toEqual({ doc: '11222333000181' });
+    expect(() =>
+      normalizeSubmission([field], { doc: '12ABC34501DE36' }),
+    ).toThrow(FormValidationError);
+  });
+
   it('sanitizeAttribution keeps whitelisted keys and http(s) URLs only', () => {
     expect(
       sanitizeAttribution({

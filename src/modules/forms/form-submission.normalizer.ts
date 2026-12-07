@@ -4,6 +4,7 @@ import type {
   NormalizedOpportunity,
   NormalizedSubmission,
 } from './forms.types';
+import { isValidCnpj, parseCnpj } from '../../common/documents/cnpj';
 
 /**
  * Pure normalization of a visitor's answers against the form definition.
@@ -51,15 +52,6 @@ export function phoneMatchVariants(e164: string): string[] {
   return [...variants];
 }
 
-function checkDigits(digits: string, weights: number[]): number {
-  const sum = weights.reduce(
-    (total, weight, index) => total + Number(digits[index]) * weight,
-    0,
-  );
-  const rest = sum % 11;
-  return rest < 2 ? 0 : 11 - rest;
-}
-
 export function isValidCpf(value: string): boolean {
   const digits = value.replace(/\D/g, '');
   if (digits.length !== 11 || /^(\d)\1+$/.test(digits)) return false;
@@ -82,13 +74,8 @@ export function isValidCpf(value: string): boolean {
   return first === Number(digits[9]) && second === Number(digits[10]);
 }
 
-export function isValidCnpj(value: string): boolean {
-  const digits = value.replace(/\D/g, '');
-  if (digits.length !== 14 || /^(\d)\1+$/.test(digits)) return false;
-  const first = checkDigits(digits, [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
-  const second = checkDigits(digits, [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
-  return first === Number(digits[12]) && second === Number(digits[13]);
-}
+// F0.5-A (FIS-CNPJ): numeric and alphanumeric CNPJ, shared with the rest of the API.
+export { isValidCnpj };
 
 function asText(raw: unknown): string | null {
   if (raw === undefined || raw === null) return null;
@@ -186,10 +173,10 @@ function normalizeField(
       return isValidCpf(value)
         ? { value: value.replace(/\D/g, '') }
         : { error: 'CPF inválido.' };
-    case 'cnpj':
-      return isValidCnpj(value)
-        ? { value: value.replace(/\D/g, '') }
-        : { error: 'CNPJ inválido.' };
+    case 'cnpj': {
+      const cnpj = parseCnpj(value);
+      return cnpj ? { value: cnpj } : { error: 'CNPJ inválido.' };
+    }
     default:
       return { value };
   }

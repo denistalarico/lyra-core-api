@@ -4,7 +4,8 @@ import {
 } from './fiscal-certificate.inspector';
 import { buildTestPfx } from './fiscal-certificate.test-utils';
 import { FiscalCertificateCrypto } from './fiscal-certificate.crypto';
-import { isValidCnpj, parseFiscalIntakeData } from './fiscal-intake.types';
+import { isValidCnpj } from '../../common/documents/cnpj';
+import { parseFiscalIntakeData } from './fiscal-intake.types';
 
 describe('fiscal certificate inspector (F5 §8.3)', () => {
   const pfx = buildTestPfx({ password: 's3nha' });
@@ -75,6 +76,25 @@ describe('fiscal certificate inspector (F5 §8.3)', () => {
 
     const ok = inspectCertificate(pfx, 's3nha');
     expect(() => assertCertificateAcceptable(ok, '11444777000161')).toThrow(
+      'CNPJ do certificado é diferente',
+    );
+    // Formatted input is compared under the same canonical form.
+    expect(assertCertificateAcceptable(ok, '11.222.333/0001-81').cnpj).toBe(
+      '11222333000181',
+    );
+  });
+
+  it('reads an alphanumeric CNPJ (F0.5-A) and compares it with the same normalization', () => {
+    const alnum = inspectCertificate(
+      buildTestPfx({ password: 'a', cnpj: '12ABC34501DE35' }),
+      'a',
+    );
+    expect(alnum.meta.cnpj).toBe('12ABC34501DE35');
+    expect(alnum.meta.holder).toBe('EMPRESA TESTE LTDA');
+    expect(assertCertificateAcceptable(alnum, '12.abc.345/01de-35').cnpj).toBe(
+      '12ABC34501DE35',
+    );
+    expect(() => assertCertificateAcceptable(alnum, '11222333000181')).toThrow(
       'CNPJ do certificado é diferente',
     );
   });
@@ -160,6 +180,54 @@ describe('parseFiscalIntakeData (F5 §8.2)', () => {
     });
     expect(data.issuance).toMatchObject({ issuer: 'national', nextNumber: 42 });
     expect(JSON.stringify(data)).not.toContain('dropped');
+  });
+
+  it('accepts an alphanumeric CNPJ and keeps every secondary CNAE (F0.5-A)', () => {
+    const secondary = [
+      '7319-0/02',
+      '7319003',
+      '7319004',
+      '7319099',
+      '6201501',
+      '6202300',
+      '7020400',
+      '8599604',
+    ];
+    const data = parseFiscalIntakeData({
+      ...valid,
+      company: { ...valid.company, cnpj: '12.abc.345/01de-35' },
+      taxation: {
+        regime: 'mei',
+        mainCnae: '7311400',
+        secondaryCnaes: secondary,
+      },
+    });
+    expect(data.company.cnpj).toBe('12ABC34501DE35');
+    expect(data.taxation.regime).toBe('mei');
+    expect(data.taxation.secondaryCnaes).toHaveLength(8);
+    expect(data.taxation.secondaryCnaes[0]).toBe('7319002');
+  });
+
+  it('refuses an invalid or excessive CNAE list instead of truncating it', () => {
+    const fail = (secondaryCnaes: string[]) => {
+      try {
+        parseFiscalIntakeData({
+          ...valid,
+          taxation: { ...valid.taxation, secondaryCnaes },
+        });
+        return [];
+      } catch (error) {
+        return (
+          error as { getResponse: () => { message: string[] } }
+        ).getResponse().message;
+      }
+    };
+    expect(fail(['123'])).toContain(
+      'CNAEs secundários: informe 7 dígitos em cada código.',
+    );
+    expect(
+      fail(Array.from({ length: 100 }, (_, i) => String(7000000 + i))),
+    ).toContain('CNAEs secundários: até 99 códigos.');
   });
 
   it('lists what is missing or invalid', () => {

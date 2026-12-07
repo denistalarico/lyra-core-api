@@ -13,7 +13,9 @@ export type FiscalAuditAction =
   | 'intake_approved'
   | 'intake_rejected'
   | 'certificate_replaced'
-  | 'certificate_decrypted';
+  | 'certificate_decrypted'
+  /** F0.5-A: abandoned ciphertext erased by the daily purge. */
+  | 'intake_credentials_purged';
 
 /** §8.4: upload, replacement, approval and every decryption leave a row. */
 @Entity('fiscal_profile_audit_events')

@@ -225,6 +225,8 @@ export enum FinanceFiscalDocumentModel {
 
 export enum FinanceBrazilTaxRegime {
   None = 'none',
+  /** F0.5-A (FIS-MEI): MEI (SIMEI) apart from Simples ME/EPP (opSimpNac 2 × 3). */
+  Mei = 'mei',
   SimplesNacional = 'simples_nacional',
   SimplesNacionalExcess = 'simples_nacional_excess',
   NormalLucroPresumido = 'normal_lucro_presumido',

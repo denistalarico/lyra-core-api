@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "description": "CNPJ numérico e alfanumérico (IN RFB 2.229/2024). Fonte canônica; cópia idêntica em services/lyra-core-api/src/common/documents/cnpj.fixtures.v1.json. Todos os CNPJs são sintéticos.",
+  "valid": [
+    { "input": "11.222.333/0001-81", "normalized": "11222333000181", "formatted": "11.222.333/0001-81", "masked": "11.***.***/0001-81" },
+    { "input": "11222333000181", "normalized": "11222333000181", "formatted": "11.222.333/0001-81", "masked": "11.***.***/0001-81" },
+    { "input": "12.345.678/0001-95", "normalized": "12345678000195", "formatted": "12.345.678/0001-95", "masked": "12.***.***/0001-95" },
+    { "input": "12ABC34501DE35", "normalized": "12ABC34501DE35", "formatted": "12.ABC.345/01DE-35", "masked": "12.***.***/01DE-35" },
+    { "input": " 12.abc.345/01de-35 ", "normalized": "12ABC34501DE35", "formatted": "12.ABC.345/01DE-35", "masked": "12.***.***/01DE-35" },
+    { "input": "AB.12C.D34/EF56-02", "normalized": "AB12CD34EF5602", "formatted": "AB.12C.D34/EF56-02", "masked": "AB.***.***/EF56-02" },
+    { "input": "LYRA0000000192", "normalized": "LYRA0000000192", "formatted": "LY.RA0.000/0001-92", "masked": "LY.***.***/0001-92" },
+    { "input": "0Z 9Y8 X7W 0001 36", "normalized": "0Z9Y8X7W000136", "formatted": "0Z.9Y8.X7W/0001-36", "masked": "0Z.***.***/0001-36" }
+  ],
+  "invalid": [
+    { "input": "11.222.333/0001-82", "reason": "check_digits" },
+    { "input": "12ABC34501DE36", "reason": "check_digits" },
+    { "input": "00000000000000", "reason": "repeated" },
+    { "input": "12ABC34501DEAB", "reason": "shape", "note": "os dois dígitos verificadores são sempre numéricos" },
+    { "input": "1122233300018", "reason": "shape", "note": "13 caracteres" },
+    { "input": "112223330001811", "reason": "shape", "note": "15 caracteres" },
+    { "input": "11_222_333/0001-81", "reason": "shape", "note": "separador não aceito" },
+    { "input": "12ÁBC34501DE35", "reason": "shape", "note": "letra acentuada" },
+    { "input": "", "reason": "shape" }
+  ]
+}

@@ -451,6 +451,7 @@ export class AgencySettingsController {
       ctx.tenantId,
       ctx.workspaceId,
       dto,
+      { userId: ctx.userId ?? '', role: ctx.role },
     );
   }
 

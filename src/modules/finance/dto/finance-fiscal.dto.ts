@@ -1,4 +1,6 @@
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsEnum,
   IsInt,
@@ -6,6 +8,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Min,
 } from 'class-validator';
@@ -63,10 +66,18 @@ export class UpdateFinanceFiscalProfileDto {
   @Min(1)
   nextBatchNumber?: number | null;
 
+  /** Main CNAE. */
   @IsOptional()
   @IsString()
   @MaxLength(20)
   cnae?: string | null;
+
+  /** F0.5-A (FIS-CNAE): secondary CNAEs, 7 digits each. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(99)
+  @Matches(/^\d{7}$/, { each: true })
+  secondaryCnaes?: string[];
 
   @IsOptional()
   @IsString()

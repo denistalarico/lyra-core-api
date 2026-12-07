@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { findSecretPaths } from '../../../common/security/secret-fields';
 import { UpdateFinanceFiscalProfileDto } from '../dto';
 import { FinanceFiscalProfile } from '../entities';
 import { FinanceRequestContext } from './finance-context';
@@ -21,6 +22,15 @@ export class FinanceFiscalService {
     dto: UpdateFinanceFiscalProfileDto,
   ) {
     const scope = { tenantId: ctx.tenantId, workspaceId: ctx.workspaceId };
+    // F0.5-A (SEC-F8): free configuration is clear jsonb; refuse secrets.
+    const secrets = [
+      ...findSecretPaths(dto.providerConfig, 'providerConfig'),
+      ...findSecretPaths(dto.metadata, 'metadata'),
+    ];
+    if (secrets.length)
+      throw new BadRequestException(
+        `Credenciais e certificados não podem ser gravados em configuração livre (${secrets.slice(0, 5).join(', ')}).`,
+      );
     await this.fiscalProfilesRepo.upsert(
       {
         ...scope,

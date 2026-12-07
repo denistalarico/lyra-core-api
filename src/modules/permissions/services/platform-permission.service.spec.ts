@@ -532,7 +532,7 @@ describe('PlatformPermissionService', () => {
     expect(access.leadflow).toBe('member');
   });
 
-  it('gives Admin everything except deleting the account', async () => {
+  it('gives Admin everything except deleting the account and fiscal (D-F0-04)', async () => {
     const { service } = createService();
     const permissions = await service.getEffectivePermissions({
       tenantId: 'tenant-1',
@@ -544,12 +544,43 @@ describe('PlatformPermissionService', () => {
     expect(permissions.has('agency.settings.billing.manage.owner_only')).toBe(
       true,
     );
+    // F0.5-A (FIS-PERM): the certificate and the fiscal profile stay with the Owner.
     expect(permissions.has('agency.finance.fiscal.manage.owner_only')).toBe(
-      true,
+      false,
     );
     expect(
       permissions.has('agency.settings.danger_zone.manage.owner_only'),
     ).toBe(false);
+  });
+
+  it('keeps the fiscal permission with the Owner only (F0.5-A, FIS-PERM)', async () => {
+    const { service } = createService();
+    for (const role of [
+      PlatformRoleKey.Admin,
+      PlatformRoleKey.Manager,
+      PlatformRoleKey.Member,
+    ]) {
+      const context = {
+        tenantId: 'tenant-1',
+        workspaceId: 'workspace-1',
+        userId: `${role}-1`,
+        role,
+      };
+      await expect(
+        service.can(context, 'agency.finance.fiscal.manage.owner_only'),
+      ).resolves.toBe(false);
+    }
+    await expect(
+      service.can(
+        {
+          tenantId: 'tenant-1',
+          workspaceId: 'workspace-1',
+          userId: 'owner-1',
+          role: PlatformRoleKey.Owner,
+        },
+        'agency.finance.fiscal.manage.owner_only',
+      ),
+    ).resolves.toBe(true);
   });
 
   describe('listAuthorizedManagedClients', () => {

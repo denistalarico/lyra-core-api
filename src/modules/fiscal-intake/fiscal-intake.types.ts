@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { isValidCnpj, normalizeCnpj } from '../../common/documents/cnpj';
 
 /**
  * Forms addon F5 — accountant fiscal intake (§8.2). The schema is fixed (not
@@ -105,6 +106,13 @@ export type FiscalCertificateMeta = {
 
 export const FISCAL_CERTIFICATE_MAX_BYTES = 50 * 1024;
 export const FISCAL_INTAKE_MAX_ATTEMPTS = 30;
+/** CNAE fiscal: one main code plus up to 99 secondary codes. */
+export const FISCAL_MAX_SECONDARY_CNAES = 99;
+/**
+ * F0.5-A (FIS-INTAKE): a submission nobody reviews in this many days is
+ * closed as `expired` and its certificate and password ciphertext are purged.
+ */
+export const FISCAL_INTAKE_REVIEW_DAYS = 30;
 export const FISCAL_INTAKE_DEFAULT_DAYS = 7;
 export const FISCAL_CERTIFICATE_ALERT_DAYS = [30, 7] as const;
 
@@ -114,25 +122,6 @@ export function onlyDigits(value: unknown): string {
   return typeof value === 'string' || typeof value === 'number'
     ? String(value).replace(/\D/g, '')
     : '';
-}
-
-/** CNPJ with valid check digits (numeric CNPJ; the 2026 alphanumeric one is not issued yet). */
-export function isValidCnpj(value: string): boolean {
-  const cnpj = onlyDigits(value);
-  if (cnpj.length !== 14 || /^(\d)\1{13}$/.test(cnpj)) return false;
-  const digit = (base: string) => {
-    let weight = base.length - 7;
-    let sum = 0;
-    for (const char of base) {
-      sum += Number(char) * weight;
-      weight = weight === 2 ? 9 : weight - 1;
-    }
-    const rest = sum % 11;
-    return rest < 2 ? 0 : 11 - rest;
-  };
-  const first = digit(cnpj.slice(0, 12));
-  const second = digit(cnpj.slice(0, 12) + String(first));
-  return cnpj.endsWith(`${first}${second}`);
 }
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -246,22 +235,31 @@ export function parseFiscalIntakeData(input: unknown): FiscalIntakeData {
   const accountant = r.obj(root.accountant, 'Contador');
   const confirmation = r.obj(root.confirmation, 'Confirmação');
 
-  const cnpj = r.digits(company.cnpj, 'CNPJ', [14], true) ?? '';
-  if (cnpj && !isValidCnpj(cnpj))
+  // F0.5-A (FIS-CNPJ): numeric or alphanumeric, stored in the canonical form.
+  const cnpj = normalizeCnpj(company.cnpj) ?? '';
+  if (!cnpj)
+    r.errors.push(
+      company.cnpj ? 'CNPJ: formato inválido.' : 'CNPJ: obrigatório.',
+    );
+  else if (!isValidCnpj(cnpj))
     r.errors.push('CNPJ: dígitos verificadores inválidos.');
 
   const mainCnae = normalizeCnae(taxation.mainCnae);
   if (!mainCnae) r.errors.push('CNAE principal: informe os 7 dígitos.');
+  // F0.5-A (FIS-CNAE): every secondary CNAE is kept (the Receita allows 99);
+  // an invalid one is an error instead of being silently dropped.
   const secondaryRaw = Array.isArray(taxation.secondaryCnaes)
     ? taxation.secondaryCnaes
     : [];
+  if (secondaryRaw.length > FISCAL_MAX_SECONDARY_CNAES)
+    r.errors.push(
+      `CNAEs secundários: até ${FISCAL_MAX_SECONDARY_CNAES} códigos.`,
+    );
+  const secondaryNormalized = secondaryRaw.map(normalizeCnae);
+  if (secondaryNormalized.some((c) => !c))
+    r.errors.push('CNAEs secundários: informe 7 dígitos em cada código.');
   const secondaryCnaes = [
-    ...new Set(
-      secondaryRaw
-        .slice(0, 40)
-        .map(normalizeCnae)
-        .filter((c): c is string => Boolean(c)),
-    ),
+    ...new Set(secondaryNormalized.filter((c): c is string => Boolean(c))),
   ].filter((c) => c !== mainCnae);
 
   const servicesRaw = Array.isArray(root.services)

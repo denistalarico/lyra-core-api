@@ -91,7 +91,10 @@ function setup() {
         addSelect: () => qb,
         where: () => qb,
         setLock: () => qb,
+        select: () => qb,
+        take: () => qb,
         getOne: () => Promise.resolve(store.request),
+        getMany: () => Promise.resolve([]),
       };
       return qb;
     }),
@@ -246,6 +249,8 @@ describe('FiscalIntakeService (F5)', () => {
     expect(r.certificatePasswordEncrypted).toMatch(/^v1:/);
     expect(JSON.stringify(r)).not.toContain('senha-do-a1');
     expect(JSON.stringify(r)).not.toContain('portal-123');
+    // F0.5-A (FIS-INTAKE): the municipal portal password is never stored.
+    expect(r.municipalPortalPasswordEncrypted).toBeNull();
     expect(
       audit.save.mock.calls.map(
         (c) => (c as unknown as [{ action: string }])[0].action,
@@ -332,7 +337,9 @@ describe('FiscalIntakeService (F5)', () => {
     const p = store.profile!;
     expect(p.brazilTaxRegime).toBe(FinanceBrazilTaxRegime.NormalLucroPresumido);
     expect(p.isSimplesNacional).toBe(false);
-    expect(p.cnae).toBe('7311400,7319002');
+    expect(p.cnae).toBe('7311400');
+    expect(p.secondaryCnaes).toEqual(['7319002']);
+    expect(p.municipalPortalPasswordEncrypted).toBeUndefined();
     expect(p).toMatchObject({
       cityServiceCode: '17.06',
       issRate: '5',
@@ -357,6 +364,105 @@ describe('FiscalIntakeService (F5)', () => {
       certificateEncrypted: null,
       certificatePasswordEncrypted: null,
     });
+    await expect(service.approve(CTX, 'r1')).rejects.toThrow(
+      'aguardando revisão',
+    );
+  });
+
+  it('F0.5-A: approves MEI with an alphanumeric CNPJ and many CNAEs, without reclassifying', async () => {
+    const { service, store } = setup();
+    const { token } = await service.createRequest(CTX, {});
+    const secondaryCnaes = [
+      '7319002',
+      '7319003',
+      '7319004',
+      '7319099',
+      '6201501',
+      '6202300',
+    ];
+    const pfx = buildTestPfx({ password: 'a', cnpj: '12ABC34501DE35' });
+    await service.submitPublic(
+      token,
+      {
+        data: JSON.stringify({
+          ...DATA,
+          company: { ...DATA.company, cnpj: '12.abc.345/01de-35' },
+          taxation: { regime: 'mei', mainCnae: '7311400', secondaryCnaes },
+        }),
+        certificatePassword: 'a',
+      },
+      { buffer: pfx, size: pfx.length },
+    );
+    expect(store.request?.certificateMeta?.cnpj).toBe('12ABC34501DE35');
+    await expect(service.publicView(token)).resolves.toMatchObject({
+      summary: { cnpj: '12.***.***/01DE-35' },
+    });
+
+    await service.approve(CTX, 'r1');
+
+    const p = store.profile!;
+    expect(p.brazilTaxRegime).toBe(FinanceBrazilTaxRegime.Mei);
+    expect(p.isSimplesNacional).toBe(true);
+    expect(p.cnae).toBe('7311400');
+    expect(p.secondaryCnaes).toEqual(secondaryCnaes);
+  });
+
+  it('F0.5-A: purges abandoned credentials and leaves an audit row', async () => {
+    const { service, store, requests, profiles, audit } = setup();
+    const { token } = await service.createRequest(CTX, {});
+    const pfx = buildTestPfx({ password: 'a' });
+    await service.submitPublic(
+      token,
+      { data: JSON.stringify(DATA), certificatePassword: 'a' },
+      { buffer: pfx, size: pfx.length },
+    );
+    const now = new Date('2027-01-31T03:30:00Z');
+    store.request!.submittedAt = new Date('2026-12-01T00:00:00Z');
+    const profileQb = {
+      select: () => profileQb,
+      where: () => profileQb,
+      take: () => profileQb,
+      getMany: () =>
+        Promise.resolve([{ id: 'p1', tenantId: 't1', workspaceId: 'w1' }]),
+    };
+    profiles.createQueryBuilder.mockReturnValue(profileQb);
+
+    const out = await service.purgeAbandonedCredentials(now);
+
+    expect(out).toEqual({ expired: 1, requests: 0, profiles: 1 });
+    const findArg = (
+      requests.find.mock.calls.at(-1) as unknown as [
+        { where: { status: string; submittedAt: { value: Date } } },
+      ]
+    )[0];
+    expect(findArg.where.status).toBe('submitted');
+    expect(findArg.where.submittedAt.value.toISOString()).toBe(
+      '2027-01-01T03:30:00.000Z',
+    );
+    expect(store.request).toMatchObject({
+      status: 'expired',
+      certificateEncrypted: null,
+      certificatePasswordEncrypted: null,
+      municipalPortalPasswordEncrypted: null,
+    });
+    expect(store.request?.certificateMeta).not.toBeNull();
+    expect(profiles.update).toHaveBeenCalledWith(
+      { id: 'p1' },
+      { municipalPortalPasswordEncrypted: null },
+    );
+    const purged = audit.save.mock.calls
+      .map(
+        (c) =>
+          (
+            c as unknown as [{ action: string; details: { reason: string } }]
+          )[0],
+      )
+      .filter((e) => e.action === 'intake_credentials_purged')
+      .map((e) => e.details.reason);
+    expect(purged).toEqual([
+      'review_timeout',
+      'municipal_portal_password_retired',
+    ]);
     await expect(service.approve(CTX, 'r1')).rejects.toThrow(
       'aguardando revisão',
     );

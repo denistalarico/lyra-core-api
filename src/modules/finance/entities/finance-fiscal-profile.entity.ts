@@ -63,8 +63,13 @@ export class FinanceFiscalProfile {
   @Column({ name: 'next_batch_number', type: 'integer', nullable: true })
   nextBatchNumber!: number | null;
 
+  /** Main CNAE (7 digits). */
   @Column({ name: 'cnae', type: 'varchar', length: 20, nullable: true })
   cnae!: string | null;
+
+  /** F0.5-A (FIS-CNAE): every secondary CNAE (7 digits each), no truncation. */
+  @Column({ name: 'secondary_cnaes', type: 'jsonb', default: () => "'[]'::jsonb" })
+  secondaryCnaes!: string[];
 
   @Column({ name: 'city_service_code', type: 'varchar', length: 80, nullable: true })
   cityServiceCode!: string | null;

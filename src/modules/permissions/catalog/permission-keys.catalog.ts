@@ -235,7 +235,10 @@ const RAW_PERMISSIONS: RawPermission[] = [
   ['agency.finance.reports.view.finance_or_owner', ALL_ROLES],
   ['agency.finance.profitability.view.finance_or_owner', ADMIN_UP],
   ['agency.finance.settings.manage.admin_or_owner', ADMIN_UP],
-  ['agency.finance.fiscal.manage.owner_only', ADMIN_UP, true],
+  // F0.5-A (FIS-PERM, D-F0-04): fiscal stays with the Owner, as the role
+  // matrix says (Admin "sem controlar billing, fiscal"). The view/issue/
+  // cancel/configure split arrives with the fiscal module (F1).
+  ['agency.finance.fiscal.manage.owner_only', OWNER_ONLY, true],
   ['agency.finance.billing.manage.owner_only', ADMIN_UP, true],
 
   // 9.9 Team

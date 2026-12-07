@@ -10,7 +10,8 @@ import {
 import { Cron } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { createHash, randomBytes } from 'crypto';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, LessThan, Repository } from 'typeorm';
+import { maskCnpj, parseCnpj } from '../../common/documents/cnpj';
 import { AgencyWorkspaceUserEntity } from '../agency/entities/agency-settings.entities';
 import { AgencySettingsService } from '../agency/agency-settings.service';
 import { emailFrontendUrl } from '../email/email-frontend-url';
@@ -42,11 +43,11 @@ import {
 import {
   FISCAL_INTAKE_DEFAULT_DAYS,
   FISCAL_INTAKE_MAX_ATTEMPTS,
+  FISCAL_INTAKE_REVIEW_DAYS,
   type FiscalCertificateMeta,
   type FiscalIntakeData,
   type FiscalIntakeScope,
   type FiscalIntakeStatus,
-  onlyDigits,
   parseFiscalIntakeData,
 } from './fiscal-intake.types';
 
@@ -79,13 +80,6 @@ function effectiveStatus(
     : request.status;
 }
 
-function maskCnpj(cnpj: string | null | undefined) {
-  const digits = onlyDigits(cnpj);
-  return digits.length === 14
-    ? `${digits.slice(0, 2)}.***.***/${digits.slice(8, 12)}-${digits.slice(12)}`
-    : null;
-}
-
 function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
@@ -94,7 +88,8 @@ const REGIME_TO_PROFILE: Record<
   FiscalIntakeData['taxation']['regime'],
   FinanceBrazilTaxRegime
 > = {
-  mei: FinanceBrazilTaxRegime.SimplesNacional,
+  // F0.5-A (FIS-MEI): MEI stays MEI; the national layout tells them apart.
+  mei: FinanceBrazilTaxRegime.Mei,
   simples_nacional: FinanceBrazilTaxRegime.SimplesNacional,
   lucro_presumido: FinanceBrazilTaxRegime.NormalLucroPresumido,
   lucro_real: FinanceBrazilTaxRegime.NormalLucroReal,
@@ -121,9 +116,9 @@ export function applyIntakeToProfile(
     data.taxation.regime === 'simples_nacional';
   profile.hasSpecialTaxRegime = Boolean(data.taxation.specialRegime);
   profile.specialTaxRegimeCode = data.taxation.specialRegime;
-  profile.cnae = [data.taxation.mainCnae, ...data.taxation.secondaryCnaes].join(
-    ',',
-  );
+  // F0.5-A (FIS-CNAE): main code in `cnae`, every secondary one apart.
+  profile.cnae = data.taxation.mainCnae;
+  profile.secondaryCnaes = [...data.taxation.secondaryCnaes];
   profile.nfseSeries = data.issuance.series;
   profile.nextRpsNumber = data.issuance.nextNumber;
   if (service) {
@@ -332,9 +327,9 @@ export class FiscalIntakeService {
         profile.certificateObjectKey = null;
         profile.certificateAlertLevel = null;
       }
-      if (request.municipalPortalPasswordEncrypted)
-        profile.municipalPortalPasswordEncrypted =
-          request.municipalPortalPasswordEncrypted;
+      // F0.5-A (FIS-INTAKE): the national flow does not use the municipal
+      // portal password; an old submission that still carries one is wiped
+      // below together with the certificate ciphertext.
       profile.intakeApprovedAt = new Date();
       profile.intakeApprovedByUserId = ctx.userId;
       await repo.save(profile);
@@ -460,7 +455,7 @@ export class FiscalIntakeService {
       request.scope === 'certificate'
         ? await this.profileCnpj(request)
         : cnpj
-          ? onlyDigits(cnpj)
+          ? parseCnpj(cnpj)
           : null;
     return { meta: assertCertificateAcceptable(inspection, expected) };
   }
@@ -470,6 +465,7 @@ export class FiscalIntakeService {
     body: {
       data?: string;
       certificatePassword?: string;
+      /** Ignored since F0.5-A (FIS-INTAKE): never stored. */
       portalPassword?: string;
     },
     file: UploadedCertificate | undefined,
@@ -490,10 +486,9 @@ export class FiscalIntakeService {
 
     if (request.scope === 'certificate' && !file)
       throw new BadRequestException('Envie o novo certificado A1.');
-    const needsKey = Boolean(file) || Boolean(body.portalPassword?.trim());
-    if (needsKey && !this.crypto.isAvailable())
+    if (file && !this.crypto.isAvailable())
       throw new BadRequestException(
-        'O envio de certificado e senhas está desativado no momento. Envie os dados sem eles.',
+        'O envio de certificado está desativado no momento. Envie os dados sem ele.',
       );
 
     let certificate: {
@@ -519,11 +514,6 @@ export class FiscalIntakeService {
         password: this.crypto.encryptText(password),
       };
     }
-    const portalPassword =
-      body.portalPassword?.trim() && request.scope === 'full'
-        ? this.crypto.encryptText(body.portalPassword.trim())
-        : null;
-
     const result = await this.requests.update(
       { id: request.id, status: 'open' },
       {
@@ -534,7 +524,7 @@ export class FiscalIntakeService {
         certificatePasswordEncrypted: certificate?.password ?? null,
         certificateKeyVersion: certificate?.keyVersion ?? null,
         certificateMeta: certificate?.meta ?? null,
-        municipalPortalPasswordEncrypted: portalPassword,
+        municipalPortalPasswordEncrypted: null,
       },
     );
     if (!result.affected)
@@ -614,6 +604,113 @@ export class FiscalIntakeService {
     }
   }
 
+  // ── Abandoned credentials (F0.5-A, FIS-INTAKE) ───────────────────────────
+
+  /**
+   * Ciphertext nobody will use is erased:
+   * 1. a submission not reviewed in FISCAL_INTAKE_REVIEW_DAYS closes as
+   *    `expired` and loses its certificate and passwords;
+   * 2. a closed request that still holds any ciphertext (older code paths)
+   *    and every stored municipal portal password, which the national flow
+   *    does not use, are wiped.
+   * Only ciphertext and the municipal password go; the data, the certificate
+   * metadata and the audit trail stay. Every purge leaves an audit row.
+   */
+  @Cron('0 30 3 * * *', { name: 'fiscal-intake-credential-purge' })
+  async purgeAbandonedCredentials(now = new Date()) {
+    const wiped = {
+      certificateEncrypted: null,
+      certificatePasswordEncrypted: null,
+      municipalPortalPasswordEncrypted: null,
+    };
+    const stale = await this.requests.find({
+      where: {
+        status: 'submitted',
+        submittedAt: LessThan(
+          new Date(now.getTime() - FISCAL_INTAKE_REVIEW_DAYS * DAY_MS),
+        ),
+      },
+      take: 500,
+    });
+    let expired = 0;
+    for (const request of stale) {
+      const result = await this.requests.update(
+        { id: request.id, status: 'submitted' },
+        { status: 'expired', ...wiped },
+      );
+      if (!result.affected) continue;
+      expired += 1;
+      await this.record(
+        { ...request, userId: null },
+        'intake_credentials_purged',
+        'system',
+        request.id,
+        {
+          reason: 'review_timeout',
+          withCertificate: Boolean(request.certificateMeta),
+        },
+      );
+    }
+
+    const orphans = await this.requests
+      .createQueryBuilder('r')
+      .select(['r.id', 'r.tenantId', 'r.workspaceId', 'r.status'])
+      .where(
+        `(r.status <> 'submitted' AND (r.certificate_encrypted IS NOT NULL
+            OR r.certificate_password_encrypted IS NOT NULL))
+          OR r.municipal_portal_password_encrypted IS NOT NULL`,
+      )
+      .take(500)
+      .getMany();
+    for (const request of orphans) {
+      await this.requests.update(
+        { id: request.id },
+        request.status === 'submitted'
+          ? { municipalPortalPasswordEncrypted: null }
+          : wiped,
+      );
+      await this.record(
+        { ...request, userId: null },
+        'intake_credentials_purged',
+        'system',
+        request.id,
+        {
+          reason:
+            request.status === 'submitted'
+              ? 'municipal_portal_password_retired'
+              : 'closed_request',
+        },
+      );
+    }
+
+    const profiles = await this.profiles
+      .createQueryBuilder('p')
+      .select(['p.id', 'p.tenantId', 'p.workspaceId'])
+      .where('p.municipal_portal_password_encrypted IS NOT NULL')
+      .take(500)
+      .getMany();
+    for (const profile of profiles) {
+      await this.profiles.update(
+        { id: profile.id },
+        { municipalPortalPasswordEncrypted: null },
+      );
+      await this.record(
+        { ...profile, userId: null },
+        'intake_credentials_purged',
+        'system',
+        null,
+        { reason: 'municipal_portal_password_retired' },
+      );
+    }
+
+    const total = expired + orphans.length + profiles.length;
+    if (total)
+      this.logger.log(
+        `Fiscal credential purge: ${expired} expired submission(s), ${orphans.length} request(s), ${profiles.length} profile(s).`,
+      );
+    return { expired, requests: orphans.length, profiles: profiles.length };
+  }
+
   // ── Internals ────────────────────────────────────────────────────────────
 
   private toAgencyView(request: FiscalIntakeRequestEntity) {
@@ -682,15 +779,14 @@ export class FiscalIntakeService {
     const company = (profile?.companyData?.['company'] ?? null) as {
       cnpj?: string;
     } | null;
-    const approved = onlyDigits(company?.cnpj);
+    const approved = parseCnpj(company?.cnpj);
     if (approved) return approved;
     // Before any approved intake: the CNPJ of Settings > Company, when it is one.
     const settings = await this.settings.getCompany(
       request.tenantId,
       request.workspaceId,
     );
-    const taxId = onlyDigits(settings.taxId);
-    return taxId.length === 14 ? taxId : null;
+    return parseCnpj(settings.taxId);
   }
 
   private async loadWithSecrets(

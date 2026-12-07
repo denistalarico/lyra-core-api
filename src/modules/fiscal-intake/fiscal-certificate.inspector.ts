@@ -1,16 +1,19 @@
 import { BadRequestException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import * as forge from 'node-forge';
+import { normalizeCnpj, sameCnpj } from '../../common/documents/cnpj';
 import {
   FISCAL_CERTIFICATE_MAX_BYTES,
   type FiscalCertificateMeta,
-  onlyDigits,
 } from './fiscal-intake.types';
 
 /** ICP-Brasil otherName in subjectAltName that carries the company's CNPJ. */
 export const ICP_BRASIL_CNPJ_OID = '2.16.76.1.3.3';
 
 type Inspection = { meta: FiscalCertificateMeta; icpBrasil: boolean };
+
+/** `NAME:CNPJ` at the end of the subject CN (numeric or alphanumeric CNPJ). */
+const CN_CNPJ = /:([0-9A-Za-z]{12}\d{2})\s*$/;
 
 function attr(
   cert: forge.pki.Certificate,
@@ -51,8 +54,12 @@ export function cnpjFromSubjectAltName(
       if (typeof oidNode.value !== 'string') continue;
       if (forge.asn1.derToOid(oidNode.value) !== ICP_BRASIL_CNPJ_OID) continue;
       const inner = Array.isArray(wrapped.value) ? wrapped.value[0] : wrapped;
-      const digits = onlyDigits(asn1Bytes(inner));
-      if (digits.length >= 14) return digits.slice(0, 14);
+      // F0.5-A (FIS-CNPJ): the 2026 CNPJ carries letters; keep [0-9A-Z].
+      const compact = asn1Bytes(inner)
+        .toUpperCase()
+        .replace(/[^0-9A-Z]/g, '');
+      const cnpj = normalizeCnpj(compact.slice(0, 14));
+      if (cnpj) return cnpj;
     }
   } catch {
     return null;
@@ -143,13 +150,13 @@ export function inspectCertificate(
   ];
   const cnpj =
     cnpjFromSubjectAltName(leaf) ??
-    /:(\d{14})\s*$/.exec(subjectCn)?.[1] ??
+    normalizeCnpj(CN_CNPJ.exec(subjectCn)?.[1]) ??
     null;
 
   return {
     icpBrasil: organizations.some((o) => /icp-brasil/i.test(o)),
     meta: {
-      holder: subjectCn.replace(/:\d{14}\s*$/, '').trim() || subjectCn,
+      holder: subjectCn.replace(CN_CNPJ, '').trim() || subjectCn,
       cnpj,
       issuer:
         attr(leaf, 'issuer', 'CN')[0] ?? attr(leaf, 'issuer', 'O')[0] ?? '',
@@ -180,7 +187,8 @@ export function assertCertificateAcceptable(
     throw new BadRequestException(
       'Envie um certificado ICP-Brasil do tipo e-CNPJ (A1).',
     );
-  if (expectedCnpj && meta.cnpj !== onlyDigits(expectedCnpj))
+  // Same canonical form on both sides (F0.5-A, FIS-CNPJ).
+  if (expectedCnpj && !sameCnpj(meta.cnpj, expectedCnpj))
     throw new BadRequestException(
       'O CNPJ do certificado é diferente do CNPJ informado.',
     );

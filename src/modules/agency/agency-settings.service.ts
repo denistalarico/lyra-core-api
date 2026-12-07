@@ -1086,6 +1086,7 @@ export class AgencySettingsService {
     tenantId: string,
     workspaceId: string,
     dto: PatchAgencyFinanceDto,
+    actor: { userId: string; role?: string },
   ) {
     const scope = { tenantId, workspaceId };
     const periodYear = new Date().getUTCFullYear();
@@ -1117,6 +1118,30 @@ export class AgencySettingsService {
         'Informe país, moeda e prazo de pagamento válidos.',
       );
     }
+    // F0.5-A (FIS-PERM): this route is open to the Admin (billing); the tax
+    // regime belongs to the fiscal profile, which stays with the Owner.
+    if (fiscalRegime) {
+      const current = await this.financeRepo.manager.findOneBy(
+        FinanceFiscalProfile,
+        scope,
+      );
+      if (
+        (current?.brazilTaxRegime ?? FinanceBrazilTaxRegime.None) !==
+          fiscalRegime &&
+        !(await this.platformPermissionService.can(
+          {
+            tenantId,
+            workspaceId,
+            userId: actor.userId,
+            role: actor.role ?? '',
+          },
+          'agency.finance.fiscal.manage.owner_only',
+        ))
+      )
+        throw new ForbiddenException(
+          'Só o Owner altera o regime tributário do perfil fiscal.',
+        );
+    }
 
     await this.financeRepo.manager.transaction(async (manager) => {
       await manager.upsert(
@@ -1138,6 +1163,7 @@ export class AgencySettingsService {
             ? {
                 brazilTaxRegime: fiscalRegime,
                 isSimplesNacional:
+                  fiscalRegime === FinanceBrazilTaxRegime.Mei ||
                   fiscalRegime === FinanceBrazilTaxRegime.SimplesNacional ||
                   fiscalRegime === FinanceBrazilTaxRegime.SimplesNacionalExcess,
               }
