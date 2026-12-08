@@ -227,6 +227,45 @@ describe('FiscalIntakeService (F5)', () => {
     ).rejects.toThrow('FISCAL_CERT_ENCRYPTION_KEY');
   });
 
+  it('only queries the CNAE catalog with an open full-intake token without consuming a submission attempt', async () => {
+    const { service, store, dataSource } = setup();
+    await expect(service.queryPublicCnaes('invalid', '0111-3/01')).rejects.toThrow('Link inválido');
+    const { token } = await service.createRequest(CTX, {});
+    await expect(service.queryPublicCnaes(token, '0111-3/01')).resolves.toEqual([
+      { code: '0111301', description: 'Cultivo de arroz' },
+    ]);
+    expect(dataSource.query).not.toHaveBeenCalled();
+    store.request!.expiresAt = new Date(0);
+    await expect(service.queryPublicCnaes(token, '0111301')).rejects.toThrow('expirou');
+    store.request!.expiresAt = new Date(Date.now() + 60000);
+    store.request!.scope = 'certificate';
+    await expect(service.queryPublicCnaes(token, '0111301')).rejects.toThrow('não permite editar');
+  });
+
+  it.each([{ mainCnae: '0000000' }, { secondaryCnaes: ['0000000'] }])(
+    'rejects new unknown CNAEs in a public submission (%j)',
+    async (cnaes) => {
+      const { service, store } = setup();
+      const { token } = await service.createRequest(CTX, {});
+      const data = { ...DATA, taxation: { ...DATA.taxation, ...cnaes } };
+      await expect(service.submitPublic(token, { data: JSON.stringify(data) }, undefined))
+        .rejects.toThrow('catálogo oficial');
+      expect(store.request?.status).toBe('open');
+      expect(store.request?.data).toBeUndefined();
+    },
+  );
+
+  it('keeps historical CNAEs when approving a submission received before catalog validation', async () => {
+    const { service, store } = setup();
+    const { token } = await service.createRequest(CTX, {});
+    await service.submitPublic(token, { data: JSON.stringify(DATA) }, undefined);
+    store.request!.data!.taxation.mainCnae = '0000000';
+    store.request!.data!.taxation.secondaryCnaes = ['0000001'];
+    await service.approve(CTX, 'r1');
+    expect(store.profile).toMatchObject({ cnae: '0000000', secondaryCnaes: ['0000001'] });
+    await expect(service.queryPublicCnaes(token, '0111301')).rejects.toThrow('não aceita mais envios');
+  });
+
   it('accepts the submission, stores only ciphertext and locks the link', async () => {
     const { service, store, audit, notifications } = setup();
     const { token } = await service.createRequest(CTX, {});

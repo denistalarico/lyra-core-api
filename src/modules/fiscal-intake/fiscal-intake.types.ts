@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { MAX_SECONDARY_CNAES, normalizeCnae } from '../../common/cnae/cnae-catalog';
 import { isValidCnpj, normalizeCnpj } from '../../common/documents/cnpj';
 
 /**
@@ -107,7 +108,7 @@ export type FiscalCertificateMeta = {
 export const FISCAL_CERTIFICATE_MAX_BYTES = 50 * 1024;
 export const FISCAL_INTAKE_MAX_ATTEMPTS = 30;
 /** CNAE fiscal: one main code plus up to 99 secondary codes. */
-export const FISCAL_MAX_SECONDARY_CNAES = 99;
+export const FISCAL_MAX_SECONDARY_CNAES = MAX_SECONDARY_CNAES;
 /**
  * F0.5-A (FIS-INTAKE): a submission nobody reviews in this many days is
  * closed as `expired` and its certificate and password ciphertext are purged.
@@ -200,9 +201,8 @@ class Reader {
   }
 }
 
-function normalizeCnae(value: unknown): string | null {
-  const digits = onlyDigits(value);
-  return digits.length === 7 ? digits : null;
+function parseCnae(value: unknown) {
+  return normalizeCnae(typeof value === 'number' ? String(value) : value);
 }
 
 function normalizeRate(reader: Reader, value: unknown, label: string): string {
@@ -244,7 +244,7 @@ export function parseFiscalIntakeData(input: unknown): FiscalIntakeData {
   else if (!isValidCnpj(cnpj))
     r.errors.push('CNPJ: dígitos verificadores inválidos.');
 
-  const mainCnae = normalizeCnae(taxation.mainCnae);
+  const mainCnae = parseCnae(taxation.mainCnae);
   if (!mainCnae) r.errors.push('CNAE principal: informe os 7 dígitos.');
   // F0.5-A (FIS-CNAE): every secondary CNAE is kept (the Receita allows 99);
   // an invalid one is an error instead of being silently dropped.
@@ -255,7 +255,7 @@ export function parseFiscalIntakeData(input: unknown): FiscalIntakeData {
     r.errors.push(
       `CNAEs secundários: até ${FISCAL_MAX_SECONDARY_CNAES} códigos.`,
     );
-  const secondaryNormalized = secondaryRaw.map(normalizeCnae);
+  const secondaryNormalized = secondaryRaw.map(parseCnae);
   if (secondaryNormalized.some((c) => !c))
     r.errors.push('CNAEs secundários: informe 7 dígitos em cada código.');
   const secondaryCnaes = [

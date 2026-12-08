@@ -8,7 +8,6 @@ import {
   IsObject,
   IsOptional,
   IsString,
-  Matches,
   MaxLength,
   Min,
 } from 'class-validator';
@@ -76,7 +75,8 @@ export class UpdateFinanceFiscalProfileDto {
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(99)
-  @Matches(/^\d{7}$/, { each: true })
+  @IsString({ each: true })
+  @MaxLength(20, { each: true })
   secondaryCnaes?: string[];
 
   @IsOptional()

@@ -7,6 +7,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Req,
   UploadedFile,
   UseGuards,
@@ -15,6 +16,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Request } from 'express';
 import { memoryStorage } from 'multer';
+import { queryCnaeCatalog } from '../../common/cnae/cnae-catalog';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { getFinanceContext } from '../finance/services/finance-context';
 import { PermissionsGuard, RequirePermission } from '../permissions';
@@ -40,6 +42,16 @@ export class FiscalIntakeController {
   @RequirePermission(FISCAL_MANAGE_PERMISSION)
   overview(@Req() req: Request) {
     return this.intake.overview(getFinanceContext(req));
+  }
+
+  @Get('cnaes')
+  @RequirePermission(FISCAL_MANAGE_PERMISSION)
+  listCnaes(
+    @Query('q') q?: string,
+    @Query('codes') codes?: string,
+    @Query('exclude') exclude?: string,
+  ) {
+    return queryCnaeCatalog(q, codes, exclude);
   }
 
   @Post('requests')
@@ -95,6 +107,17 @@ export class PublicFiscalIntakeController {
   @Header('Cache-Control', 'no-store')
   view(@Param('token') token: string) {
     return this.intake.publicView(token);
+  }
+
+  @Get(':token/cnaes')
+  @Header('Cache-Control', 'no-store')
+  listCnaes(
+    @Param('token') token: string,
+    @Query('q') q?: string,
+    @Query('codes') codes?: string,
+    @Query('exclude') exclude?: string,
+  ) {
+    return this.intake.queryPublicCnaes(token, q, codes, exclude);
   }
 
   @Post(':token/certificate/inspect')

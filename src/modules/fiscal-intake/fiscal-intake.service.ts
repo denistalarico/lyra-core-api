@@ -11,6 +11,7 @@ import { Cron } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { createHash, randomBytes } from 'crypto';
 import { DataSource, EntityManager, LessThan, Repository } from 'typeorm';
+import { queryCnaeCatalog, requireOfficialCnae } from '../../common/cnae/cnae-catalog';
 import { maskCnpj, parseCnpj } from '../../common/documents/cnpj';
 import { AgencyWorkspaceUserEntity } from '../agency/entities/agency-settings.entities';
 import { AgencySettingsService } from '../agency/agency-settings.service';
@@ -305,6 +306,7 @@ export class FiscalIntakeService {
       const profile =
         (await repo.findOne({
           where: { tenantId: ctx.tenantId, workspaceId: ctx.workspaceId },
+          lock: { mode: 'pessimistic_write' },
         })) ??
         repo.create({
           tenantId: ctx.tenantId,
@@ -437,6 +439,13 @@ export class FiscalIntakeService {
     return base;
   }
 
+  async queryPublicCnaes(token: string, q?: unknown, codes?: unknown, exclude?: unknown) {
+    const request = await this.openRequest(token);
+    if (request.scope !== 'full')
+      throw new NotFoundException('Este link não permite editar atividades fiscais.');
+    return queryCnaeCatalog(q, codes, exclude);
+  }
+
   async inspectPublic(
     token: string,
     file: UploadedCertificate | undefined,
@@ -482,6 +491,8 @@ export class FiscalIntakeService {
         throw new BadRequestException('Dados do formulário inválidos.');
       }
       data = parseFiscalIntakeData(raw);
+      requireOfficialCnae(data.taxation.mainCnae);
+      data.taxation.secondaryCnaes.forEach(requireOfficialCnae);
     }
 
     if (request.scope === 'certificate' && !file)
