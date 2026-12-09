@@ -28,6 +28,7 @@ import { MetaAdsSystemUserService } from './services/meta-ads-system-user.servic
 import { SocialAdBreakdownConfigService } from './services/social-ad-breakdown-config.service';
 import { SocialAdBreakdownReadService } from './services/social-ad-breakdown.read.service';
 import { SocialAdCreativeThumbnailService } from './services/social-ad-creative-thumbnail.service';
+import { SocialAdBreakdownScheduler } from './services/social-ad-breakdown.scheduler';
 import { SocialAdBreakdownSyncService } from './services/social-ad-breakdown-sync.service';
 import { SocialAdBreakdownWriterService } from './services/social-ad-breakdown-writer.service';
 import { SocialAdSearchTermWriterService } from './services/social-ad-search-term-writer.service';
@@ -132,6 +133,7 @@ import { SocialIntegrationsController } from './social-integrations.controller';
     MetaAdsBreakdownReaderService,
     SocialAdBreakdownWriterService,
     SocialAdBreakdownSyncService,
+    SocialAdBreakdownScheduler,
     SocialAdBreakdownReadService,
     SocialAdCreativeThumbnailService,
     // Period reach, split the same way and for a sharper reason: the measuring
