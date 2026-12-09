@@ -43,6 +43,12 @@ describe('CORS configuration', () => {
     expect(getAdminWebOrigins({ NODE_ENV: 'production' })).toEqual([]);
   });
 
+  it('defaults the non-production Admin origin to the official port 3004', () => {
+    expect(getAdminWebOrigins({ NODE_ENV: 'development' })).toEqual([
+      'http://localhost:3004',
+    ]);
+  });
+
   it('denies an origin outside the exact allowlist', () => {
     const origin = buildCorsOptions({
       CORS_ORIGINS: 'https://agency.lyra.example',

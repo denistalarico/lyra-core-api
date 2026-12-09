@@ -1,4 +1,7 @@
 import { Injectable } from '@nestjs/common';
+import { randomBytes } from 'crypto';
+import { mkdir, writeFile } from 'fs/promises';
+import { join } from 'path';
 import * as nodemailer from 'nodemailer';
 import { ConfigService } from '@nestjs/config';
 import { renderTransactionalEmail } from './templates/transactional-email.template';
@@ -48,6 +51,14 @@ export class EmailService {
   >();
 
   constructor(private configService: ConfigService) {
+    // Capture mode is for local development only: fail the boot, not the send.
+    if (
+      this.configService.get('EMAIL_DELIVERY_MODE') === 'capture' &&
+      this.configService.get('NODE_ENV') === 'production'
+    ) {
+      throw new Error('EMAIL_DELIVERY_MODE=capture is forbidden in production');
+    }
+
     this.defaultTransporter = nodemailer.createTransport({
       host: this.configService.get('SMTP_HOST'),
       port: Number(this.configService.get('SMTP_PORT')),
@@ -102,7 +113,12 @@ export class EmailService {
       contentType?: string;
     }>;
   }): Promise<void> {
-    if (this.configService.get('EMAIL_DELIVERY_MODE') === 'disabled') {
+    const deliveryMode = this.configService.get<string>('EMAIL_DELIVERY_MODE');
+    if (deliveryMode === 'disabled') {
+      return;
+    }
+    if (deliveryMode === 'capture') {
+      await this.captureEmail(options);
       return;
     }
 
@@ -119,6 +135,50 @@ export class EmailService {
       html: options.html,
       text: options.text,
       attachments: options.attachments,
+    });
+  }
+
+  /**
+   * Development only: renders the message as an .eml file instead of sending
+   * it. Nothing leaves the machine, whatever the recipient or SMTP override.
+   * The directory must be explicit (EMAIL_CAPTURE_DIR); files hold links and
+   * codes, so they are private to the process owner and never logged.
+   */
+  private async captureEmail(options: {
+    to: string;
+    subject: string;
+    html: string;
+    text?: string;
+    attachments?: Array<{
+      filename: string;
+      content: Buffer | string;
+      contentType?: string;
+    }>;
+  }): Promise<void> {
+    if (this.configService.get('NODE_ENV') === 'production') {
+      throw new Error('EMAIL_DELIVERY_MODE=capture is forbidden in production');
+    }
+    const directory = this.configService.get<string>('EMAIL_CAPTURE_DIR');
+    if (!directory) {
+      throw new Error('EMAIL_CAPTURE_DIR is required in capture mode');
+    }
+
+    const rendered = await nodemailer
+      .createTransport({ streamTransport: true, buffer: true, newline: 'unix' })
+      .sendMail({
+        from: '"Lyra Dev" <dev@example.test>',
+        to: options.to,
+        subject: options.subject,
+        html: options.html,
+        text: options.text,
+        attachments: options.attachments,
+      });
+
+    const recipient = options.to.replace(/[^a-zA-Z0-9@._-]/g, '_').slice(0, 80);
+    const name = `${Date.now()}-${randomBytes(3).toString('hex')}-${recipient}.eml`;
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await writeFile(join(directory, name), rendered.message as Buffer, {
+      mode: 0o600,
     });
   }
 

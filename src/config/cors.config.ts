@@ -18,7 +18,7 @@ export const CORS_ALLOWED_HEADERS = [
   'x-client-id',
 ] as const;
 
-export const DEFAULT_ADMIN_WEB_ORIGIN = 'http://localhost:3002';
+export const DEFAULT_ADMIN_WEB_ORIGIN = 'http://localhost:3004';
 
 export function parseConfiguredOrigins(value?: string): string[] {
   return (value ?? '')
