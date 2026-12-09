@@ -101,6 +101,7 @@ export class SocialAdReachPeriodScheduler {
           tenantId: connection.tenantId,
           workspaceId: connection.workspaceId,
           agencyClientId: connection.agencyClientId,
+          companyContextId: connection.companyContextId,
           connectionId: connection.connectionId,
           now,
         });

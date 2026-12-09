@@ -21,6 +21,7 @@ const AUCKLAND: SocialAdSchedulableConnection = {
   tenantId: 'tenant-a',
   workspaceId: 'workspace-a',
   agencyClientId: 'client-a',
+  companyContextId: 'context-a',
   provider: 'meta_ads',
   timezone: 'Pacific/Auckland',
 };
@@ -135,7 +136,12 @@ describe('SocialAdReachPeriodScheduler', () => {
 
     // The scope a measurement is stored under comes from the connection row, not
     // from a default: a client's measurement must not land in agency scope.
-    expect(harness.prewarmed[0]).toMatchObject({ agencyClientId: 'client-a' });
+    expect(harness.prewarmed[0]).toMatchObject({
+      agencyClientId: 'client-a',
+      // Without it the credential lookup (scoped by company context) finds no
+      // row and every managed client is silently left without period reach.
+      companyContextId: 'context-a',
+    });
   });
 
   it('does not let one connection failure stop the rest', async () => {
