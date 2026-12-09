@@ -5,6 +5,9 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { SettingsCryptoService } from '../../common/crypto/settings-crypto.service';
 import { FilesModule } from '../../common/files/files.module';
 import { AgencyUserSecuritySettingsEntity } from '../agency/entities/agency-auth.entities';
+import { AgencyClient } from '../clients/entities/agency-client.entity';
+import { PlatformAccountEntity } from '../platform/entities/platform-account.entity';
+import { TenantProductEntitlementEntity } from '../platform/entities/tenant-product-entitlement.entity';
 import { EmailModule } from '../email/email.module';
 import {
   AgencyUserProfileEntity,
@@ -15,9 +18,12 @@ import { CompositeAdminIdentityGateway } from './adapters/composite-admin-identi
 import { PlatformAdminIdentityAdapter } from './adapters/platform-admin-identity.adapter';
 import { AdminIdentityGateway } from './contracts/admin-identity.gateway';
 import { AdminAccessController } from './controllers/admin-access.controller';
+import { AdminAuditEventsController } from './controllers/admin-audit-events.controller';
 import { AdminAuthController } from './controllers/admin-auth.controller';
+import { AdminCustomersController } from './controllers/admin-customers.controller';
 import { AdminInternalUsersController } from './controllers/admin-internal-users.controller';
 import { AdminInvitationsPublicController } from './controllers/admin-invitations-public.controller';
+import { AdminProductsController } from './controllers/admin-products.controller';
 import { AdminSettingsController } from './controllers/admin-settings.controller';
 import {
   PlatformAdminAuditEventEntity,
@@ -36,6 +42,9 @@ import { AdminAuthRateLimitService } from './services/admin-auth-rate-limit.serv
 import { AdminAuthTokenService } from './services/admin-auth-token.service';
 import { AdminAuthService } from './services/admin-auth.service';
 import { AdminAuditService } from './services/admin-audit.service';
+import { AdminAuditQueryService } from './services/admin-audit-query.service';
+import { AdminCustomersService } from './services/admin-customers.service';
+import { AdminProductsService } from './services/admin-products.service';
 import { AdminBootstrapService } from './services/admin-bootstrap.service';
 import { AdminIdentityService } from './services/admin-identity.service';
 import { AdminIdentityLifecycleService } from './services/admin-identity-lifecycle.service';
@@ -65,6 +74,9 @@ const AGENCY_CONNECTION = 'agency';
         AgencyUserSecuritySettingsEntity,
         AgencyWorkspaceUserEntity,
         AgencyUserProfileEntity,
+        AgencyClient,
+        PlatformAccountEntity,
+        TenantProductEntitlementEntity,
       ],
       AGENCY_CONNECTION,
     ),
@@ -75,6 +87,9 @@ const AGENCY_CONNECTION = 'agency';
     AdminInvitationsPublicController,
     AdminInternalUsersController,
     AdminSettingsController,
+    AdminCustomersController,
+    AdminProductsController,
+    AdminAuditEventsController,
   ],
   providers: [
     AgencyAdminIdentityAdapter,
@@ -88,6 +103,9 @@ const AGENCY_CONNECTION = 'agency';
     AdminIdentityLifecycleService,
     AdminAccessService,
     AdminAuditService,
+    AdminAuditQueryService,
+    AdminCustomersService,
+    AdminProductsService,
     AdminAuthTokenService,
     AdminAuthRateLimitService,
     AdminAuthService,

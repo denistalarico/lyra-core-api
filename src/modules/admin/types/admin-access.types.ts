@@ -44,13 +44,16 @@ export const PLATFORM_ADMIN_PERMISSIONS = [
   'admin.sessions.read',
   'admin.sessions.revoke',
   'admin.audit.read',
+  'admin.audit.ip.read',
+  'admin.customers.read',
+  'admin.customers.users.read',
+  'admin.products.read',
 ] as const;
 
 export type PlatformAdminPermission =
   (typeof PLATFORM_ADMIN_PERMISSIONS)[number];
 
 export const PLANNED_PLATFORM_ADMIN_NAMESPACES = [
-  'admin.customers.*',
   'admin.billing.*',
   'admin.support.*',
   'admin.communications.*',
@@ -75,8 +78,22 @@ const BASE_SPECIALIZED_PERMISSIONS = [
   'admin.internal_users.read',
 ] as const satisfies readonly PlatformAdminPermission[];
 
+const PLATFORM_READ_PERMISSIONS = [
+  'admin.customers.read',
+  'admin.products.read',
+] as const satisfies readonly PlatformAdminPermission[];
+
+/**
+ * Sensitive reads are never implied by the `.read` suffix: personal data of
+ * tenant users and the IP of audit events are granted role by role.
+ */
+const SENSITIVE_READ_PERMISSIONS: ReadonlySet<PlatformAdminPermission> =
+  new Set(['admin.customers.users.read', 'admin.audit.ip.read']);
+
 const READ_ONLY_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS.filter(
-  (permission) => permission === 'admin.access' || permission.endsWith('.read'),
+  (permission) =>
+    (permission === 'admin.access' || permission.endsWith('.read')) &&
+    !SENSITIVE_READ_PERMISSIONS.has(permission),
 );
 
 export const PLATFORM_ADMIN_ROLE_PERMISSIONS: Readonly<
@@ -88,9 +105,21 @@ export const PLATFORM_ADMIN_ROLE_PERMISSIONS: Readonly<
       permission !== 'admin.roles.manage' &&
       permission !== 'admin.security.manage',
   ),
-  support_admin: BASE_SPECIALIZED_PERMISSIONS,
-  billing_admin: BASE_SPECIALIZED_PERMISSIONS,
-  operations_admin: [...BASE_SPECIALIZED_PERMISSIONS, 'admin.audit.read'],
+  support_admin: [
+    ...BASE_SPECIALIZED_PERMISSIONS,
+    ...PLATFORM_READ_PERMISSIONS,
+    'admin.customers.users.read',
+  ],
+  billing_admin: [
+    ...BASE_SPECIALIZED_PERMISSIONS,
+    ...PLATFORM_READ_PERMISSIONS,
+  ],
+  operations_admin: [
+    ...BASE_SPECIALIZED_PERMISSIONS,
+    ...PLATFORM_READ_PERMISSIONS,
+    'admin.audit.read',
+    'admin.audit.ip.read',
+  ],
   read_only: READ_ONLY_PERMISSIONS,
 });
 

@@ -74,15 +74,22 @@ describe('AdminAccessService', () => {
     expect(service.permissionsForRole('admin')).not.toContain(
       'admin.security.manage',
     );
+    // AD-02.3 grants on top of the base set; the full matrix is asserted in
+    // types/admin-access.types.spec.ts.
     expect(service.permissionsForRole('support_admin')).toEqual([
       'admin.access',
       'admin.settings.read',
       'admin.internal_users.read',
+      'admin.customers.read',
+      'admin.products.read',
+      'admin.customers.users.read',
     ]);
     expect(service.permissionsForRole('billing_admin')).toEqual([
       'admin.access',
       'admin.settings.read',
       'admin.internal_users.read',
+      'admin.customers.read',
+      'admin.products.read',
     ]);
     expect(service.permissionsForRole('operations_admin')).toContain(
       'admin.audit.read',
@@ -95,6 +102,12 @@ describe('AdminAccessService', () => {
             permission === 'admin.access' || permission.endsWith('.read'),
         ),
     ).toBe(true);
+    expect(service.permissionsForRole('read_only')).not.toContain(
+      'admin.customers.users.read',
+    );
+    expect(service.permissionsForRole('read_only')).not.toContain(
+      'admin.audit.ip.read',
+    );
     expect(service.permissionsForRole('unknown_role')).toEqual([]);
 
     for (const role of PLATFORM_ADMIN_ROLE_KEYS) {
