@@ -1,6 +1,4 @@
 import { GUARDS_METADATA } from '@nestjs/common/constants';
-import type { ConfigService } from '@nestjs/config';
-import type { Response } from 'express';
 import { ADMIN_PERMISSIONS_METADATA } from '../decorators/require-admin-permissions.decorator';
 import type { AdminAuthenticatedRequest } from '../guards/admin-access.guard';
 import { AdminAccessGuard } from '../guards/admin-access.guard';
@@ -8,10 +6,6 @@ import { AdminAuthenticationGuard } from '../guards/admin-authentication.guard';
 import { AdminBrowserOriginGuard } from '../guards/admin-browser-origin.guard';
 import type { AdminSettingsService } from '../services/admin-settings.service';
 import type { AdminPrincipal } from '../types/admin-access.types';
-import {
-  ADMIN_REFRESH_COOKIE,
-  ADMIN_REFRESH_COOKIE_PATH,
-} from './admin-auth.controller';
 import { AdminSettingsController } from './admin-settings.controller';
 
 jest.mock('otplib', () => ({
@@ -64,7 +58,7 @@ describe('AdminSettingsController', () => {
     ).toContain(permission);
   });
 
-  it('clears the HttpOnly refresh cookie when the current session is revoked', async () => {
+  it('returns the current-session revocation result to the client', async () => {
     const settingsService = {
       revokeSession: jest.fn().mockResolvedValue({
         success: true,
@@ -73,9 +67,6 @@ describe('AdminSettingsController', () => {
     };
     const controller = new AdminSettingsController(
       settingsService as unknown as AdminSettingsService,
-      {
-        get: jest.fn().mockReturnValue('production'),
-      } as unknown as ConfigService,
     );
     const request = {
       adminPrincipal: principal,
@@ -83,22 +74,14 @@ describe('AdminSettingsController', () => {
       ip: '127.0.0.1',
       socket: {},
     } as unknown as AdminAuthenticatedRequest;
-    const clearCookie = jest.fn();
-
-    await controller.revokeSession(principal.sessionId, request, {
-      clearCookie,
-    } as unknown as Response);
+    await expect(
+      controller.revokeSession(principal.sessionId, request),
+    ).resolves.toEqual({ success: true, revokedCurrentSession: true });
 
     expect(settingsService.revokeSession).toHaveBeenCalledWith(
       principal,
       principal.sessionId,
       expect.objectContaining({ ipAddress: '127.0.0.1' }),
     );
-    expect(clearCookie).toHaveBeenCalledWith(ADMIN_REFRESH_COOKIE, {
-      httpOnly: true,
-      secure: true,
-      sameSite: 'lax',
-      path: ADMIN_REFRESH_COOKIE_PATH,
-    });
   });
 });

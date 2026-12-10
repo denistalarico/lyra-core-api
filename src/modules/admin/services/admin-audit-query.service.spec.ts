@@ -1,6 +1,25 @@
 import { projectAuditMetadata } from './admin-audit-query.service';
 
 describe('projectAuditMetadata', () => {
+  it('discloses only registered reasons, results and field names', () => {
+    expect(
+      projectAuditMetadata({
+        reason: 'unknown_reason',
+        result: 'unknown_result',
+        changedFields: ['displayName', 'customerEmail', 'free text'],
+      }),
+    ).toEqual({ changedFields: ['displayName'] });
+    expect(
+      projectAuditMetadata({
+        reason: 'status_change:suspended',
+        result: 'denied',
+      }),
+    ).toEqual({ reason: 'status_change:suspended', result: 'denied' });
+    expect(projectAuditMetadata({ reason: 'status_change:unknown' })).toEqual(
+      {},
+    );
+  });
+
   it('keeps only allow-listed keys whose values pass their validator', () => {
     const projected = projectAuditMetadata({
       reason: 'missing_permission',

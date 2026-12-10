@@ -33,8 +33,6 @@ const AGENCY_CONNECTION = 'agency';
 /** Target convention for events about a platform account (keyed by tenant id). */
 export const ADMIN_CUSTOMER_AUDIT_TARGET = 'customer';
 
-const SNAKE_CODE = /^[a-z][a-z0-9_]{0,63}$/;
-const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const MAX_ARRAY = 20;
 
 type MetadataValue = string | number | boolean | string[];
@@ -44,10 +42,6 @@ const oneOf =
   (allowed: readonly string[]): MetadataProjector =>
   (value) =>
     typeof value === 'string' && allowed.includes(value) ? value : undefined;
-const code =
-  (pattern: RegExp): MetadataProjector =>
-  (value) =>
-    typeof value === 'string' && pattern.test(value) ? value : undefined;
 const listOf =
   (item: MetadataProjector): MetadataProjector =>
   (value) => {
@@ -66,21 +60,46 @@ const role: MetadataProjector = (value) =>
   isPlatformAdminRoleKey(value) ? value : undefined;
 
 /**
- * Explicit projection of audit metadata: a key leaves the API only if it is
- * listed here AND its value passes that key's validator (known enum, snake_case
- * code, recognised permission/role, validated array elements). Everything else
- * — free text, objects, unknown keys, malformed values — is omitted, never
- * truncated or echoed. `sanitizeAdminAuditMetadata` still runs first as an
- * additional layer; neither step rewrites what is stored.
- *
- * Producers (AD-02.1/02.2/02.3): reason, result, identitySource, accountType,
- * sections, requiredPermissions, roleKey, method are emitted today. The
- * previousRoleKey/newRoleKey/status/changedFields projectors predate the
- * producers' own spellings (previousRole/newRole/…) and stay for compatibility.
+ * Public values come from administrative event producers and historical
+ * fixtures. Keep the sets closed when adding producers. Sanitization still
+ * runs before projection and persisted metadata is not rewritten.
  */
 const METADATA_PROJECTORS: Readonly<Record<string, MetadataProjector>> = {
-  reason: code(SNAKE_CODE),
-  result: code(SNAKE_CODE),
+  reason: oneOf([
+    'admin_access_invalidated',
+    'ambiguous_identity',
+    'identity_not_pending',
+    'invalid_credentials',
+    'invalid_credentials_or_access',
+    'invalid_or_expired_activation',
+    'invalid_setup_confirmation',
+    'invalid_verification',
+    'invitation_cancel',
+    'invitation_resend',
+    'invite',
+    'logout',
+    'missing_permission',
+    'refresh_rotation_conflict',
+    'refresh_token_reuse',
+    'role_change',
+    'status_change:active',
+    'status_change:disabled',
+    'status_change:suspended',
+    'two_factor_policy_not_met',
+    'two_factor_required',
+  ]),
+  result: oneOf([
+    'activated',
+    'activation_required',
+    'created',
+    'denied',
+    'failed',
+    'revoked',
+    'rotated',
+    'session_not_found',
+    'unchanged',
+    'updated',
+  ]),
   identitySource: oneOf(['agency', 'platform_admin', 'ambiguous']),
   accountType: oneOf(Object.values(PlatformAccountType)),
   sections: listOf(oneOf(['summary', 'entitlements', 'users', 'history'])),
@@ -94,7 +113,7 @@ const METADATA_PROJECTORS: Readonly<Record<string, MetadataProjector>> = {
     'revoked',
   ]),
   method: oneOf(['authenticator', 'email']),
-  changedFields: listOf(code(FIELD_NAME)),
+  changedFields: listOf(oneOf(['displayName'])),
 };
 
 export type AdminAuditActorView = {

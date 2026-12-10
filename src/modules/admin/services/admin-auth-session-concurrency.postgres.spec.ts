@@ -1,3 +1,5 @@
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import { UnauthorizedException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { DataSource, type DataSourceOptions } from 'typeorm';
@@ -16,12 +18,11 @@ import {
 } from '../entities';
 import {
   PLATFORM_ADMIN_ROLE_PERMISSIONS,
-  type AdminAuthTokenPayload,
   type AdminPrincipal,
   type PlatformAdminRoleKey,
 } from '../types/admin-access.types';
 import type { AdminAccessService } from './admin-access.service';
-import type { AdminAuthTokenService } from './admin-auth-token.service';
+import { AdminAuthTokenService } from './admin-auth-token.service';
 import { AdminAuditService } from './admin-audit.service';
 import { AdminAuthService } from './admin-auth.service';
 
@@ -101,12 +102,17 @@ describePostgresIntegration()(
       return email;
     }
 
+    const tokenService = new AdminAuthTokenService(
+      new JwtService(),
+      new ConfigService({ ADMIN_JWT_ACCESS_SECRET: randomUUID() }),
+    );
     const login = (email: string) => service.login(email, 'pw', client);
     const refresh = (token: string) => service.refresh(token, client);
-    const logout = (token: string | null) => service.logout(token, client);
-    const authenticate = (accessToken: string) =>
+    const logout = async (token: string) =>
+      service.logout(await tokenService.verifyLogoutToken(token), client);
+    const authenticate = async (token: string) =>
       service.authenticateAccessToken(
-        JSON.parse(accessToken) as AdminAuthTokenPayload,
+        await tokenService.verifyAccessToken(token),
       );
     const session = (id: string) =>
       db.getRepository(PlatformAdminSessionEntity).findOneByOrFail({ id });
@@ -236,12 +242,6 @@ describePostgresIntegration()(
         },
       } as unknown as AdminAccessService;
 
-      const tokenService = {
-        signAccessToken: (payload: AdminAuthTokenPayload) =>
-          Promise.resolve(JSON.stringify(payload)),
-        getRefreshTokenTtlMs: () => 7 * 86_400_000,
-      } as unknown as AdminAuthTokenService;
-
       service = new AdminAuthService(
         db.getRepository(PlatformInternalAdminEntity),
         gated,
@@ -264,14 +264,17 @@ describePostgresIntegration()(
       }
     });
 
-    it('logout with the cookie immediately before a rotation revokes the session', async () => {
+    it('a signed logout still revokes after two refresh rotations', async () => {
       const email = await seedAdmin('super_admin', 'alice');
       const first = await issued(email);
       const rotated = await refresh(first.refreshToken);
       expect(rotated.refreshToken).not.toBe(first.refreshToken);
 
-      // The browser still held the previous cookie when logout was sent.
-      await logout(first.refreshToken);
+      const latest = await refresh(rotated.refreshToken);
+      await logout(first.accessToken);
+      await expect(refresh(latest.refreshToken)).rejects.toThrow(
+        UnauthorizedException,
+      );
 
       expect((await session(first.sessionId)).status).toBe('revoked');
       await expect(authenticate(rotated.accessToken)).rejects.toThrow(
@@ -292,7 +295,7 @@ describePostgresIntegration()(
         (error: unknown) => ({ error }),
       );
       await parked.reached;
-      await logout(first.refreshToken);
+      await logout(first.accessToken);
       parked.release();
       const outcome = await pendingRefresh;
 
@@ -308,7 +311,7 @@ describePostgresIntegration()(
       const first = await issued(email);
 
       const parked = park();
-      const pendingLogout = logout(first.refreshToken);
+      const pendingLogout = logout(first.accessToken);
       await parked.reached;
       const rotated = await refresh(first.refreshToken);
       parked.release();
@@ -370,7 +373,7 @@ describePostgresIntegration()(
       const bob = await issued(bobEmail);
 
       await refresh(alice.refreshToken);
-      await logout(alice.refreshToken);
+      await logout(alice.accessToken);
 
       expect((await session(alice.sessionId)).status).toBe('revoked');
       expect((await session(bob.sessionId)).status).toBe('active');
@@ -379,18 +382,17 @@ describePostgresIntegration()(
       });
     });
 
-    it('an unknown or empty cookie revokes nothing and stays idempotent', async () => {
+    it('an arbitrary session id is rejected and a valid logout stays idempotent', async () => {
       const email = await seedAdmin('super_admin', 'hugo');
       const first = await issued(email);
 
-      await expect(logout('not-a-real-token')).resolves.toEqual({
-        success: true,
-      });
-      await expect(logout(null)).resolves.toEqual({ success: true });
+      await expect(logout(first.sessionId)).rejects.toThrow(
+        UnauthorizedException,
+      );
       expect((await session(first.sessionId)).status).toBe('active');
 
-      await logout(first.refreshToken);
-      await expect(logout(first.refreshToken)).resolves.toEqual({
+      await logout(first.accessToken);
+      await expect(logout(first.accessToken)).resolves.toEqual({
         success: true,
       });
       expect(await sessions.count()).toBeGreaterThan(0);

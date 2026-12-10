@@ -546,33 +546,15 @@ export class AdminAuthService {
   }
 
   async logout(
-    refreshToken: string | null,
+    payload: AdminAuthTokenPayload,
     client: LoginRequestContext,
   ): Promise<{ success: true }> {
-    if (!refreshToken) {
-      await this.auditService.record({
-        action: 'admin.auth.logout',
-        outcome: 'success',
-        ipAddress: client.ipAddress,
-        userAgent: client.userAgent,
-        metadata: { result: 'session_not_found' },
-      });
-      return { success: true };
-    }
-
-    // The cookie may be one rotation behind: a refresh that landed after the
-    // browser built this request has already moved the current hash to
-    // `previousRefreshTokenHash`. Matching it only ever *revokes* — it never
-    // authorises new tokens (refresh() treats it as reuse) — so the logout
-    // reaches the session instead of silently missing it.
-    const logoutHash = this.hashToken(refreshToken);
-    const session = await this.sessionRepository.findOne({
-      where: [
-        { refreshTokenHash: logoutHash },
-        { previousRefreshTokenHash: logoutHash },
-      ],
-    });
-    if (session && session.status === 'active') {
+    const session = await this.findTokenSession(payload);
+    if (
+      session?.status === 'active' &&
+      !session.revokedAt &&
+      session.expiresAt.getTime() > Date.now()
+    ) {
       await this.revokeSession(session, client, 'logout');
     }
 
@@ -593,22 +575,12 @@ export class AdminAuthService {
   async authenticateAccessToken(
     payload: AdminAuthTokenPayload,
   ): Promise<AdminPrincipal> {
-    const session = await this.sessionRepository.findOne({
-      where: { id: payload.sessionId },
-    });
+    const session = await this.findTokenSession(payload);
     if (
       !session ||
       session.status !== 'active' ||
       session.revokedAt ||
-      session.expiresAt.getTime() <= Date.now() ||
-      session.adminId !== payload.adminId ||
-      (session.identitySource ?? 'agency') !==
-        (payload.identitySource ?? 'agency') ||
-      ((session.identitySource ?? 'agency') === 'agency'
-        ? session.userId !== payload.sub ||
-          session.identityTenantId !== payload.identityTenantId
-        : session.platformAdminIdentityId !== payload.platformAdminIdentityId ||
-          session.platformAdminIdentityId !== payload.sub)
+      session.expiresAt.getTime() <= Date.now()
     ) {
       throw new UnauthorizedException('Invalid administrative session.');
     }
@@ -633,6 +605,28 @@ export class AdminAuthService {
     }
 
     return principal;
+  }
+
+  private async findTokenSession(
+    payload: AdminAuthTokenPayload,
+  ): Promise<PlatformAdminSessionEntity | null> {
+    const session = await this.sessionRepository.findOne({
+      where: { id: payload.sessionId },
+    });
+    if (
+      !session ||
+      session.adminId !== payload.adminId ||
+      (session.identitySource ?? 'agency') !==
+        (payload.identitySource ?? 'agency') ||
+      ((session.identitySource ?? 'agency') === 'agency'
+        ? session.userId !== payload.sub ||
+          session.identityTenantId !== payload.identityTenantId
+        : session.platformAdminIdentityId !== payload.platformAdminIdentityId ||
+          session.platformAdminIdentityId !== payload.sub)
+    ) {
+      return null;
+    }
+    return session;
   }
 
   async getMe(principal: AdminPrincipal) {

@@ -28,7 +28,7 @@ export class AdminAuthenticationGuard implements CanActivate {
   }
 }
 
-function extractBearerToken(request: Request): string {
+export function extractBearerToken(request: Request): string {
   const authorization = request.headers.authorization;
   if (!authorization) {
     throw new UnauthorizedException(

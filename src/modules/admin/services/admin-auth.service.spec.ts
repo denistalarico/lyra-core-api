@@ -572,48 +572,44 @@ describe('AdminAuthService session lifecycle', () => {
     expect(harness.accessService.resolvePrincipal).not.toHaveBeenCalled();
   });
 
-  it('revokes on logout and remains idempotent for an absent cookie', async () => {
+  it('revokes only the session and identity matched by the logout credential', async () => {
     const harness = createHarness();
+    const payload = {
+      sub: USER_ID,
+      adminId: ADMIN_ID,
+      identityTenantId: TENANT_ID,
+      sessionId: SESSION_ID,
+      email: 'admin@example.com',
+      roleKey: 'super_admin',
+      sessionContext: 'admin',
+    } as const;
     harness.sessionRepository.findOne.mockResolvedValue(session());
 
-    await expect(
-      harness.service.logout('refresh-token', client),
-    ).resolves.toEqual({ success: true });
+    await expect(harness.service.logout(payload, client)).resolves.toEqual({
+      success: true,
+    });
+    expect(harness.sessionRepository.findOne).toHaveBeenCalledWith({
+      where: { id: SESSION_ID },
+    });
     expect(harness.sessionRepository.update).toHaveBeenCalledWith(
       { id: SESSION_ID, status: 'active' },
       expect.objectContaining({ status: 'revoked' }),
     );
     expect(harness.sessionRepository.save).not.toHaveBeenCalled();
 
-    harness.auditService.record.mockClear();
-    await expect(harness.service.logout(null, client)).resolves.toEqual({
+    harness.sessionRepository.update.mockClear();
+    harness.sessionRepository.findOne.mockResolvedValue(
+      session('other-refresh-token', { adminId: 'other-admin' }),
+    );
+    await expect(harness.service.logout(payload, client)).resolves.toEqual({
       success: true,
     });
-    expect(harness.auditService.record).toHaveBeenCalledWith(
+    expect(harness.sessionRepository.update).not.toHaveBeenCalled();
+    expect(harness.auditService.record).toHaveBeenLastCalledWith(
       expect.objectContaining({
         action: 'admin.auth.logout',
         metadata: { result: 'session_not_found' },
       }),
-    );
-  });
-
-  it('looks the logout cookie up as the current and as the previous hash', async () => {
-    const harness = createHarness();
-    harness.sessionRepository.findOne.mockResolvedValue(
-      session('rotated', { previousRefreshTokenHash: hash('refresh-token') }),
-    );
-
-    await harness.service.logout('refresh-token', client);
-
-    expect(harness.sessionRepository.findOne).toHaveBeenCalledWith({
-      where: [
-        { refreshTokenHash: hash('refresh-token') },
-        { previousRefreshTokenHash: hash('refresh-token') },
-      ],
-    });
-    expect(harness.sessionRepository.update).toHaveBeenCalledWith(
-      { id: SESSION_ID, status: 'active' },
-      expect.objectContaining({ status: 'revoked' }),
     );
   });
 

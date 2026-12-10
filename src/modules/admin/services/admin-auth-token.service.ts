@@ -47,11 +47,24 @@ export class AdminAuthTokenService implements OnModuleInit {
     });
   }
 
-  async verifyAccessToken(token: string): Promise<AdminAuthTokenPayload> {
+  verifyAccessToken(token: string): Promise<AdminAuthTokenPayload> {
+    return this.verifyAdminAccessPayload(token, false);
+  }
+
+  // A tab may log out after its access token expired. Only logout may use
+  // the signed session identity after exp, and only while the session lives.
+  verifyLogoutToken(token: string): Promise<AdminAuthTokenPayload> {
+    return this.verifyAdminAccessPayload(token, true);
+  }
+
+  private async verifyAdminAccessPayload(
+    token: string,
+    ignoreExpiration: boolean,
+  ): Promise<AdminAuthTokenPayload> {
     try {
       const payload = await this.jwtService.verifyAsync<AdminAuthTokenPayload>(
         token,
-        { secret: this.getAccessSecret() },
+        { secret: this.getAccessSecret(), ignoreExpiration },
       );
 
       if (

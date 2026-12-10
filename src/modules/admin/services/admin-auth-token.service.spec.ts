@@ -80,6 +80,43 @@ describe('AdminAuthTokenService', () => {
     await expect(
       tokenService.verifyAccessToken(wrongContextToken),
     ).rejects.toThrow(UnauthorizedException);
+    await expect(
+      tokenService.verifyLogoutToken(commercialToken),
+    ).rejects.toThrow(UnauthorizedException);
+    await expect(
+      tokenService.verifyLogoutToken(wrongContextToken),
+    ).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('recognizes expired access claims only for logout and requires a valid signature', async () => {
+    const harness = service(secrets);
+    const tokenService = harness.create(harness.jwt);
+    const claims = {
+      sub: 'user-id',
+      adminId: 'admin-id',
+      identityTenantId: 'identity-tenant-id',
+      sessionId: 'session-id',
+      email: 'admin@example.com',
+      roleKey: 'super_admin',
+      sessionContext: 'admin',
+    };
+    const expired = await harness.jwt.signAsync(claims, {
+      secret: secrets.ADMIN_JWT_ACCESS_SECRET,
+      expiresIn: -1,
+    });
+    const wrongSignature = await harness.jwt.signAsync(claims, {
+      secret: 'another-signing-key',
+    });
+
+    await expect(tokenService.verifyAccessToken(expired)).rejects.toThrow(
+      UnauthorizedException,
+    );
+    await expect(
+      tokenService.verifyLogoutToken(expired),
+    ).resolves.toMatchObject({ sessionId: claims.sessionId });
+    await expect(
+      tokenService.verifyLogoutToken(wrongSignature),
+    ).rejects.toThrow(UnauthorizedException);
   });
 
   it('does not accept an Agency 2FA token', async () => {

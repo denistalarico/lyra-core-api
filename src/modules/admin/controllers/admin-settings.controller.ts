@@ -8,14 +8,11 @@ import {
   Patch,
   Post,
   Req,
-  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { FileInterceptor } from '@nestjs/platform-express';
-import type { Response } from 'express';
 import { memoryStorage } from 'multer';
 import { MAX_IMAGE_UPLOAD_BYTES } from '../../../common/files/files.service';
 import { extractLoginContext } from '../../auth/utils/login-context.util';
@@ -35,10 +32,6 @@ import {
 import { AdminAuthenticationGuard } from '../guards/admin-authentication.guard';
 import { AdminBrowserOriginGuard } from '../guards/admin-browser-origin.guard';
 import { AdminSettingsService } from '../services/admin-settings.service';
-import {
-  ADMIN_REFRESH_COOKIE,
-  ADMIN_REFRESH_COOKIE_PATH,
-} from './admin-auth.controller';
 
 const ADMIN_AVATAR_UPLOAD_OPTIONS = {
   storage: memoryStorage(),
@@ -63,10 +56,7 @@ const ADMIN_AVATAR_UPLOAD_OPTIONS = {
 @Controller('admin/settings')
 @UseGuards(AdminBrowserOriginGuard, AdminAuthenticationGuard, AdminAccessGuard)
 export class AdminSettingsController {
-  constructor(
-    private readonly settingsService: AdminSettingsService,
-    private readonly configService: ConfigService,
-  ) {}
+  constructor(private readonly settingsService: AdminSettingsService) {}
 
   @Get()
   @RequireAdminPermissions('admin.settings.read')
@@ -194,17 +184,12 @@ export class AdminSettingsController {
   async revokeSession(
     @Param('sessionId') sessionId: string,
     @Req() request: AdminAuthenticatedRequest,
-    @Res({ passthrough: true }) response: Response,
   ) {
-    const result = await this.settingsService.revokeSession(
+    return this.settingsService.revokeSession(
       request.adminPrincipal!,
       sessionId,
       extractLoginContext(request),
     );
-    if (result.revokedCurrentSession) {
-      this.clearRefreshCookie(response);
-    }
-    return result;
   }
 
   @Post('sessions/revoke-others')
@@ -214,14 +199,5 @@ export class AdminSettingsController {
       request.adminPrincipal!,
       extractLoginContext(request),
     );
-  }
-
-  private clearRefreshCookie(response: Response): void {
-    response.clearCookie(ADMIN_REFRESH_COOKIE, {
-      httpOnly: true,
-      secure: this.configService.get<string>('NODE_ENV') === 'production',
-      sameSite: 'lax',
-      path: ADMIN_REFRESH_COOKIE_PATH,
-    });
   }
 }

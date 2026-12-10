@@ -28,7 +28,10 @@ import {
 } from '../dto/admin-auth.dto';
 import { AdminAccessGuard } from '../guards/admin-access.guard';
 import type { AdminAuthenticatedRequest } from '../guards/admin-access.guard';
-import { AdminAuthenticationGuard } from '../guards/admin-authentication.guard';
+import {
+  AdminAuthenticationGuard,
+  extractBearerToken,
+} from '../guards/admin-authentication.guard';
 import { AdminBrowserOriginGuard } from '../guards/admin-browser-origin.guard';
 import {
   AdminAuthenticatedSessionResult,
@@ -256,31 +259,19 @@ export class AdminAuthController {
     );
     const refreshToken = readCookie(request, ADMIN_REFRESH_COOKIE);
     if (!refreshToken) {
-      this.clearRefreshCookie(response);
       throw new UnauthorizedException('Invalid administrative session.');
     }
-
-    try {
-      const result = await this.authService.refresh(refreshToken, client);
-      return this.writeSession(response, result);
-    } catch (error) {
-      this.clearRefreshCookie(response);
-      throw error;
-    }
+    const result = await this.authService.refresh(refreshToken, client);
+    return this.writeSession(response, result);
   }
 
   @Post('logout')
-  async logout(
-    @Body() _body: AdminEmptyBodyDto,
-    @Req() request: Request,
-    @Res({ passthrough: true }) response: Response,
-  ) {
-    const result = await this.authService.logout(
-      readCookie(request, ADMIN_REFRESH_COOKIE),
-      extractLoginContext(request),
+  async logout(@Body() _body: AdminEmptyBodyDto, @Req() request: Request) {
+    const payload = await this.tokenService.verifyLogoutToken(
+      extractBearerToken(request),
     );
-    this.clearRefreshCookie(response);
-    return result;
+    // A delayed Set-Cookie deletion could remove a newer session in the browser.
+    return this.authService.logout(payload, extractLoginContext(request));
   }
 
   @Get('me')
@@ -312,15 +303,6 @@ export class AdminAuthController {
       maxAge: this.tokenService.getRefreshTokenTtlMs(),
     });
     return { accessToken: result.accessToken, user: result.user };
-  }
-
-  private clearRefreshCookie(response: Response): void {
-    response.clearCookie(ADMIN_REFRESH_COOKIE, {
-      httpOnly: true,
-      secure: this.configService.get<string>('NODE_ENV') === 'production',
-      sameSite: 'lax',
-      path: ADMIN_REFRESH_COOKIE_PATH,
-    });
   }
 }
 
