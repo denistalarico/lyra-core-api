@@ -36,6 +36,57 @@ describe('AD-02.3 role permission matrix', () => {
     },
   );
 
+  it('pins the complete read_only permission set', () => {
+    expect([...PLATFORM_ADMIN_ROLE_PERMISSIONS.read_only].sort()).toEqual(
+      [
+        'admin.access',
+        'admin.audit.read',
+        'admin.customers.read',
+        'admin.internal_users.read',
+        'admin.products.read',
+        'admin.roles.read',
+        'admin.security.read',
+        'admin.sessions.read',
+        'admin.settings.read',
+      ].sort(),
+    );
+  });
+
+  it('keeps sensitive and write permissions away from read_only', () => {
+    const granted = PLATFORM_ADMIN_ROLE_PERMISSIONS.read_only;
+    for (const permission of [
+      'admin.customers.users.read',
+      'admin.audit.ip.read',
+      'admin.settings.update',
+      'admin.internal_users.create',
+      'admin.internal_users.update',
+      'admin.internal_users.disable',
+      'admin.roles.manage',
+      'admin.security.manage',
+      'admin.sessions.revoke',
+    ] as const) {
+      expect(granted).not.toContain(permission);
+    }
+  });
+
+  it('does not grant a future read permission to read_only by suffix', () => {
+    // Simulates the catalog growing: whatever the suffix rule used to pick up
+    // must now be absent unless it is in the explicit list.
+    const futureRead = 'admin.billing.invoices.read';
+    expect(PLATFORM_ADMIN_PERMISSIONS).not.toContain(futureRead);
+    expect(PLATFORM_ADMIN_ROLE_PERMISSIONS.read_only).not.toContain(futureRead);
+    // Every read_only grant is a catalog permission and an explicit decision:
+    // the set is exactly the pinned list above (length guard).
+    expect(PLATFORM_ADMIN_ROLE_PERMISSIONS.read_only).toHaveLength(9);
+    expect(
+      PLATFORM_ADMIN_PERMISSIONS.filter(
+        (permission) =>
+          permission.endsWith('.read') &&
+          !PLATFORM_ADMIN_ROLE_PERMISSIONS.read_only.includes(permission),
+      ).sort(),
+    ).toEqual(['admin.audit.ip.read', 'admin.customers.users.read']);
+  });
+
   it('never grants wildcards and only knows catalog permissions', () => {
     for (const role of PLATFORM_ADMIN_ROLE_KEYS) {
       for (const permission of PLATFORM_ADMIN_ROLE_PERMISSIONS[role]) {

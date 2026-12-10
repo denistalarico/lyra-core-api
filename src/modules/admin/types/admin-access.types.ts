@@ -84,17 +84,23 @@ const PLATFORM_READ_PERMISSIONS = [
 ] as const satisfies readonly PlatformAdminPermission[];
 
 /**
- * Sensitive reads are never implied by the `.read` suffix: personal data of
- * tenant users and the IP of audit events are granted role by role.
+ * read_only is an explicit allow-list, never derived from the `.read` suffix:
+ * a read permission added to the catalog later (personal data, IPs, billing…)
+ * must be granted to this role on purpose, in review, not by naming accident.
+ * Sensitive reads (`admin.customers.users.read`, `admin.audit.ip.read`) are
+ * deliberately absent.
  */
-const SENSITIVE_READ_PERMISSIONS: ReadonlySet<PlatformAdminPermission> =
-  new Set(['admin.customers.users.read', 'admin.audit.ip.read']);
-
-const READ_ONLY_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS.filter(
-  (permission) =>
-    (permission === 'admin.access' || permission.endsWith('.read')) &&
-    !SENSITIVE_READ_PERMISSIONS.has(permission),
-);
+const READ_ONLY_PERMISSIONS = [
+  'admin.access',
+  'admin.settings.read',
+  'admin.internal_users.read',
+  'admin.roles.read',
+  'admin.security.read',
+  'admin.sessions.read',
+  'admin.audit.read',
+  'admin.customers.read',
+  'admin.products.read',
+] as const satisfies readonly PlatformAdminPermission[];
 
 export const PLATFORM_ADMIN_ROLE_PERMISSIONS: Readonly<
   Record<PlatformAdminRoleKey, readonly PlatformAdminPermission[]>

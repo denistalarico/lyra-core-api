@@ -525,9 +525,11 @@ describe('AdminAuthService session lifecycle', () => {
     await expect(
       harness.service.refresh('refresh-token', client),
     ).rejects.toThrow(UnauthorizedException);
-    expect(harness.sessionRepository.save).toHaveBeenCalledWith(
+    expect(harness.sessionRepository.update).toHaveBeenCalledWith(
+      { id: SESSION_ID, status: 'active' },
       expect.objectContaining({ status: 'expired' }),
     );
+    expect(harness.sessionRepository.save).not.toHaveBeenCalled();
   });
 
   it('denies refresh after the administrator is suspended', async () => {
@@ -540,9 +542,11 @@ describe('AdminAuthService session lifecycle', () => {
     await expect(
       harness.service.refresh('refresh-token', client),
     ).rejects.toThrow(UnauthorizedException);
-    expect(harness.sessionRepository.save).toHaveBeenCalledWith(
+    expect(harness.sessionRepository.update).toHaveBeenCalledWith(
+      { id: SESSION_ID, status: 'active' },
       expect.objectContaining({ status: 'revoked' }),
     );
+    expect(harness.sessionRepository.save).not.toHaveBeenCalled();
   });
 
   it('rejects a revoked session while authenticating an access token', async () => {
@@ -575,9 +579,11 @@ describe('AdminAuthService session lifecycle', () => {
     await expect(
       harness.service.logout('refresh-token', client),
     ).resolves.toEqual({ success: true });
-    expect(harness.sessionRepository.save).toHaveBeenCalledWith(
+    expect(harness.sessionRepository.update).toHaveBeenCalledWith(
+      { id: SESSION_ID, status: 'active' },
       expect.objectContaining({ status: 'revoked' }),
     );
+    expect(harness.sessionRepository.save).not.toHaveBeenCalled();
 
     harness.auditService.record.mockClear();
     await expect(harness.service.logout(null, client)).resolves.toEqual({
@@ -588,6 +594,26 @@ describe('AdminAuthService session lifecycle', () => {
         action: 'admin.auth.logout',
         metadata: { result: 'session_not_found' },
       }),
+    );
+  });
+
+  it('looks the logout cookie up as the current and as the previous hash', async () => {
+    const harness = createHarness();
+    harness.sessionRepository.findOne.mockResolvedValue(
+      session('rotated', { previousRefreshTokenHash: hash('refresh-token') }),
+    );
+
+    await harness.service.logout('refresh-token', client);
+
+    expect(harness.sessionRepository.findOne).toHaveBeenCalledWith({
+      where: [
+        { refreshTokenHash: hash('refresh-token') },
+        { previousRefreshTokenHash: hash('refresh-token') },
+      ],
+    });
+    expect(harness.sessionRepository.update).toHaveBeenCalledWith(
+      { id: SESSION_ID, status: 'active' },
+      expect.objectContaining({ status: 'revoked' }),
     );
   });
 

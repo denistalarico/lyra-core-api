@@ -1,6 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { DataSource, type DataSourceOptions } from 'typeorm';
+import { DataSource, In, type DataSourceOptions } from 'typeorm';
 import { isActiveProductEntitlement } from '../../common/context/product-entitlement-availability';
 import {
   agencyEntities,
@@ -18,6 +18,7 @@ import {
 } from './entities';
 import { AdminAuditQueryService } from './services/admin-audit-query.service';
 import { AdminAuditService } from './services/admin-audit.service';
+import { encodeAdminCursor } from './utils/admin-keyset-cursor.util';
 import { AdminCustomersService } from './services/admin-customers.service';
 import { AdminProductsService } from './services/admin-products.service';
 import {
@@ -637,6 +638,237 @@ describePostgresIntegration()(
       expect(agency.entitlements).toMatchObject({ total: 3, lapsed: 1 });
       for (const id of Object.values(t)) {
         expect(JSON.stringify(result)).not.toContain(id);
+      }
+    });
+
+    it('F02: treats UUID spellings as one account, one audit target and one history', async () => {
+      const lower = t.m3;
+      const upper = t.m3.toUpperCase();
+      const alice = principal('super_admin');
+      const ctx = { ipAddress: '203.0.113.20', userAgent: 'UA-F02' };
+      const viewed = () =>
+        db.getRepository(PlatformAdminAuditEventEntity).find({
+          where: {
+            action: 'admin.customers.viewed',
+            targetId: In([lower, upper]),
+          },
+        });
+      const before = (await viewed()).length; // earlier tests already viewed this account
+
+      const fromUpper = await customers.detail(alice, upper, ctx);
+      const fromLower = await customers.detail(alice, lower, ctx);
+
+      expect(fromUpper.account.tenantId).toBe(lower);
+      expect(fromUpper.account.accountId).toBe(fromLower.account.accountId);
+      expect(fromUpper.managingAgency).toMatchObject({
+        tenantId: t.agencyB,
+        displayName: 'Agency Beta',
+        linkCount: 1,
+      });
+      expect(fromUpper.managingAgency).toEqual(fromLower.managingAgency);
+      expect(fromUpper.entitlements).toEqual(fromLower.entitlements);
+      expect(fromUpper.users.counts).toEqual(fromLower.users.counts);
+
+      const stored = await viewed();
+      expect(stored).toHaveLength(before + 2);
+      expect(stored.every((event) => event.targetId === lower)).toBe(true);
+
+      // The audit endpoint and the ficha history see the same single stream.
+      const ops = principal('operations_admin');
+      const byUpper = await auditQuery.list(ops, {
+        targetType: 'customer',
+        targetId: upper,
+        limit: 50,
+      });
+      const byLower = await auditQuery.list(ops, {
+        targetType: 'customer',
+        targetId: lower,
+        limit: 50,
+      });
+      expect(byUpper.items.map((i) => i.id)).toEqual(
+        byLower.items.map((i) => i.id),
+      );
+      expect(byUpper.items).toHaveLength(before + 2);
+      const history = (await customers.detail(ops, upper)).history!;
+      expect(history.items.map((i) => i.id)).toEqual(
+        expect.arrayContaining(byLower.items.map((i) => i.id)),
+      );
+
+      // Other target types keep their identifier verbatim (no blanket lower-casing).
+      const verbatim = await auditQuery.list(ops, {
+        targetType: 'admin_route',
+        targetId: 'GET /X/3',
+        limit: 5,
+      });
+      expect(verbatim.items).toHaveLength(0);
+    });
+
+    it('F03: projects metadata by validated value and IP by syntax, never by key name alone', async () => {
+      const target = t.indie;
+      await db.getRepository(PlatformAdminAuditEventEntity).save({
+        actorAdminId: adminIds.alice,
+        action: 'admin.access.denied',
+        targetType: 'customer',
+        targetId: target,
+        outcome: 'denied',
+        ipAddress: 'forwarded: 10.0.0.1, <script>x</script>',
+        userAgent: 'UA-F03',
+        metadata: {
+          reason: 'Cliente João pediu o reembolso de R$ 10.000',
+          result: 'denied',
+          identitySource: 'https://evil.example',
+          accountType: 'business',
+          sections: ['summary', 'the user list of Acme', 'users'],
+          requiredPermissions: ['admin.audit.read', 'not.a.permission'],
+          roleKey: { nested: 'super_admin' },
+          method: 'email',
+          changedFields: ['displayName', 'free text here'],
+        },
+      } as never);
+      await db.getRepository(PlatformAdminAuditEventEntity).save({
+        actorAdminId: adminIds.alice,
+        action: 'admin.access.denied',
+        targetType: 'customer',
+        targetId: target,
+        outcome: 'denied',
+        ipAddress: '2001:db8::1',
+        userAgent: 'UA-F03',
+        metadata: {},
+      } as never);
+
+      const ops = principal('operations_admin');
+      const withIp = await auditQuery.list(ops, {
+        targetType: 'customer',
+        targetId: target,
+        limit: 10,
+      });
+      const [v6, dirty] = withIp.items;
+      expect(v6.ipAddress).toBe('2001:db8::1');
+      expect(dirty.ipAddress).toBeNull();
+      expect(dirty.metadata).toEqual({
+        result: 'denied',
+        accountType: 'business',
+        sections: ['summary', 'users'],
+        requiredPermissions: ['admin.audit.read'],
+        method: 'email',
+        changedFields: ['displayName'],
+      });
+      const json = JSON.stringify(withIp);
+      for (const leak of [
+        'reembolso',
+        'evil.example',
+        'Acme',
+        '<script>',
+        'free text',
+      ]) {
+        expect(json).not.toContain(leak);
+      }
+
+      const readOnly = await auditQuery.list(principal('read_only'), {
+        targetType: 'customer',
+        targetId: target,
+        limit: 10,
+      });
+      expect(readOnly.items.every((item) => !('ipAddress' in item))).toBe(true);
+      expect(JSON.stringify(readOnly)).not.toMatch(/2001:db8|10\.0\.0\.1/);
+    });
+
+    it('F04: an impossible calendar date in a cursor is a 400, not a database error', async () => {
+      const impossible = encodeAdminCursor({
+        ts: '2026-02-31T10:00:00.123456Z',
+        id: randomUUID(),
+      });
+      const badHour = encodeAdminCursor({
+        ts: '2026-12-09T24:00:00.000000Z',
+        id: randomUUID(),
+      });
+      for (const cursor of [impossible, badHour]) {
+        await expect(customers.list({ limit: 3, cursor })).rejects.toThrow(
+          BadRequestException,
+        );
+        await expect(
+          auditQuery.list(principal('read_only'), { cursor }),
+        ).rejects.toThrow(BadRequestException);
+      }
+      // A valid leap day with microseconds still reaches PostgreSQL and pages.
+      const leap = encodeAdminCursor({
+        ts: '2024-02-29T23:59:59.999999Z',
+        id: randomUUID(),
+      });
+      await expect(
+        customers.list({ limit: 3, cursor: leap }),
+      ).resolves.toMatchObject({ items: [] });
+    });
+
+    it('F05: links to different agencies are reported as ambiguous, links to one agency are not', async () => {
+      const conflict = randomUUID();
+      const duplicate = randomUUID();
+      const accounts = db.getRepository(PlatformAccountEntity);
+      const links = db.getRepository(AgencyClient);
+      const link = (tenantId: string, managed: string) =>
+        links.insert({
+          tenantId,
+          workspaceId: randomUUID(),
+          displayName: 'private label',
+          managedTenantId: managed,
+        } as never);
+      for (const [tenantId, name] of [
+        [conflict, 'Conflicted'],
+        [duplicate, 'Duplicated'],
+      ]) {
+        await accounts.insert({
+          tenantId,
+          accountType: 'business' as never,
+          displayName: name,
+          status: 'active' as never,
+          createdAt: new Date(Date.parse('2026-01-02T00:00:00Z')),
+        } as never);
+      }
+      try {
+        await link(t.agencyA, conflict);
+        await link(t.agencyB, conflict); // a different agency claims it too
+        await link(t.agencyA, duplicate);
+        await link(t.agencyA, duplicate); // the same agency, twice
+
+        const page = await customers.list({ limit: 100 });
+        const byTenant = new Map(page.items.map((i) => [i.tenantId, i]));
+        expect(byTenant.get(conflict)!.managingAgency).toMatchObject({
+          linkCount: 2,
+          ambiguous: true,
+        });
+        expect(byTenant.get(duplicate)!.managingAgency).toMatchObject({
+          tenantId: t.agencyA,
+          linkCount: 2,
+          ambiguous: false,
+        });
+        expect(byTenant.get(t.m1)!.managingAgency).toMatchObject({
+          linkCount: 1,
+          ambiguous: false,
+        });
+
+        const detail = await customers.detail(
+          principal('super_admin'),
+          conflict,
+        );
+        expect(detail.managingAgency).toMatchObject({
+          linkCount: 2,
+          ambiguous: true,
+        });
+        const duplicated = await customers.detail(
+          principal('super_admin'),
+          duplicate,
+        );
+        expect(duplicated.managingAgency).toMatchObject({
+          linkCount: 2,
+          ambiguous: false,
+        });
+        // Nothing is repaired, moved or deleted by reading.
+        expect(
+          await links.count({ where: { managedTenantId: conflict } }),
+        ).toBe(2);
+      } finally {
+        await links.delete({ managedTenantId: In([conflict, duplicate]) });
+        await accounts.delete({ tenantId: In([conflict, duplicate]) });
       }
     });
 

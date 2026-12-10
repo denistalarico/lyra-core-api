@@ -89,6 +89,12 @@ export type AdminManagingAgency = {
   displayName: string | null;
   /** More than 1 flags an anomalous duplicate link. */
   linkCount: number;
+  /**
+   * true when the active links of this managed tenant point to different
+   * agencies. The agency fields then describe only the oldest link and must not
+   * be presented as the confirmed manager.
+   */
+  ambiguous: boolean;
 };
 
 export type AdminCustomersPage = AdminPage<AdminCustomerSummary> & {
@@ -327,7 +333,7 @@ export class AdminCustomersService {
 
   async detail(
     principal: AdminPrincipal,
-    tenantId: string,
+    requestedTenantId: string,
     client: ClientContext = {},
   ): Promise<AdminCustomerDetail> {
     const account = await this.accounts
@@ -342,9 +348,14 @@ export class AdminCustomersService {
         'a.createdAt',
         'a.updatedAt',
       ])
-      .where('a.tenantId = :tenantId', { tenantId })
+      .where('a.tenantId = :tenantId', { tenantId: requestedTenantId })
       .getOne();
     if (!account) throw new NotFoundException('Customer account not found.');
+    // The URL spelling only locates the account (uuid compare is case
+    // insensitive). Every derived read, map lookup and audit target below uses
+    // the identifier PostgreSQL returned, so "ABC…" and "abc…" are one account
+    // and one history instead of two textual identities.
+    const tenantId = account.tenantId;
 
     const access = {
       users: principal.permissions.includes('admin.customers.users.read'),
@@ -535,6 +546,9 @@ export class AdminCustomersService {
       const existing = result.get(row.managed_tenant_id);
       if (existing) {
         existing.linkCount += 1;
+        if (row.agency_tenant_id !== existing.tenantId) {
+          existing.ambiguous = true;
+        }
         continue;
       }
       result.set(row.managed_tenant_id, {
@@ -542,6 +556,7 @@ export class AdminCustomersService {
         accountId: row.agency_account_id,
         displayName: row.agency_name,
         linkCount: 1,
+        ambiguous: false,
       });
     }
     return result;

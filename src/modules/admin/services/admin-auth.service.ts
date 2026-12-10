@@ -458,9 +458,13 @@ export class AdminAuthService {
       session.expiresAt.getTime() <= Date.now()
     ) {
       if (session.status === 'active') {
-        session.status = 'expired';
-        session.revokedAt = new Date();
-        await this.sessionRepository.save(session);
+        // Conditional UPDATE of the two columns only: a whole-entity save
+        // would write back every field read earlier, including a refresh
+        // token hash another request has rotated since.
+        await this.sessionRepository.update(
+          { id: session.id, status: 'active' },
+          { status: 'expired', revokedAt: new Date() },
+        );
       }
       throw new UnauthorizedException('Invalid administrative session.');
     }
@@ -556,8 +560,17 @@ export class AdminAuthService {
       return { success: true };
     }
 
+    // The cookie may be one rotation behind: a refresh that landed after the
+    // browser built this request has already moved the current hash to
+    // `previousRefreshTokenHash`. Matching it only ever *revokes* — it never
+    // authorises new tokens (refresh() treats it as reuse) — so the logout
+    // reaches the session instead of silently missing it.
+    const logoutHash = this.hashToken(refreshToken);
     const session = await this.sessionRepository.findOne({
-      where: { refreshTokenHash: this.hashToken(refreshToken) },
+      where: [
+        { refreshTokenHash: logoutHash },
+        { previousRefreshTokenHash: logoutHash },
+      ],
     });
     if (session && session.status === 'active') {
       await this.revokeSession(session, client, 'logout');
@@ -936,9 +949,14 @@ export class AdminAuthService {
     client: LoginRequestContext,
     reason: string,
   ): Promise<void> {
+    // Atomic and column-scoped: `session` may be stale (it was read before a
+    // concurrent rotation), so only status/revokedAt are written, and only
+    // while the row is still active. Never `save(session)` here.
+    await this.sessionRepository.update(
+      { id: session.id, status: 'active' },
+      { status: 'revoked', revokedAt: new Date() },
+    );
     session.status = 'revoked';
-    session.revokedAt = new Date();
-    await this.sessionRepository.save(session);
     await this.auditService.record({
       actorAdminId: session.adminId,
       actorUserId: session.userId,
