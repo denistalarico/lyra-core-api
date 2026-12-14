@@ -11,7 +11,7 @@ import {
 
 describe('leadflow refusal catalog', () => {
   it('is versioned', () => {
-    expect(LEADFLOW_REFUSAL_CATALOG_VERSION).toBe(2);
+    expect(LEADFLOW_REFUSAL_CATALOG_VERSION).toBe(3);
   });
 
   it.each([
@@ -62,6 +62,41 @@ describe('leadflow refusal catalog', () => {
     '',
   ])('does not match %j', (text) => {
     expect(recognizeLeadFlowRefusal(text)).toBeNull();
+  });
+
+  it.each([
+    ['Não quero', 'Quer adicionar uma bebida?'],
+    ['Não, obrigado, não preciso.', 'Precisa de nota fiscal?'],
+    ['não quero nada', 'Anotado. Mais alguma coisa?'],
+    ['Não quero nada não, valeu', 'Posso ajudar em algo mais?'],
+    ['Não preciso', 'Gostaria de agendar? Tenho horário amanhã.'],
+    ['Não quero', 'Por R$ 5.50 a mais, quer a borda recheada?'],
+  ])('keeps the lead when %j answers the offer %j', (text, question) => {
+    expect(
+      recognizeLeadFlowRefusal(text, { previousOutboundText: question }),
+    ).toBeNull();
+  });
+
+  it.each([
+    ['Não quero', 'Qual é o seu nome?'],
+    ['Não quero', 'Segue o orçamento. Fico à disposição.'],
+    ['Não quero', 'Se quiser, é só chamar.'],
+    ['Não quero', 'Você ainda tem interesse?'],
+    ['Não quero', null],
+    ['Não tenho interesse', 'Quer agendar?'],
+    ['Sem interesse', 'Quer agendar?'],
+  ])('still recognizes %j after %j', (text, question) => {
+    expect(
+      recognizeLeadFlowRefusal(text, { previousOutboundText: question }),
+    ).toBe('no_longer_interested');
+  });
+
+  it('keeps a wrong contact after an offer', () => {
+    expect(
+      recognizeLeadFlowRefusal('Número errado', {
+        previousOutboundText: 'Quer agendar?',
+      }),
+    ).toBe('wrong_contact');
   });
 
   it('ignores null and undefined', () => {

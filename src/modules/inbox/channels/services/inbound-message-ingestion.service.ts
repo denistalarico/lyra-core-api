@@ -43,6 +43,7 @@ import {
 } from '../../services/leadflow-contact-opt-out';
 import {
   clearLeadFlowOutreachStopped,
+  recognizeLeadFlowRefusalInConversation,
   recordLeadFlowOutreachStopped,
   type LeadFlowOutreachStoppedState,
 } from '../../services/leadflow-outreach-stop';
@@ -137,14 +138,6 @@ export class InboundMessageIngestionService {
       const channelQualification = internalContact
         ? { status: 'internal' as const, reason: 'workspace_internal_contact' }
         : await this.qualify(manager, input, channel);
-      const refusalKind =
-        !internalContact && !ignoredContact && input.messageType === 'text'
-          ? recognizeLeadFlowRefusal(input.content)
-          : null;
-      const refusalText =
-        refusalKind === 'no_longer_interested' &&
-        isExplicitLeadFlowCommercialRefusal(input.content);
-
       let conversation = await manager
         .getRepository(InboxConversationEntity)
         .findOne({
@@ -165,6 +158,19 @@ export class InboundMessageIngestionService {
       ) {
         throw new Error('inbox_channel_conversation_company_scope_mismatch');
       }
+      const refusalKind =
+        internalContact || ignoredContact || input.messageType !== 'text'
+          ? null
+          : conversation
+            ? await recognizeLeadFlowRefusalInConversation(
+                manager,
+                conversation,
+                { content: input.content, occurredAt },
+              )
+            : recognizeLeadFlowRefusal(input.content);
+      const refusalText =
+        refusalKind === 'no_longer_interested' &&
+        isExplicitLeadFlowCommercialRefusal(input.content);
       const commercialRefusal =
         refusalText &&
         (channelQualification.status === 'qualified' ||

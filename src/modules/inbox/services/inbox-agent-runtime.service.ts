@@ -22,11 +22,11 @@ import {
 } from '../../crm/services/crm-opportunity-follow-up';
 import {
   hasLeadFlowOutreachStopped,
+  recognizeLeadFlowRefusalInConversation,
   recordLeadFlowOutreachStopped,
   resolveLeadFlowOutreachStop,
   type LeadFlowOutreachStoppedState,
 } from './leadflow-outreach-stop';
-import { recognizeLeadFlowRefusal } from './leadflow-refusal.catalog';
 import {
   CrmAiStageTransitionCatalog,
   CrmStageTransitionPolicyService,
@@ -1166,7 +1166,11 @@ export class InboxAgentRuntimeService {
   ): Promise<void> {
     const refusalKind =
       latestInbound?.messageType === 'text'
-        ? recognizeLeadFlowRefusal(latestInbound.content)
+        ? await recognizeLeadFlowRefusalInConversation(
+            manager,
+            conversation,
+            latestInbound,
+          )
         : null;
     const outreachStop = resolveLeadFlowOutreachStop({
       handoff: proposal.handoff,

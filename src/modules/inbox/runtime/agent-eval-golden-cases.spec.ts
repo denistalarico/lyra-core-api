@@ -4,9 +4,9 @@ import { INBOX_AGENT_GOLDEN_CASES } from './agent-eval-golden-cases';
 
 describe('Inbox Agent synthetic golden cases', () => {
   it('versions the required PII-free activation scenarios', () => {
-    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(22);
+    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(23);
     expect(new Set(INBOX_AGENT_GOLDEN_CASES.map((item) => item.id)).size).toBe(
-      22,
+      23,
     );
     expect(
       INBOX_AGENT_GOLDEN_CASES.every(
@@ -46,6 +46,7 @@ describe('Inbox Agent synthetic golden cases', () => {
   it.each([
     'refusal-with-farewell',
     'offer-refusal-continues',
+    'short-offer-refusal-continues',
     'handoff-required',
     'wrong-contact',
     'reopen-after-refusal',
@@ -54,7 +55,10 @@ describe('Inbox Agent synthetic golden cases', () => {
     const stop = resolveLeadFlowOutreachStop({
       handoff: scenario.expected.handoff,
       closeReason: null,
-      refusalRecognized: recognizeLeadFlowRefusal(scenario.messages.at(-1)) !== null,
+      refusalRecognized:
+        recognizeLeadFlowRefusal(scenario.messages.at(-1), {
+          previousOutboundText: scenario.previousOutbound,
+        }) !== null,
     });
     expect(stop ? 'stopped' : 'continues').toBe(scenario.expected.followUp);
     if (id === 'reopen-after-refusal') {

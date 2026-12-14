@@ -1,5 +1,10 @@
+import { EntityManager, In, LessThanOrEqual, Not } from 'typeorm';
 import type { InboxConversationEntity } from '../entities/inbox-conversation.entity';
-import type { LeadFlowRefusalKind } from './leadflow-refusal.catalog';
+import { InboxMessageEntity } from '../entities/inbox-message.entity';
+import {
+  recognizeLeadFlowRefusal,
+  type LeadFlowRefusalKind,
+} from './leadflow-refusal.catalog';
 
 /**
  * Marks a conversation as "stop contacting this lead" (§8A.4).
@@ -87,4 +92,36 @@ export function resolveLeadFlowOutreachStop(input: {
   if (input.handoff) return 'handoff';
   if (input.closeReason) return 'close_proposed';
   return null;
+}
+
+/**
+ * Recognizes a refusal in the light of the last message the lead had received.
+ * The history is only read when the words alone would already be a refusal.
+ */
+export async function recognizeLeadFlowRefusalInConversation(
+  manager: EntityManager,
+  conversation: Pick<
+    InboxConversationEntity,
+    'id' | 'tenantId' | 'workspaceId'
+  >,
+  message: Pick<InboxMessageEntity, 'content' | 'occurredAt'>,
+): Promise<LeadFlowRefusalKind | null> {
+  if (!recognizeLeadFlowRefusal(message.content)) return null;
+  const previousOutbound = await manager
+    .getRepository(InboxMessageEntity)
+    .findOne({
+      select: { id: true, content: true },
+      where: {
+        tenantId: conversation.tenantId,
+        workspaceId: conversation.workspaceId,
+        conversationId: conversation.id,
+        direction: 'outbound',
+        status: Not(In(['draft', 'failed'])),
+        occurredAt: LessThanOrEqual(message.occurredAt),
+      },
+      order: { occurredAt: 'DESC' },
+    });
+  return recognizeLeadFlowRefusal(message.content, {
+    previousOutboundText: previousOutbound?.content,
+  });
 }

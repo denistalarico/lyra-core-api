@@ -102,6 +102,7 @@ describe('InboxAgentRuntimeService safety contracts', () => {
       proposal: Record<string, unknown>,
       content: string,
       metadata: Record<string, unknown> = {},
+      previousOutbound: string | null = null,
     ) => {
       const card = {
         id: 'opp-1',
@@ -119,6 +120,11 @@ describe('InboxAgentRuntimeService safety contracts', () => {
         setLock: jest.fn().mockReturnThis(),
         getMany: jest.fn().mockResolvedValue([card]),
         update: jest.fn(),
+        findOne: jest
+          .fn()
+          .mockResolvedValue(
+            previousOutbound ? { id: 'out-1', content: previousOutbound } : null,
+          ),
       };
       const manager = { getRepository: () => repository };
       const conversation = { id: 'c-1', tenantId: 't', workspaceId: 'w', metadata };
@@ -158,6 +164,16 @@ describe('InboxAgentRuntimeService safety contracts', () => {
           }),
         },
       }));
+    });
+
+    it('keeps the cadence when a short "no" answers an offer', async () => {
+      const { conversation } = await run(
+        {},
+        'Não quero',
+        {},
+        'Quer adicionar uma bebida?',
+      );
+      expect(conversation.metadata).not.toHaveProperty('leadflowOutreachStopped');
     });
 
     it('does not overwrite the stop with new drafts', async () => {

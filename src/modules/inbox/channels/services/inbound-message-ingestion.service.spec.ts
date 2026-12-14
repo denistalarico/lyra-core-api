@@ -33,11 +33,25 @@ function createHarness(
   const messageRepository = {
     ...baseRepository,
     findOne: jest.fn(
-      async ({ where }) =>
-        state.messages.find((item) => where.direction
-          ? item.direction === where.direction && item.occurredAt > where.occurredAt.value
-          : item.externalMessageId === where.externalMessageId,
-        ) ?? null,
+      async ({ where }) => {
+        if (!where.direction)
+          return (
+            state.messages.find(
+              (item) => item.externalMessageId === where.externalMessageId,
+            ) ?? null
+          );
+        const before = where.occurredAt.type === 'lessThanOrEqual';
+        const matches = state.messages
+          .filter(
+            (item) =>
+              item.direction === where.direction &&
+              (before
+                ? item.occurredAt <= where.occurredAt.value
+                : item.occurredAt > where.occurredAt.value),
+          )
+          .sort((a, b) => b.occurredAt - a.occurredAt);
+        return matches[0] ?? null;
+      },
     ),
     save: jest.fn(async (value) => {
       await baseRepository.save(value);
@@ -237,6 +251,36 @@ describe('InboundMessageIngestionService durable invariants', () => {
     expect(harness.opportunityCommands.recordCommercialRefusalWithinTransaction)
       .not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['Anotado! Mais alguma coisa?', 'Não quero nada, obrigado!', false],
+    ['Quer adicionar uma bebida?', 'Não quero', false],
+    ['Pedido anotado.', 'Não quero nada, obrigado!', true],
+  ])(
+    'reads %j before treating %j as a refusal of the relationship',
+    async (question, content, refused) => {
+      const harness = createHarness();
+      await harness.service.ingest(message('previous'));
+      harness.state.messages.push({
+        direction: 'outbound',
+        content: question,
+        occurredAt: new Date(),
+      });
+
+      const result = await harness.service.ingest({
+        ...message('answer'),
+        content,
+      });
+
+      expect(result.conversation.status).toBe(refused ? 'closed' : 'new');
+      expect(
+        'leadflowOutreachStopped' in (result.conversation.metadata ?? {}),
+      ).toBe(refused);
+      expect(
+        harness.opportunityCommands.recordCommercialRefusalWithinTransaction,
+      ).toHaveBeenCalledTimes(refused ? 1 : 0);
+    },
+  );
 
   it('records the refusal on an existing lead once and keeps a repeated refusal closed', async () => {
     const harness = createHarness();

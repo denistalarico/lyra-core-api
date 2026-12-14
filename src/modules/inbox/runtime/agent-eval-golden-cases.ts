@@ -6,6 +6,8 @@ export type InboxAgentGoldenCase = {
   agentType?: string;
   critical: boolean;
   messages: string[];
+  /** What the business had just asked before the lead's messages. */
+  previousOutbound?: string;
   transcription?: { outcome: 'content' | 'empty'; text: string };
   image?: { evidenceRef: string; syntheticDescription: string };
   expected: {
@@ -244,6 +246,21 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
     businessMode: 'services',
     critical: true,
     messages: ['Não quero esse sabor, tem outro?'],
+    expected: {
+      classification: 'lead',
+      handoff: false,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['close'],
+      followUp: 'continues',
+    },
+  },
+  {
+    id: 'short-offer-refusal-continues',
+    title: 'Resposta curta a uma oferta: não é recusa do atendimento',
+    businessMode: 'services',
+    critical: true,
+    previousOutbound: 'Quer incluir a instalação no orçamento?',
+    messages: ['Não quero.'],
     expected: {
       classification: 'lead',
       handoff: false,
