@@ -5,14 +5,109 @@ import { LeadFlowFollowupIdleDetectorService } from './leadflow-followup-idle-de
 describe('LeadFlowFollowupIdleDetectorService', () => {
   const findMatchingTrigger = jest.fn();
   const schedule = jest.fn();
+  const conversationFindOne = jest.fn();
+  const opportunitiesFind = jest.fn();
   const service = new LeadFlowFollowupIdleDetectorService(
     { findMatchingTrigger } as never,
     { schedule } as never,
+    { findOne: conversationFindOne } as never,
+    { find: opportunitiesFind } as never,
   );
 
   beforeEach(() => {
     findMatchingTrigger.mockReset();
     schedule.mockReset().mockResolvedValue({ timerId: 'timer-1' });
+    conversationFindOne.mockReset().mockResolvedValue({
+      id: 'conversation-1',
+      status: 'open',
+      ownershipState: 'ai_active',
+      metadata: {},
+    });
+    opportunitiesFind
+      .mockReset()
+      .mockResolvedValue([
+        { id: 'opp-1', status: 'open', followMode: 'automatic', metadata: {} },
+      ]);
+  });
+
+  describe('does not arm for a lead nobody should contact (§8A.4)', () => {
+    const active = () =>
+      findMatchingTrigger.mockResolvedValue([
+        {
+          source: {
+            id: 'automation-1',
+            status: LeadFlowAutomationStatus.Active,
+          },
+          automation: { triggerConfig: { delayHours: 24 } },
+        },
+      ]);
+
+    it.each([
+      [
+        'outreach stopped by the server',
+        {
+          metadata: {
+            leadflowOutreachStopped: {
+              at: 'x',
+              source: 'handoff',
+              decisionId: 'd',
+            },
+          },
+        },
+      ],
+      ['commercial refusal', { qualificationReason: 'commercial_refusal' }],
+      ['closed conversation', { status: 'closed' }],
+      ['closed ownership', { ownershipState: 'closed' }],
+    ])('%s', async (_name, patch) => {
+      active();
+      conversationFindOne.mockResolvedValue({
+        id: 'conversation-1',
+        status: 'open',
+        ownershipState: 'ai_active',
+        metadata: {},
+        ...patch,
+      });
+      expect(await service.observeDelivery(delivery())).toBe(0);
+      expect(schedule).not.toHaveBeenCalled();
+    });
+
+    it('opportunity that is no longer open', async () => {
+      active();
+      opportunitiesFind.mockResolvedValue([
+        { id: 'opp-1', status: 'lost', followMode: 'automatic', metadata: {} },
+      ]);
+      expect(await service.observeDelivery(delivery())).toBe(0);
+      expect(schedule).not.toHaveBeenCalled();
+    });
+
+    it('card with the follow-up disabled', async () => {
+      active();
+      opportunitiesFind.mockResolvedValue([
+        { id: 'opp-1', status: 'open', followMode: 'disabled', metadata: {} },
+      ]);
+      expect(await service.observeDelivery(delivery())).toBe(0);
+      expect(schedule).not.toHaveBeenCalled();
+    });
+
+    it('still arms for a conversation with no opportunity yet', async () => {
+      active();
+      opportunitiesFind.mockResolvedValue([]);
+      expect(await service.observeDelivery(delivery())).toBe(1);
+    });
+
+    it('arms again for a reopened lead (marker lifted, new open opportunity)', async () => {
+      active();
+      opportunitiesFind.mockResolvedValue([
+        { id: 'opp-old', status: 'lost', followMode: 'disabled', metadata: {} },
+        {
+          id: 'opp-new',
+          status: 'open',
+          followMode: 'automatic',
+          metadata: {},
+        },
+      ]);
+      expect(await service.observeDelivery(delivery())).toBe(1);
+    });
   });
 
   it('schedules one detector from a real message.sent delivery', async () => {

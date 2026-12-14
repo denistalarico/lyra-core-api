@@ -119,6 +119,50 @@ describe('LeadFlowFollowupTimerConsumer', () => {
     expect(schedule).not.toHaveBeenCalled();
   });
 
+  it('stops a timer armed before the lead refused or the agent handed off (leadflowOutreachStopped)', async () => {
+    conversationsFindOne.mockResolvedValueOnce({
+      id: 'conversation-1',
+      status: 'open',
+      ownershipState: 'ai_active',
+      metadata: {
+        leadflowOutreachStopped: {
+          at: '2026-07-26T12:05:00.000Z',
+          source: 'refusal_recognized',
+          decisionId: 'decision-1',
+        },
+      },
+    });
+
+    await consumer.handleTimer(deliveryEnvelope());
+
+    expect(send).not.toHaveBeenCalled();
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
+  it('does not emit conversation.idle once outreach was stopped', async () => {
+    conversationsFindOne.mockResolvedValueOnce({
+      id: 'conversation-1',
+      status: 'open',
+      ownershipState: 'ai_active',
+      metadata: {
+        leadflowOutreachStopped: {
+          at: '2026-07-26T12:05:00.000Z',
+          source: 'handoff',
+          decisionId: 'decision-1',
+        },
+      },
+    });
+    messagesFindOne.mockResolvedValue({
+      id: 'message-1',
+      direction: 'outbound',
+      occurredAt: new Date('2026-07-26T12:00:00.000Z'),
+    });
+
+    await consumer.handleTimer(idleEnvelope());
+
+    expect(outboxInsert).not.toHaveBeenCalled();
+  });
+
   it('emits conversation.idle only while the baseline is still latest', async () => {
     messagesFindOne.mockResolvedValue({
       id: 'message-1',

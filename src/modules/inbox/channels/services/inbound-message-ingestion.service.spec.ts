@@ -391,6 +391,33 @@ describe('InboundMessageIngestionService durable invariants', () => {
     },
   );
 
+  it('lifts the "stop contacting" marker when a refused lead comes back as a fresh cycle (§8A.4)', async () => {
+    const harness = createHarness();
+    await harness.service.ingest(message('wamid.stop-first'));
+    harness.state.batches[0].status = 'completed';
+    Object.assign(harness.state.conversation!, {
+      status: 'closed',
+      ownershipState: 'closed',
+      closedAt: new Date(),
+      metadata: {
+        keep: 'me',
+        leadflowOutreachStopped: {
+          at: '2026-12-14T00:00:00.000Z',
+          source: 'refusal_recognized',
+          decisionId: 'decision-1',
+        },
+      },
+    });
+
+    const result = await harness.service.ingest(message('wamid.stop-return'));
+
+    expect(result.conversation.status).toBe('new');
+    expect(result.conversation.metadata).toMatchObject({ keep: 'me' });
+    expect(result.conversation.metadata).not.toHaveProperty(
+      'leadflowOutreachStopped',
+    );
+  });
+
   it('keeps an open paused conversation under human control', async () => {
     const activationPolicy = {
       evaluate: jest

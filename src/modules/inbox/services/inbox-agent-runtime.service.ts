@@ -20,6 +20,13 @@ import {
   writeOpportunityFollowUp,
 } from '../../crm/services/crm-opportunity-follow-up';
 import {
+  recordLeadFlowOutreachStopped,
+  resolveLeadFlowOutreachStop,
+  type LeadFlowOutreachStopSource,
+} from './leadflow-outreach-stop';
+import { isExplicitLeadFlowCommercialRefusal } from './leadflow-contact-opt-out';
+import { recognizeLeadFlowRefusal } from './leadflow-refusal.catalog';
+import {
   CrmAiStageTransitionCatalog,
   CrmStageTransitionPolicyService,
 } from '../../crm/services/crm-stage-transition-policy.service';
@@ -930,10 +937,35 @@ export class InboxAgentRuntimeService {
             [PLAYBOOK_PROGRESS_METADATA_KEY]: nextProgress,
           };
         }
+        // Stopping contact is always safe, so it needs no human approval: a
+        // handoff, a proposed close or a refusal switches the follow-up off now.
+        const outreachStop = resolveLeadFlowOutreachStop({
+          handoff: proposal.handoff,
+          closeReason: proposal.close_reason,
+          refusalRecognized:
+            latestInbound?.messageType === 'text' &&
+            (recognizeLeadFlowRefusal(latestInbound.content) !== null ||
+              isExplicitLeadFlowCommercialRefusal(latestInbound.content)),
+        });
+        if (outreachStop) {
+          lockedConversation.metadata = recordLeadFlowOutreachStopped(
+            lockedConversation.metadata,
+            {
+              at: new Date().toISOString(),
+              source: outreachStop,
+              decisionId,
+            },
+          );
+        }
         await manager
           .getRepository(InboxConversationEntity)
           .save(lockedConversation);
-        await this.saveFollowUpDrafts(manager, opportunity, proposal);
+        await this.saveFollowUpDrafts(
+          manager,
+          opportunity,
+          proposal,
+          outreachStop ? { source: outreachStop, decisionId } : null,
+        );
         const policyActions = this.evaluateGovernedActions({
           decisionId,
           batch,
@@ -1154,8 +1186,13 @@ export class InboxAgentRuntimeService {
     manager: EntityManager,
     opportunity: CrmOpportunityEntity | null | undefined,
     proposal: AgentDecisionV1,
+    stop: { source: LeadFlowOutreachStopSource; decisionId: string } | null,
   ): Promise<void> {
     if (!opportunity) return;
+    if (stop) {
+      await this.stopFollowUp(manager, opportunity, stop);
+      return;
+    }
     const sameDay = draftText(proposal.follow_text);
     const nextDay = draftText(proposal.follow_text_next_day);
     if (!sameDay && !nextDay) return;
@@ -1175,6 +1212,43 @@ export class InboxAgentRuntimeService {
         followMessage: opportunity.followMessage,
         // TypeORM's deep-partial type cannot express an open jsonb bag; the
         // value is the entity's own column, already merged by the writer above.
+        metadata: opportunity.metadata as never,
+      },
+    );
+  }
+
+  /**
+   * The lead refused, asked for a person or the agent proposed to close: the
+   * card stops proposing follow-ups. The agent's drafts are dropped (a person's
+   * own texts on a manual card are kept) and the reason stays on the card.
+   */
+  private async stopFollowUp(
+    manager: EntityManager,
+    opportunity: CrmOpportunityEntity,
+    stop: { source: LeadFlowOutreachStopSource; decisionId: string },
+  ): Promise<void> {
+    const agentDrafts =
+      readOpportunityFollowUp(opportunity).mode === 'automatic';
+    writeOpportunityFollowUp(opportunity, {
+      mode: 'disabled',
+      ...(agentDrafts
+        ? { texts: { d0: null, d1: null }, textsSource: 'agent' as const }
+        : {}),
+      stopped: {
+        reason: stop.source,
+        at: new Date().toISOString(),
+        decisionId: stop.decisionId,
+      },
+    });
+    await manager.getRepository(CrmOpportunityEntity).update(
+      {
+        id: opportunity.id,
+        tenantId: opportunity.tenantId,
+        workspaceId: opportunity.workspaceId,
+      },
+      {
+        followMode: opportunity.followMode,
+        followMessage: opportunity.followMessage,
         metadata: opportunity.metadata as never,
       },
     );

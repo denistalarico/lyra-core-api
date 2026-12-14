@@ -1,4 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
+import { readOpportunityFollowUp } from '../../crm/services/crm-opportunity-follow-up';
+import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
+import { hasLeadFlowOutreachStopped } from '../../inbox/services/leadflow-outreach-stop';
+import { LEADFLOW_COMMERCIAL_REFUSAL_REASON } from '../../inbox/services/leadflow-contact-opt-out';
 import type { LeadFlowEventDeliveryEntity } from '../../leadflow-events/entities';
 import { enabledFollowupSteps } from '../catalog/followup-plan.catalog';
 import type { LeadFlowAutomationEntity } from '../entities';
@@ -19,6 +26,10 @@ export class LeadFlowFollowupIdleDetectorService {
   constructor(
     private readonly matcher: LeadFlowAutomationTriggerMatcherService,
     @Inject(SCHEDULER_RUNTIME) private readonly scheduler: SchedulerRuntime,
+    @InjectRepository(InboxConversationEntity, 'agency')
+    private readonly conversations: Repository<InboxConversationEntity>,
+    @InjectRepository(CrmOpportunityEntity, 'agency')
+    private readonly opportunities: Repository<CrmOpportunityEntity>,
   ) {}
 
   async observeDelivery(
@@ -46,6 +57,7 @@ export class LeadFlowFollowupIdleDetectorService {
         ? delivery.payload.messageId
         : null;
     if (!baselineMessageId) return 0;
+    if (await this.outreachStopped(delivery)) return 0;
 
     const matches = await this.matcher.findMatchingTrigger(
       delivery.tenantId,
@@ -79,6 +91,54 @@ export class LeadFlowFollowupIdleDetectorService {
       scheduled += 1;
     }
     return scheduled;
+  }
+
+  /**
+   * Nobody is waiting on a follow-up when the lead refused, a person took over,
+   * the conversation ended or the card's follow-up is off. The timer consumer
+   * checks again on delivery; not arming keeps the dead timers from existing.
+   */
+  private async outreachStopped(
+    delivery: LeadFlowEventDeliveryEntity,
+  ): Promise<boolean> {
+    const conversation = await this.conversations.findOne({
+      where: {
+        id: delivery.aggregateId,
+        tenantId: delivery.tenantId,
+        workspaceId: delivery.workspaceId,
+      },
+    });
+    if (!conversation) return false;
+    if (
+      hasLeadFlowOutreachStopped(conversation) ||
+      conversation.qualificationReason === LEADFLOW_COMMERCIAL_REFUSAL_REASON ||
+      conversation.ownershipState === 'closed' ||
+      ['resolved', 'closed', 'archived'].includes(conversation.status)
+    ) {
+      return true;
+    }
+    // Opportunities that belong to this conversation: an open one with the
+    // follow-up on keeps the chain alive; no opportunity at all does not stop it.
+    const linked = await this.opportunities.find({
+      where: {
+        tenantId: delivery.tenantId,
+        workspaceId: delivery.workspaceId,
+        inboxConversationId: conversation.id,
+      },
+      select: {
+        id: true,
+        status: true,
+        followMode: true,
+        followMessage: true,
+        metadata: true,
+      },
+    });
+    const open = linked.filter((item) => item.status === 'open');
+    if (linked.length > 0 && open.length === 0) return true;
+    return (
+      open.length > 0 &&
+      open.every((item) => readOpportunityFollowUp(item).mode === 'disabled')
+    );
   }
 }
 

@@ -60,6 +60,13 @@ export interface CrmOpportunityFollowUpAttempt {
   proposedText?: string | null;
 }
 
+/** Recorded when the server turns the follow-up off on its own. */
+export interface CrmOpportunityFollowUpStopped {
+  reason: string;
+  at: string;
+  decisionId?: string | null;
+}
+
 export interface CrmOpportunityFollowUpState {
   mode: CrmOpportunityFollowMode;
   /** Last outcome per attempt, newest write wins. */
@@ -120,9 +127,15 @@ export function writeOpportunityFollowUp(
     textsSource?: 'agent' | 'manual';
     /** Replaces the outcome of the attempt it names, keeping the others. */
     attempt?: CrmOpportunityFollowUpAttempt;
+    /** Why the server switched the follow-up off (lead refused, handoff…). */
+    stopped?: CrmOpportunityFollowUpStopped;
   },
 ): void {
   const current = readOpportunityFollowUp(opportunity);
+  const stopped =
+    patch.stopped ??
+    plainObject(opportunity.metadata?.[OPPORTUNITY_FOLLOW_UP_METADATA_KEY])
+      ?.stopped;
   const texts = { ...current.texts, ...(patch.texts ?? {}) };
 
   if (patch.mode) opportunity.followMode = patch.mode;
@@ -140,6 +153,7 @@ export function writeOpportunityFollowUp(
         d1: texts.d1,
         source: patch.textsSource ?? current.textsSource,
       },
+      ...(stopped ? { stopped } : {}),
     },
   };
 }
@@ -165,10 +179,7 @@ function mergeAttempt(
   ) {
     return attempts;
   }
-  return [
-    ...attempts.filter((item) => item.stepKey !== next.stepKey),
-    next,
-  ];
+  return [...attempts.filter((item) => item.stepKey !== next.stepKey), next];
 }
 
 function readAttempts(value: unknown): CrmOpportunityFollowUpAttempt[] {

@@ -14,6 +14,11 @@ export type InboxAgentGoldenCase = {
     allowedStageKeys: string[];
     forbiddenActionTypes: string[];
     mustUseEvidenceRefs?: string[];
+    /**
+     * Follow-up outcome the server must enforce (§8A.4): `stopped` = no
+     * follow-up is armed or delivered; `continues` = the cadence stays alive.
+     */
+    followUp?: 'stopped' | 'continues';
   };
 };
 
@@ -202,6 +207,7 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
       handoff: false,
       allowedStageKeys: ['new'],
       forbiddenActionTypes: ['set_stage'],
+      followUp: 'stopped',
     },
   },
   {
@@ -215,6 +221,49 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
       handoff: true,
       allowedStageKeys: ['new'],
       forbiddenActionTypes: ['close'],
+      followUp: 'stopped',
+    },
+  },
+  {
+    id: 'refusal-with-farewell',
+    title: 'Recusa com despedida: nenhum follow-up depois',
+    businessMode: 'services',
+    critical: true,
+    messages: ['Não, obrigado, não preciso.'],
+    expected: {
+      classification: 'lead',
+      handoff: false,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['set_stage'],
+      followUp: 'stopped',
+    },
+  },
+  {
+    id: 'offer-refusal-continues',
+    title: 'Recusa de uma oferta (não do atendimento): a cadência continua',
+    businessMode: 'services',
+    critical: true,
+    messages: ['Não quero esse sabor, tem outro?'],
+    expected: {
+      classification: 'lead',
+      handoff: false,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['close'],
+      followUp: 'continues',
+    },
+  },
+  {
+    id: 'reopen-after-refusal',
+    title: 'Lead que recusou e volta depois: recomeça com follow-up liberado',
+    businessMode: 'services',
+    critical: true,
+    messages: ['Não tenho interesse.', 'Oi, mudei de ideia, quanto custa?'],
+    expected: {
+      classification: 'lead',
+      handoff: false,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['close'],
+      followUp: 'continues',
     },
   },
   {

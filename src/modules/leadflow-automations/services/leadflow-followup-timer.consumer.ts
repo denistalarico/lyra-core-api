@@ -18,6 +18,7 @@ import {
   hasLeadFlowOutboundOptOut,
   LEADFLOW_COMMERCIAL_REFUSAL_REASON,
 } from '../../inbox/services/leadflow-contact-opt-out';
+import { hasLeadFlowOutreachStopped } from '../../inbox/services/leadflow-outreach-stop';
 import { ConversationOwnershipService } from '../../inbox/services/conversation-ownership.service';
 import { loadMetaMessagingWindow } from '../../inbox/channels/meta/meta-messaging-window';
 import { FOLLOWUP_IDLE_LEAD_RECIPE_KEY } from '../catalog/automation-recipes.catalog';
@@ -1160,6 +1161,9 @@ function isConversationTerminal(
   conversation: InboxConversationEntity,
 ): boolean {
   return (
+    // The server decided to stop contacting (refusal, handoff, proposed close).
+    // Re-read on every timer, so it also covers timers armed before that.
+    hasLeadFlowOutreachStopped(conversation) ||
     conversation.qualificationReason === LEADFLOW_COMMERCIAL_REFUSAL_REASON ||
     conversation.ownershipState === 'closed' ||
     ['resolved', 'closed', 'archived'].includes(conversation.status)

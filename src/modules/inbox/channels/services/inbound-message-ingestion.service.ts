@@ -40,6 +40,7 @@ import {
   recordLeadFlowOutboundOptOut,
   type SmsKeyword,
 } from '../../services/leadflow-contact-opt-out';
+import { clearLeadFlowOutreachStopped } from '../../services/leadflow-outreach-stop';
 
 const DEFAULT_DEBOUNCE_SECONDS = 20;
 
@@ -353,6 +354,11 @@ export class InboundMessageIngestionService {
         conversation.aiEnabled = aiActive;
         conversation.assignedUserId = null;
         conversation.assignedAgentId = aiActive ? channel.defaultAgentId : null;
+        // A lead who comes back after the conversation ended starts a fresh
+        // cycle: the earlier "stop contacting" no longer applies to it.
+        conversation.metadata = clearLeadFlowOutreachStopped(
+          conversation.metadata,
+        );
       }
 
       const enrichedIdentity = this.createConversationIdentityMetadata(input);

@@ -97,6 +97,90 @@ describe('InboxAgentRuntimeService safety contracts', () => {
     );
   });
 
+  describe('stopping the follow-up of a lead who refused (§8A.4)', () => {
+    const stop = { source: 'refusal_recognized', decisionId: 'decision-1' };
+    const run = async (
+      opportunity: Record<string, unknown> | null,
+      proposal: Record<string, unknown>,
+      stopArg: unknown,
+    ) => {
+      const update = jest.fn().mockResolvedValue(undefined);
+      const manager = { getRepository: () => ({ update }) };
+      const service = serviceWith({});
+      await (
+        service as unknown as {
+          saveFollowUpDrafts: (...args: unknown[]) => Promise<void>;
+        }
+      ).saveFollowUpDrafts(manager, opportunity, proposal, stopArg);
+      return update;
+    };
+    const card = (mode: string, d0: string | null = 'Oi, tudo bem?') => ({
+      id: 'opp-1',
+      tenantId: 't',
+      workspaceId: 'w',
+      followMode: mode,
+      followMessage: d0,
+      metadata: {
+        followUp: { texts: { d0, d1: 'Passando de novo', source: 'agent' } },
+      },
+    });
+
+    it('clears the agent drafts, disables the card and records why', async () => {
+      const opportunity = card('automatic');
+      const update = await run(
+        opportunity,
+        { follow_text: 'novo', follow_text_next_day: 'novo 2' },
+        stop,
+      );
+      expect(update).toHaveBeenCalledWith(
+        { id: 'opp-1', tenantId: 't', workspaceId: 'w' },
+        expect.objectContaining({
+          followMode: 'disabled',
+          followMessage: null,
+          metadata: {
+            followUp: expect.objectContaining({
+              texts: { d0: null, d1: null, source: 'agent' },
+              stopped: expect.objectContaining({
+                reason: 'refusal_recognized',
+                decisionId: 'decision-1',
+              }),
+            }),
+          },
+        }),
+      );
+    });
+
+    it('disables a manual card but keeps the texts the person wrote', async () => {
+      const opportunity = card('manual', 'Meu texto');
+      const update = await run(opportunity, {}, { ...stop, source: 'handoff' });
+      expect(update).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          followMode: 'disabled',
+          followMessage: 'Meu texto',
+        }),
+      );
+    });
+
+    it('does nothing without an opportunity (the conversation marker still stops it)', async () => {
+      const update = await run(null, {}, stop);
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('keeps saving the drafts as before when nothing stops the contact', async () => {
+      const update = await run(
+        card('automatic'),
+        { follow_text: 'Oi de novo', follow_text_next_day: null },
+        null,
+      );
+      expect(update).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ followMessage: 'Oi de novo' }),
+      );
+      expect(update.mock.calls[0][1]).not.toHaveProperty('followMode');
+    });
+  });
+
   it('claims due batches with transactional SKIP LOCKED', async () => {
     const query = jest.fn().mockResolvedValue([]);
     const dataSource = {
