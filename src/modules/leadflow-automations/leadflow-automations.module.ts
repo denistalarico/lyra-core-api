@@ -76,6 +76,8 @@ import {
 } from '../agency/entities/agency-settings.entities';
 import { CrmPipelineEntity } from '../crm/entities/crm-pipeline.entity';
 import { CrmOpportunityEntity } from '../crm/entities/crm-opportunity.entity';
+import { LeadFlowAgentEntity } from '../leadflow-agents/entities/leadflow-agent.entity';
+import { InboxMessageEntity } from '../inbox/entities/inbox-message.entity';
 import { InboxConversationEntity } from '../inbox/entities/inbox-conversation.entity';
 import { ScheduledItemEntity } from '../appointments/entities/scheduled-item.entity';
 import { NotificationRecipientEntity } from '../notifications/entities';
@@ -126,6 +128,8 @@ import { LeadFlowAppointmentLifecycleSchedulerService } from './services/leadflo
         AgencyWorkspaceEmailSettingsEntity,
         NotificationRecipientEntity,
         InboxChannelEntity,
+        InboxMessageEntity,
+        LeadFlowAgentEntity,
         ...LEADFLOW_CONTEXT_LOADER_ENTITIES,
       ],
       'agency',

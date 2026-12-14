@@ -12,6 +12,8 @@ import {
 import { InboxChannelEntity } from '../../inbox/entities/inbox-channel.entity';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
 import { InboxDomainOutboxEntity } from '../../inbox/entities/inbox-domain-outbox.entity';
+import { LeadFlowAgentEntity } from '../../leadflow-agents/entities/leadflow-agent.entity';
+import { isAttendedBySupport } from './leadflow-followup-role-gate';
 import { InboxMessageEntity } from '../../inbox/entities/inbox-message.entity';
 import { InboxSettingsEntity } from '../../inbox/entities/inbox-settings.entity';
 import {
@@ -94,6 +96,8 @@ export class LeadFlowFollowupTimerConsumer
     private readonly inboxChannels: Repository<InboxChannelEntity>,
     private readonly notifications: LeadFlowAutomationNotificationPublisher,
     private readonly ownership: ConversationOwnershipService,
+    @InjectRepository(LeadFlowAgentEntity, 'agency')
+    private readonly agents: Repository<LeadFlowAgentEntity>,
   ) {}
 
   onModuleInit(): void {
@@ -261,6 +265,16 @@ export class LeadFlowFollowupTimerConsumer
       where: conversationScope,
     });
     if (!conversation || isConversationTerminal(conversation)) return;
+    // Also covers timers armed before Support stopped having a cadence.
+    if (
+      await isAttendedBySupport(
+        { agents: this.agents, messages: this.messages },
+        conversation,
+      )
+    ) {
+      if (opportunityId) await this.clearNextFollowUp(envelope, opportunityId);
+      return;
+    }
     if (
       booleanField(envelope.payload.stopIfHandoff, true) &&
       isHandoff(conversation)

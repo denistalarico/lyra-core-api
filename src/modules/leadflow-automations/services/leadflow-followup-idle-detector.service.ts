@@ -4,6 +4,8 @@ import { Repository } from 'typeorm';
 import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
 import { readOpportunityFollowUp } from '../../crm/services/crm-opportunity-follow-up';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
+import { InboxMessageEntity } from '../../inbox/entities/inbox-message.entity';
+import { LeadFlowAgentEntity } from '../../leadflow-agents/entities/leadflow-agent.entity';
 import { hasLeadFlowOutreachStopped } from '../../inbox/services/leadflow-outreach-stop';
 import { LEADFLOW_COMMERCIAL_REFUSAL_REASON } from '../../inbox/services/leadflow-contact-opt-out';
 import type { LeadFlowEventDeliveryEntity } from '../../leadflow-events/entities';
@@ -11,6 +13,7 @@ import { enabledFollowupSteps } from '../catalog/followup-plan.catalog';
 import type { LeadFlowAutomationEntity } from '../entities';
 import { LeadFlowAutomationStatus } from '../enums/leadflow-automation-status.enum';
 import { SCHEDULER_RUNTIME, type SchedulerRuntime } from '../scheduler';
+import { isAttendedBySupport } from './leadflow-followup-role-gate';
 import { LEADFLOW_FOLLOWUP_TIMER_CONSUMER } from './leadflow-followup-timer.consumer';
 import { LeadFlowAutomationTriggerMatcherService } from './leadflow-automation-trigger-matcher.service';
 
@@ -30,6 +33,10 @@ export class LeadFlowFollowupIdleDetectorService {
     private readonly conversations: Repository<InboxConversationEntity>,
     @InjectRepository(CrmOpportunityEntity, 'agency')
     private readonly opportunities: Repository<CrmOpportunityEntity>,
+    @InjectRepository(InboxMessageEntity, 'agency')
+    private readonly messages: Repository<InboxMessageEntity>,
+    @InjectRepository(LeadFlowAgentEntity, 'agency')
+    private readonly agents: Repository<LeadFlowAgentEntity>,
   ) {}
 
   async observeDelivery(
@@ -95,7 +102,8 @@ export class LeadFlowFollowupIdleDetectorService {
 
   /**
    * Nobody is waiting on a follow-up when the lead refused, a person took over,
-   * the conversation ended or the card's follow-up is off. The timer consumer
+   * the conversation ended, a Support agent attends it or the card's follow-up
+   * is off. The timer consumer
    * checks again on delivery; not arming keeps the dead timers from existing.
    */
   private async outreachStopped(
@@ -114,6 +122,14 @@ export class LeadFlowFollowupIdleDetectorService {
       conversation.qualificationReason === LEADFLOW_COMMERCIAL_REFUSAL_REASON ||
       conversation.ownershipState === 'closed' ||
       ['resolved', 'closed', 'archived'].includes(conversation.status)
+    ) {
+      return true;
+    }
+    if (
+      await isAttendedBySupport(
+        { agents: this.agents, messages: this.messages },
+        conversation,
+      )
     ) {
       return true;
     }

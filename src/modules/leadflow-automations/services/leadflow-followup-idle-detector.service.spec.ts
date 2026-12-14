@@ -7,11 +7,15 @@ describe('LeadFlowFollowupIdleDetectorService', () => {
   const schedule = jest.fn();
   const conversationFindOne = jest.fn();
   const opportunitiesFind = jest.fn();
+  const messagesFindOne = jest.fn();
+  const agentsFindOne = jest.fn();
   const service = new LeadFlowFollowupIdleDetectorService(
     { findMatchingTrigger } as never,
     { schedule } as never,
     { findOne: conversationFindOne } as never,
     { find: opportunitiesFind } as never,
+    { findOne: messagesFindOne } as never,
+    { findOne: agentsFindOne } as never,
   );
 
   beforeEach(() => {
@@ -28,6 +32,8 @@ describe('LeadFlowFollowupIdleDetectorService', () => {
       .mockResolvedValue([
         { id: 'opp-1', status: 'open', followMode: 'automatic', metadata: {} },
       ]);
+    messagesFindOne.mockReset().mockResolvedValue(null);
+    agentsFindOne.mockReset().mockResolvedValue(null);
   });
 
   describe('does not arm for a lead nobody should contact (§8A.4)', () => {
@@ -83,6 +89,53 @@ describe('LeadFlowFollowupIdleDetectorService', () => {
       ]);
       expect(await service.observeDelivery(delivery())).toBe(0);
       expect(schedule).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['assigned to it', 'agent-1', null],
+      ['whose last agent reply was its own', null, { senderAgentId: 'agent-1' }],
+    ])(
+      'conversation attended by Support, %s (D27)',
+      async (_name, assignedAgentId, lastReply) => {
+        active();
+        conversationFindOne.mockResolvedValue({
+          id: 'conversation-1',
+          tenantId: 'tenant-1',
+          workspaceId: 'workspace-1',
+          status: 'open',
+          ownershipState: 'ai_active',
+          metadata: {},
+          assignedAgentId,
+        });
+        messagesFindOne.mockResolvedValue(lastReply);
+        agentsFindOne.mockResolvedValue({ id: 'agent-1', type: 'support' });
+
+        expect(await service.observeDelivery(delivery())).toBe(0);
+        expect(schedule).not.toHaveBeenCalled();
+        expect(agentsFindOne).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: {
+              tenantId: 'tenant-1',
+              workspaceId: 'workspace-1',
+              id: 'agent-1',
+            },
+          }),
+        );
+      },
+    );
+
+    it('still arms for a conversation a selling agent attends', async () => {
+      active();
+      conversationFindOne.mockResolvedValue({
+        id: 'conversation-1',
+        status: 'open',
+        ownershipState: 'ai_active',
+        metadata: {},
+        assignedAgentId: 'agent-2',
+      });
+      agentsFindOne.mockResolvedValue({ id: 'agent-2', type: 'sales' });
+
+      expect(await service.observeDelivery(delivery())).toBe(1);
     });
 
     it('still arms for a conversation with no opportunity yet', async () => {

@@ -21,6 +21,7 @@ describe('LeadFlowFollowupTimerConsumer', () => {
   const inboxChannelsFindOne = jest.fn();
   const publish = jest.fn();
   const resolveHandoffRecipients = jest.fn();
+  const agentsFindOne = jest.fn();
   const linkedSmsReplied = jest.fn();
   const linkedSmsQuery = {
     innerJoin: () => linkedSmsQuery,
@@ -47,6 +48,7 @@ describe('LeadFlowFollowupTimerConsumer', () => {
     { findOne: inboxChannelsFindOne } as never,
     { publish } as never,
     { resolveHandoffRecipients } as never,
+    { findOne: agentsFindOne } as never,
   );
 
   beforeEach(() => {
@@ -76,6 +78,7 @@ describe('LeadFlowFollowupTimerConsumer', () => {
     });
     messagesExist.mockResolvedValue(false);
     messagesFindOne.mockResolvedValue(null);
+    agentsFindOne.mockResolvedValue(null);
     inboxSettingsFindOne.mockResolvedValue({
       businessHours: { enabled: false },
     });
@@ -114,6 +117,23 @@ describe('LeadFlowFollowupTimerConsumer', () => {
     envelope.payload.stopIfHandoff = false;
 
     await consumer.handleTimer(envelope);
+
+    expect(send).not.toHaveBeenCalled();
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
+  it('drops an already armed timer of a Support conversation (D27)', async () => {
+    conversationsFindOne.mockResolvedValueOnce({
+      id: 'conversation-1',
+      tenantId: 'tenant-1',
+      workspaceId: 'workspace-1',
+      status: 'open',
+      ownershipState: 'ai_active',
+      assignedAgentId: 'agent-1',
+    });
+    agentsFindOne.mockResolvedValue({ id: 'agent-1', type: 'support' });
+
+    await consumer.handleTimer(deliveryEnvelope());
 
     expect(send).not.toHaveBeenCalled();
     expect(schedule).not.toHaveBeenCalled();
@@ -313,6 +333,8 @@ describe('LeadFlowFollowupTimerConsumer', () => {
   });
 
   it('allows WhatsApp text inside the rolling window without a template', async () => {
+    // In order: the last agent reply (D27), then the two window lookups.
+    messagesFindOne.mockResolvedValueOnce(null);
     messagesFindOne.mockResolvedValueOnce(null).mockResolvedValueOnce({
       id: 'inbound-1',
       occurredAt: new Date('2026-07-27T11:30:00.000Z'),
@@ -401,6 +423,8 @@ describe('LeadFlowFollowupTimerConsumer', () => {
   });
 
   it('keeps other channels independent when one is unavailable', async () => {
+    // In order: the last agent reply (D27), then the two window lookups.
+    messagesFindOne.mockResolvedValueOnce(null);
     messagesFindOne.mockResolvedValueOnce(null).mockResolvedValueOnce({
       id: 'inbound-1',
       occurredAt: new Date('2026-07-27T11:30:00.000Z'),
