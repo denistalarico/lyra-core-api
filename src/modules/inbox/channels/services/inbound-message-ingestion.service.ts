@@ -423,14 +423,15 @@ export class InboundMessageIngestionService {
         }),
       );
 
-      if (refusalKind && !newerInbound) {
-        // A handoff or close already on record is not reopened for review.
-        const existingStop = readLeadFlowOutreachStopped(conversation);
+      // Keep the decision and its evidence once a stop is no longer under review.
+      const existingStop = readLeadFlowOutreachStopped(conversation);
+      if (
+        refusalKind &&
+        !newerInbound &&
+        (!existingStop || existingStop.awaitingAgent)
+      ) {
         const stop: LeadFlowOutreachStoppedState = {
-          ...(!commercialRefusal &&
-          (!existingStop || existingStop.awaitingAgent)
-            ? { awaitingAgent: true }
-            : {}),
+          ...(!commercialRefusal ? { awaitingAgent: true } : {}),
           at: occurredAt.toISOString(),
           source: 'refusal_recognized',
           decisionId: null,

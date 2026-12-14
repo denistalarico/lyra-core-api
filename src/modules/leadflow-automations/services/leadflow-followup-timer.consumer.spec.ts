@@ -165,24 +165,31 @@ describe('LeadFlowFollowupTimerConsumer', () => {
     },
   );
 
-  it('rechecks a refusal recorded while preparing a follow-up for delivery', async () => {
-    const open = { id: 'conversation-1', status: 'open', ownershipState: 'ai_active' };
-    conversationsFindOne.mockResolvedValueOnce(open).mockResolvedValueOnce({
-      ...open,
-      metadata: {
-        leadflowOutreachStopped: {
-          at: '2026-07-26T12:05:00.000Z',
-          source: 'refusal_recognized',
-          decisionId: null,
+  it.each(['refusal_recognized', 'handoff', 'close_proposed'])(
+    'rechecks %s recorded while preparing a follow-up for delivery',
+    async (source) => {
+      const open = {
+        id: 'conversation-1',
+        status: 'open',
+        ownershipState: 'ai_active',
+      };
+      conversationsFindOne.mockResolvedValueOnce(open).mockResolvedValueOnce({
+        ...open,
+        metadata: {
+          leadflowOutreachStopped: {
+            at: '2026-07-26T12:05:00.000Z',
+            source,
+            decisionId: source === 'refusal_recognized' ? null : 'decision-1',
+          },
         },
-      },
-    });
-    await consumer.handleTimer(deliveryEnvelope());
+      });
+      await consumer.handleTimer(deliveryEnvelope());
 
-    expect(conversationsFindOne).toHaveBeenCalledTimes(2);
-    expect(send).not.toHaveBeenCalled();
-    expect(schedule).not.toHaveBeenCalled();
-  });
+      expect(conversationsFindOne).toHaveBeenCalledTimes(2);
+      expect(send).not.toHaveBeenCalled();
+      expect(schedule).not.toHaveBeenCalled();
+    },
+  );
 
   it('does not emit conversation.idle once outreach was stopped', async () => {
     conversationsFindOne.mockResolvedValueOnce({

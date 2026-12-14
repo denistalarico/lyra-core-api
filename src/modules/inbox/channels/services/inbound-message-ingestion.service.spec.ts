@@ -1,5 +1,8 @@
 import { CrmOpportunityEntity } from '../../../crm/entities/crm-opportunity.entity';
 import { ContactEntity } from '../../../contacts/entities/contact.entity';
+import { LeadFlowAutomationStatus } from '../../../leadflow-automations/enums/leadflow-automation-status.enum';
+import { LeadFlowFollowupIdleDetectorService } from '../../../leadflow-automations/services/leadflow-followup-idle-detector.service';
+import { LeadFlowEventDeliveryEntity } from '../../../leadflow-events/entities';
 import { InboxChannelEntity } from '../../entities/inbox-channel.entity';
 import { InboxConversationEntity } from '../../entities/inbox-conversation.entity';
 import { InboxConversationEventEntity } from '../../entities/inbox-conversation-event.entity';
@@ -8,6 +11,7 @@ import { InboxMediaAssetEntity } from '../../entities/inbox-media-asset.entity';
 import { InboxMessageEntity } from '../../entities/inbox-message.entity';
 import { InboxProcessingBatchEntity } from '../../entities/inbox-processing-batch.entity';
 import { InboxSettingsEntity } from '../../entities/inbox-settings.entity';
+import { INBOX_AGENT_GOLDEN_CASES } from '../../runtime/agent-eval-golden-cases';
 import { IgnoredInboxContactError } from '../../services/ignored-inbox-contacts';
 import { InboundMessageIngestionService } from './inbound-message-ingestion.service';
 import type { NormalizedInboundMessage } from '../types/normalized-inbound-message';
@@ -194,21 +198,74 @@ describe('InboundMessageIngestionService durable invariants', () => {
     },
   );
 
-  it('does not put a stop already on record back under review', async () => {
-    const harness = createHarness();
-    await harness.service.ingest(message('previous'));
-    harness.state.conversation!.metadata = {
-      leadflowOutreachStopped: { source: 'close_proposed', decisionId: 'd-1' },
-    };
+  it.each(['handoff', 'close_proposed'])(
+    'preserves the recorded %s after another refusal',
+    async (source) => {
+      const harness = createHarness();
+      await harness.service.ingest(message('previous'));
+      const stop = {
+        at: '2026-12-14T12:00:00.000Z',
+        source,
+        decisionId: 'd-1',
+      };
+      harness.state.conversation!.metadata = { leadflowOutreachStopped: stop };
 
-    const result = await harness.service.ingest({
+      const result = await harness.service.ingest({
+        ...message('declined'),
+        content: 'Não quero',
+      });
+
+      expect(result.conversation.metadata.leadflowOutreachStopped).toEqual(stop);
+      expect(harness.opportunityRepository.update).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not arm another timer after the agent replies to a refusal', async () => {
+    const harness = createHarness();
+    const initial = await harness.service.ingest(message('initial'));
+    const scenario = INBOX_AGENT_GOLDEN_CASES.find(
+      ({ id }) => id === 'refusal-with-farewell',
+    )!;
+    const schedule = jest.fn();
+    const detector = new LeadFlowFollowupIdleDetectorService(
+      {
+        findMatchingTrigger: jest.fn().mockResolvedValue([
+          {
+            source: {
+              id: 'automation-1',
+              status: LeadFlowAutomationStatus.Active,
+            },
+            automation: { triggerConfig: { delayHours: 24 } },
+          },
+        ]),
+      } as never,
+      { schedule } as never,
+      { findOne: async () => harness.state.conversation } as never,
+      {
+        find: async () => [{ status: 'open', followMode: 'automatic' }],
+      } as never,
+      { findOne: async () => null } as never,
+      { findOne: async () => null } as never,
+    );
+    const outbound = (messageId: string) =>
+      Object.assign(new LeadFlowEventDeliveryEntity(), {
+        eventName: 'leadflow.inbox.conversation.message.sent',
+        aggregateType: 'inbox_conversation',
+        aggregateId: initial.conversation.id,
+        tenantId: initial.conversation.tenantId,
+        workspaceId: initial.conversation.workspaceId,
+        occurredAt: new Date(),
+        payload: { messageId, authorType: 'agent' },
+      });
+    expect(await detector.observeDelivery(outbound('offer'))).toBe(1);
+
+    await harness.service.ingest({
       ...message('declined'),
-      content: 'Não quero',
+      content: scenario.messages[0],
     });
 
-    expect(
-      result.conversation.metadata.leadflowOutreachStopped,
-    ).not.toHaveProperty('awaitingAgent');
+    expect(await detector.observeDelivery(outbound('farewell'))).toBe(0);
+    expect(schedule).toHaveBeenCalledTimes(1);
   });
 
   it.each([

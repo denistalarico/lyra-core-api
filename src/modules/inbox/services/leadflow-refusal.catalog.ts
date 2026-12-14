@@ -17,7 +17,7 @@
  * Bump the version when the lists change so a decision can be traced to the
  * rules that were in force.
  */
-export const LEADFLOW_REFUSAL_CATALOG_VERSION = 4;
+export const LEADFLOW_REFUSAL_CATALOG_VERSION = 5;
 
 export type LeadFlowRefusalKind = 'no_longer_interested' | 'wrong_contact';
 
@@ -103,7 +103,7 @@ export function normalizeRefusalText(value: string): string {
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
     .toLocaleLowerCase('pt-BR')
-    .replace(/[.!…,;:\r\n]+/gu, ' . ')
+    .replace(/[.!…,;:\r\n\p{Pd}]+/gu, ' . ')
     .replace(/[^.\p{L}\p{N}\s]+/gu, ' ')
     .replace(/(?:\s*\.)+\s*$/g, '')
     .replace(/\s+/g, ' ')

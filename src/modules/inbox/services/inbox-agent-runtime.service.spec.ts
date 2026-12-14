@@ -196,6 +196,12 @@ describe('InboxAgentRuntimeService safety contracts', () => {
           followMode: 'disabled',
           followMessage: null,
           nextFollowUpAt: null,
+          metadata: expect.objectContaining({
+            followUp: expect.objectContaining({
+              texts: expect.objectContaining({ d0: null, d1: null }),
+              stopped: expect.objectContaining({ reason: source }),
+            }),
+          }),
         }),
       );
     });

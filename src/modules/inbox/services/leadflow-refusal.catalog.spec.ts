@@ -12,12 +12,13 @@ import {
 
 describe('leadflow refusal catalog', () => {
   it('is versioned', () => {
-    expect(LEADFLOW_REFUSAL_CATALOG_VERSION).toBe(4);
+    expect(LEADFLOW_REFUSAL_CATALOG_VERSION).toBe(5);
   });
 
   it.each([
     ['Não tenho interesse', 'no_longer_interested'],
     ['não tenho interesse, obrigado!', 'no_longer_interested'],
+    ['Não tenho interesse — valeu!', 'no_longer_interested'],
     ['Não, obrigado, não preciso.', 'no_longer_interested'],
     ['Bom dia. Não quero. Obrigado!', 'no_longer_interested'],
     ['Não quero', 'no_longer_interested'],
@@ -39,6 +40,8 @@ describe('leadflow refusal catalog', () => {
     'Não quero?',
     'Não. Quero!',
     'Não, quero!',
+    'Não — quero!',
+    'Não - tenho interesse.',
     'Não, tenho interesse.',
     'Não\nquero!',
     'Não foi engano',
