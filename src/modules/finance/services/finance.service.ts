@@ -46,6 +46,8 @@ import {
   FinanceAccountType,
   FinanceCostBehavior,
   FinanceBankAccountType,
+  FinanceBillStatus,
+  FinanceInvoiceStatus,
   FinancePaymentDirection,
   FinancePaymentStatus,
   FinanceRecurringInterval,
@@ -687,30 +689,22 @@ export class FinanceService {
       categories.map((category) => [category.id, category]),
     );
 
-    const monthInvoices = invoices.filter((invoice) => {
-      const date =
-        invoice.issueDate ?? invoice.createdAt.toISOString().slice(0, 10);
+    const documentDate = (doc: FinanceInvoice | FinanceBill) =>
+      doc.issueDate ?? doc.createdAt.toISOString().slice(0, 10);
+    const isInReportMonth = (doc: FinanceInvoice | FinanceBill) => {
+      const date = documentDate(doc);
       return date >= periodStartDate && date <= periodEndDate;
-    });
-
-    const monthBills = bills.filter((bill) => {
-      const date = bill.issueDate ?? bill.createdAt.toISOString().slice(0, 10);
-      return date >= periodStartDate && date <= periodEndDate;
-    });
-
+    };
     const validInvoices = invoices.filter(
-      (invoice) => !['cancelled', 'void'].includes(invoice.status),
+      (invoice) =>
+        invoice.status !== FinanceInvoiceStatus.Cancelled &&
+        invoice.status !== FinanceInvoiceStatus.Void,
     );
-
-    const validMonthInvoices = monthInvoices.filter(
-      (invoice) => !['cancelled', 'void'].includes(invoice.status),
+    const validBills = bills.filter(
+      (bill) => bill.status !== FinanceBillStatus.Cancelled,
     );
-
-    const validBills = bills.filter((bill) => bill.status !== 'cancelled');
-
-    const validMonthBills = monthBills.filter(
-      (bill) => bill.status !== 'cancelled',
-    );
+    const validMonthInvoices = validInvoices.filter(isInReportMonth);
+    const validMonthBills = validBills.filter(isInReportMonth);
 
     const activeClients = clients.filter(
       (client) =>
@@ -844,24 +838,27 @@ export class FinanceService {
       lines.push(line);
       linesByBill.set(line.billId, lines);
     }
-    let fixedCosts = 0;
-    let variableCosts = 0;
-    for (const bill of validMonthBills) {
-      // Item classification is what the bill editor saves. Legacy documents
-      // without items retain their document-level category and total.
-      const items = linesByBill.get(bill.id) ?? [bill];
-      for (const item of items) {
-        const categoryId = item.categoryId ?? bill.categoryId;
-        const behavior = categoryId
-          ? categoriesById.get(categoryId)?.costBehavior
-          : undefined;
-        if (behavior === FinanceCostBehavior.Fixed) {
-          fixedCosts += this.toNumber(item.totalAmount);
-        } else {
-          variableCosts += this.toNumber(item.totalAmount);
+    const sumCosts = (documents: FinanceBill[]) => {
+      let fixedCosts = 0;
+      let variableCosts = 0;
+      for (const bill of documents) {
+        // Legacy bills without lines keep their document category and total.
+        const items = linesByBill.get(bill.id) ?? [bill];
+        for (const item of items) {
+          const categoryId = item.categoryId ?? bill.categoryId;
+          const behavior = categoryId
+            ? categoriesById.get(categoryId)?.costBehavior
+            : undefined;
+          if (behavior === FinanceCostBehavior.Fixed) {
+            fixedCosts += this.toNumber(item.totalAmount);
+          } else {
+            variableCosts += this.toNumber(item.totalAmount);
+          }
         }
       }
-    }
+      return { fixedCosts, variableCosts };
+    };
+    const { fixedCosts, variableCosts } = sumCosts(validMonthBills);
 
     const totalCosts = fixedCosts + variableCosts;
 
@@ -871,8 +868,66 @@ export class FinanceService {
     const netMargin =
       revenueIssued > 0 ? (revenueIssued - totalCosts) / revenueIssued : 0;
 
-    const breakEvenPoint =
-      grossMargin > 0 ? fixedCosts / grossMargin : fixedCosts;
+    const historyMonths = 3;
+    const year = periodStart.getUTCFullYear();
+    const month = periodStart.getUTCMonth();
+    const basisStart = new Date(Date.UTC(year, month - historyMonths, 1))
+      .toISOString()
+      .slice(0, 10);
+    const basisEnd = new Date(Date.UTC(year, month, 0))
+      .toISOString()
+      .slice(0, 10);
+    const isInBasis = (doc: FinanceInvoice | FinanceBill) => {
+      const date = documentDate(doc);
+      return date >= basisStart && date <= basisEnd;
+    };
+    const historicalInvoices = validInvoices.filter(
+      (invoice) =>
+        invoice.status !== FinanceInvoiceStatus.Draft && isInBasis(invoice),
+    );
+    const historicalBills = validBills.filter(
+      (bill) => bill.status !== FinanceBillStatus.Draft && isInBasis(bill),
+    );
+    const historicalDocuments = [...historicalInvoices, ...historicalBills];
+    const monthsWithActivity = new Set(
+      historicalDocuments.map((doc) => documentDate(doc).slice(0, 7)),
+    );
+    const historicalRevenue = this.roundMoney(
+      historicalInvoices.reduce(
+        (sum, invoice) => sum + this.toNumber(invoice.totalAmount),
+        0,
+      ),
+    );
+
+    let breakEvenPoint: number | null = null;
+    let breakEvenStatus:
+      | 'calculated'
+      | 'insufficient_history'
+      | 'non_positive_margin'
+      | 'currency_mismatch' = 'insufficient_history';
+    if (
+      historicalDocuments.some((doc) => doc.currency !== settings.baseCurrency)
+    ) {
+      breakEvenStatus = 'currency_mismatch';
+    } else if (
+      monthsWithActivity.size === historyMonths &&
+      historicalBills.length > 0 &&
+      historicalRevenue > 0
+    ) {
+      const historicalCosts = sumCosts(historicalBills);
+      const contribution = this.roundMoney(
+        historicalRevenue - historicalCosts.variableCosts,
+      );
+      if (contribution > 0) {
+        const margin = contribution / historicalRevenue;
+        breakEvenPoint = this.roundMoney(
+          historicalCosts.fixedCosts / historyMonths / margin,
+        );
+        breakEvenStatus = 'calculated';
+      } else {
+        breakEvenStatus = 'non_positive_margin';
+      }
+    }
 
     const contractedClientIds = activeClients
       .filter(
@@ -973,6 +1028,11 @@ export class FinanceService {
         metrics: metricsCount,
         reports: reportsCount,
       },
+      breakEvenBasis: {
+        status: breakEvenStatus,
+        start: basisStart,
+        end: basisEnd,
+      },
       cards: {
         mrr: this.roundMoney(mrr),
         revenueIssued: this.roundMoney(revenueIssued),
@@ -986,7 +1046,7 @@ export class FinanceService {
         variableCosts: this.roundMoney(variableCosts),
         grossMargin: this.roundRate(grossMargin),
         netMargin: this.roundRate(netMargin),
-        breakEvenPoint: this.roundMoney(breakEvenPoint),
+        breakEvenPoint,
         activeContracts,
         customerChurn: this.roundRate(customerChurn),
         revenueChurn: this.roundRate(revenueChurn),
@@ -1182,7 +1242,7 @@ export class FinanceService {
       ['variable_costs', cards.variableCosts],
       ['gross_margin', cards.grossMargin],
       ['net_margin', cards.netMargin],
-      ['break_even_point', cards.breakEvenPoint],
+      [FinanceMetricKey.BreakEvenPoint, cards.breakEvenPoint],
       ['active_contracts', cards.activeContracts],
       ['customer_churn', cards.customerChurn],
       ['revenue_churn', cards.revenueChurn],
@@ -1210,24 +1270,29 @@ export class FinanceService {
       reportType: 'executive' as FinanceReportSnapshot['reportType'],
     });
 
-    const metricSnapshots = metricEntries.map(([metricKey, value]) =>
-      this.metricSnapshotsRepo.create({
-        tenantId: ctx.tenantId,
-        workspaceId: ctx.workspaceId,
-        metricKey: metricKey as FinanceMetricSnapshot['metricKey'],
-        periodType: periodType as FinanceMetricSnapshot['periodType'],
-        periodStart,
-        periodEnd,
-        value: String(value ?? 0),
-        currency: overview.currency,
-        source: 'monthly_snapshot',
-        metadata: {
-          generatedBy: ctx.userId,
-          status: overview.status,
-        },
-        calculatedAt,
-      }),
-    );
+    const metricSnapshots = metricEntries
+      .filter(([, value]) => value !== null)
+      .map(([metricKey, value]) =>
+        this.metricSnapshotsRepo.create({
+          tenantId: ctx.tenantId,
+          workspaceId: ctx.workspaceId,
+          metricKey: metricKey as FinanceMetricSnapshot['metricKey'],
+          periodType: periodType as FinanceMetricSnapshot['periodType'],
+          periodStart,
+          periodEnd,
+          value: String(value),
+          currency: overview.currency,
+          source: 'monthly_snapshot',
+          metadata: {
+            generatedBy: ctx.userId,
+            status: overview.status,
+            ...(metricKey === FinanceMetricKey.BreakEvenPoint
+              ? { basis: overview.breakEvenBasis }
+              : {}),
+          },
+          calculatedAt,
+        }),
+      );
 
     const savedMetrics = await this.metricSnapshotsRepo.save(metricSnapshots);
 

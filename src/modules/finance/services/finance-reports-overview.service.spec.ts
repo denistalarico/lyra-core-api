@@ -1,4 +1,5 @@
 import { Between } from 'typeorm';
+import type { FinanceMetricSnapshot } from '../entities';
 import { FinanceMetricKey } from '../enums';
 import { FinanceService } from './finance.service';
 
@@ -147,7 +148,6 @@ describe('FinanceService reports overview', () => {
     const result = await service.getReportsOverview(context);
     expect(result.cards.fixedCosts).toBe(500);
     expect(result.cards.variableCosts).toBe(100);
-    expect(result.cards.breakEvenPoint).toBe(555.56);
   });
 
   it('recognizes fixed categories on items when the bill has no category', async () => {
@@ -175,7 +175,6 @@ describe('FinanceService reports overview', () => {
     const result = await service.getReportsOverview(context);
     expect(result.cards.fixedCosts).toBe(300);
     expect(result.cards.variableCosts).toBe(0);
-    expect(result.cards.breakEvenPoint).toBe(300);
   });
 
   it('excludes recurring profiles of inactive or archived clients from MRR and active contracts', async () => {
@@ -356,6 +355,182 @@ describe('FinanceService reports overview', () => {
     expect(result.cards).toEqual(expect.objectContaining({ costsPaid: 0 }));
     expect(result.cards.variableCosts).toBe(400);
   });
+});
+
+describe('Finance break-even point', () => {
+  const months = ['2025-11', '2025-12', '2026-01'];
+  const now = new Date('2026-02-10T12:00:00Z');
+  const invoice = (
+    issueDate: string,
+    amount: number,
+    status = 'issued',
+    currency = 'BRL',
+  ) => ({
+    issueDate,
+    status,
+    currency,
+    totalAmount: amount.toFixed(2),
+  });
+  const bill = (
+    issueDate: string,
+    amount: number,
+    categoryId: string,
+    status = 'open',
+  ) => ({
+    id: `${issueDate}-${categoryId}-${status}`,
+    issueDate,
+    status,
+    categoryId,
+    currency: 'BRL',
+    totalAmount: amount.toFixed(2),
+  });
+  const invoices = months.map((month, index) =>
+    invoice(`${month}-01`, [100, 400, 500][index]),
+  );
+  const bills = months.map((month) => bill(`${month}-02`, 100, 'fixed'));
+  const categories = [
+    { id: 'fixed', costBehavior: 'fixed' },
+    { id: 'variable', costBehavior: 'variable' },
+  ];
+
+  it('uses the three previous complete months and weights their contribution margin by revenue', async () => {
+    const historicalBill = bill('2026-01-31', 450, 'fixed');
+    const { service } = makeService({
+      categories,
+      invoices: [
+        ...invoices,
+        invoice('2025-12-12', 10000, 'draft'),
+        invoice('2026-01-12', 10000, 'void'),
+        invoice('2026-01-13', 10000, 'cancelled'),
+        invoice('2025-10-31', 10000),
+        invoice('2026-02-01', 10000),
+      ],
+      bills: [
+        ...bills,
+        historicalBill,
+        bill('2025-12-16', 10000, 'fixed', 'draft'),
+        bill('2026-01-12', 10000, 'fixed', 'cancelled'),
+        bill('2025-10-31', 10000, 'fixed'),
+        bill('2026-02-01', 10000, 'fixed'),
+      ],
+      billLines: [
+        { billId: historicalBill.id, totalAmount: '50.00', categoryId: null },
+        {
+          billId: historicalBill.id,
+          totalAmount: '400.00',
+          categoryId: 'variable',
+        },
+      ],
+    });
+
+    const result = await service.getReportsOverview(context, now);
+    expect(result.cards.breakEvenPoint).toBe(194.44);
+    expect(result).toMatchObject({
+      breakEvenBasis: {
+        status: 'calculated',
+        start: '2025-11-01',
+        end: '2026-01-31',
+      },
+    });
+    expect(result.cards.fixedCosts).toBe(10000);
+  });
+
+  it('requires confirmed activity in each month of the basis', async () => {
+    const { service } = makeService({
+      categories,
+      invoices: [invoice('2025-11-05', 100, 'draft'), ...invoices.slice(1)],
+      bills: bills.slice(1),
+    });
+    const result = await service.getReportsOverview(context, now);
+    expect(result.cards.breakEvenPoint).toBeNull();
+    expect(result).toMatchObject({
+      breakEvenBasis: { status: 'insufficient_history' },
+    });
+  });
+
+  it.each([1000, 1200])(
+    'has no revenue target when variable costs of %d erase the contribution margin',
+    async (amount) => {
+      const { service } = makeService({
+        categories,
+        invoices,
+        bills: [...bills, bill('2026-01-31', amount, 'variable')],
+      });
+      const result = await service.getReportsOverview(context, now);
+      expect(result.cards.breakEvenPoint).toBeNull();
+      expect(result).toMatchObject({
+        breakEvenBasis: { status: 'non_positive_margin' },
+      });
+    },
+  );
+
+  it('does not mix historical documents in different currencies', async () => {
+    const { service } = makeService({
+      categories,
+      bills,
+      invoices: [...invoices, invoice('2025-12-10', 50, 'paid', 'USD')],
+    });
+    const result = await service.getReportsOverview(context, now);
+    expect(result.cards.breakEvenPoint).toBeNull();
+    expect(result).toMatchObject({
+      breakEvenBasis: { status: 'currency_mismatch' },
+    });
+  });
+
+  it.each([true, false])(
+    'keeps the basis on snapshots and records a numeric metric only when available (%s)',
+    async (available) => {
+      const { service } = makeService({
+        categories,
+        invoices: available ? invoices : [],
+        bills,
+      });
+      const overview = await service.getReportsOverview(context, now);
+      jest.spyOn(service, 'getReportsOverview').mockResolvedValue(overview);
+      type MetricRow = Pick<
+        FinanceMetricSnapshot,
+        'metricKey' | 'value' | 'metadata'
+      >;
+      type ReportRow = { payload: typeof overview };
+      const metrics = {
+        delete: jest.fn(
+          (criteria: { metricKey: { value: FinanceMetricKey[] } }) =>
+            Promise.resolve(criteria),
+        ),
+        create: jest.fn((row: MetricRow) => row),
+        save: jest.fn((rows: MetricRow[]) => Promise.resolve(rows)),
+      };
+      const reports = {
+        delete: jest.fn(),
+        create: jest.fn((row: ReportRow) => row),
+        save: jest.fn((row: ReportRow) =>
+          Promise.resolve({ ...row, id: 'report' }),
+        ),
+      };
+      Object.assign(service, {
+        metricSnapshotsRepo: metrics,
+        reportSnapshotsRepo: reports,
+      });
+
+      await service.createMonthlyReportSnapshot(context);
+
+      const saved = metrics.save.mock.calls[0][0].find(
+        (row) => row.metricKey === FinanceMetricKey.BreakEvenPoint,
+      );
+      if (available) {
+        expect(saved).toMatchObject({
+          value: '100',
+          metadata: { basis: overview.breakEvenBasis },
+        });
+      } else {
+        expect(saved).toBeUndefined();
+      }
+      expect(metrics.delete.mock.calls[0][0].metricKey.value).toContain(
+        FinanceMetricKey.BreakEvenPoint,
+      );
+      expect(reports.save.mock.calls[0][0].payload).toEqual(overview);
+    },
+  );
 });
 
 describe('Finance monthly history without snapshots', () => {
