@@ -1,4 +1,5 @@
 import type { InboxConversationEntity } from '../entities/inbox-conversation.entity';
+import { AGENT_CLOSE_REASONS } from '../runtime/inbox-runtime.contracts';
 import type { LeadFlowRefusalKind } from './leadflow-refusal.catalog';
 
 /**
@@ -88,23 +89,20 @@ export function resolveLeadFlowOutreachStop(input: {
 }
 
 /**
- * What the agent's decision says about a refusal that is waiting for it.
- *  - confirmed: it proposed to close, so the refusal ends the relationship;
- *  - released: it could close and chose not to, so only an offer was refused;
- *  - suspended: no verdict (handoff, or closing is not allowed). Contact stays
- *    stopped and nothing is closed nor marked lost.
+ * What the agent's decision says about a refusal that is waiting for it. Every
+ * role gives this verdict, including the ones that cannot propose a close.
+ *  - confirmed: it gave a close reason, so the refusal ends the relationship;
+ *  - released: it gave none, so only an offer was refused;
+ *  - suspended: no verdict (handoff or unknown reason). Contact stays stopped
+ *    and nothing is closed nor marked lost.
  */
 export type LeadFlowRefusalReview = 'confirmed' | 'released' | 'suspended';
 
 export function resolveLeadFlowRefusalReview(input: {
   handoff: boolean;
-  closeProposed: boolean;
-  closeAllowed: boolean;
-  canClose: boolean;
+  closeReason: string | null | undefined;
 }): LeadFlowRefusalReview {
   if (input.handoff) return 'suspended';
-  if (input.closeProposed) {
-    return input.closeAllowed ? 'confirmed' : 'suspended';
-  }
-  return input.canClose ? 'released' : 'suspended';
+  if (!input.closeReason) return 'released';
+  return AGENT_CLOSE_REASONS.has(input.closeReason) ? 'confirmed' : 'suspended';
 }

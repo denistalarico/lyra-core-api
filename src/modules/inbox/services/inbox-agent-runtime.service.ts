@@ -699,9 +699,9 @@ export class InboxAgentRuntimeService {
         companyContextHash: settings?.companyContextPublishedHash ?? null,
         operationalRules,
         stageTransitionCatalog,
-        refusalReview:
-          Boolean(readLeadFlowOutreachStopped(conversation)?.awaitingAgent) &&
-          roleAllows.has('close'),
+        refusalReview: Boolean(
+          readLeadFlowOutreachStopped(conversation)?.awaitingAgent,
+        ),
       });
       const correlationId = randomUUID();
       let providerResult: AgentDecisionResult | null = null;
@@ -961,12 +961,6 @@ export class InboxAgentRuntimeService {
             opportunity,
             proposal,
             decisionId,
-            {
-              canClose: roleAllows.has('close'),
-              closeAllowed: actionPlan.some(
-                (action) => action.type === 'close' && action.allowed === true,
-              ),
-            },
           );
         }
         const refusalConfirmed = refusalReview === 'confirmed';
@@ -975,6 +969,8 @@ export class InboxAgentRuntimeService {
             manager,
             lockedConversation,
             proposal,
+            // The roles that can propose a close are the ones that sell.
+            { sells: roleAllows.has('close') },
           );
         }
         await manager
@@ -1191,14 +1187,12 @@ export class InboxAgentRuntimeService {
     opportunity: CrmOpportunityEntity | null,
     proposal: AgentDecisionV1,
     decisionId: string,
-    closing: { canClose: boolean; closeAllowed: boolean },
   ): Promise<LeadFlowRefusalReview | null> {
     const pending = readLeadFlowOutreachStopped(conversation);
     const review = pending?.awaitingAgent
       ? resolveLeadFlowRefusalReview({
           handoff: proposal.handoff,
-          closeProposed: Boolean(proposal.close_reason),
-          ...closing,
+          closeReason: proposal.close_reason,
         })
       : null;
     if (review === 'released') {
@@ -1243,15 +1237,31 @@ export class InboxAgentRuntimeService {
   }
 
   /**
-   * The agent agreed that the lead refused: close the conversation. The card is
-   * marked lost only for the exact refusal phrases, as it was before the agent
-   * was asked; any other wording leaves it open for a person.
+   * The agent agreed that the lead refused: close the conversation. A role that
+   * does not sell ends it as resolved, never as a loss. A selling role
+   * disqualifies it and marks the card lost only for the exact refusal phrases,
+   * as before the agent was asked; other wordings leave the card to a person.
    */
   private async closeConfirmedRefusal(
     manager: EntityManager,
     conversation: InboxConversationEntity,
     proposal: AgentDecisionV1,
+    { sells }: { sells: boolean },
   ): Promise<void> {
+    const occurredAt = new Date();
+    const close = (status: 'closed' | 'resolved', reason: string) => {
+      conversation.status = status;
+      conversation.closedAt = occurredAt;
+      conversation.ownershipState = 'closed';
+      conversation.ownershipChangedAt = occurredAt;
+      conversation.ownershipReason = reason;
+      conversation.ownershipVersion += 1;
+      conversation.aiEnabled = false;
+    };
+    if (!sells) {
+      close('resolved', 'resolved');
+      return;
+    }
     const stop = readLeadFlowOutreachStopped(conversation);
     const message = stop?.sourceMessageId
       ? await manager.getRepository(InboxMessageEntity).findOne({
@@ -1270,7 +1280,6 @@ export class InboxAgentRuntimeService {
       ? LEADFLOW_COMMERCIAL_REFUSAL_REASON
       : (proposal.close_reason as string);
     const previousStatus = conversation.qualificationStatus;
-    const occurredAt = new Date();
 
     if (
       exact &&
@@ -1294,13 +1303,7 @@ export class InboxAgentRuntimeService {
     });
     conversation.qualificationStatus = 'disqualified';
     conversation.qualificationReason = reason;
-    conversation.status = 'closed';
-    conversation.closedAt = occurredAt;
-    conversation.ownershipState = 'closed';
-    conversation.ownershipChangedAt = occurredAt;
-    conversation.ownershipReason = reason;
-    conversation.ownershipVersion += 1;
-    conversation.aiEnabled = false;
+    close('closed', reason);
   }
 
   /**

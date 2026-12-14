@@ -4,7 +4,10 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
 import { CrmTagEntity } from '../../crm/entities/crm-tag.entity';
-import { AgentDecisionV1 } from './inbox-runtime.contracts';
+import {
+  AGENT_CLOSE_REASONS,
+  AgentDecisionV1,
+} from './inbox-runtime.contracts';
 import type { ConversationPlaybook } from '../../leadflow-settings/types/conversation-playbook.types';
 import type { CrmAiStageTransitionCatalog } from '../../crm/services/crm-stage-transition-policy.service';
 import {
@@ -216,7 +219,7 @@ export class AgentDecisionPromptBuilder {
       'Não insista após recusa clara. reply pode ser vazio quando não houver resposta útil.',
       ...(input.refusalReview
         ? [
-            'Uma mensagem recente do lead parece recusa; o follow-up está suspenso e a sua decisão diz o que ela é. Julgue pelo histórico, principalmente pela última pergunta feita ao lead. Se ele dispensa o atendimento ou o contato, proponha close_reason="lost" (engano ou número errado: "mistake"), com reply null e handoff=false. Se a negativa responde só a uma opção, item, horário ou pergunta específica (ex.: "quer uma bebida?" seguido de "não quero"; "mais alguma coisa?" seguido de "não quero nada"), não é recusa: deixe close_reason null e continue o atendimento.',
+            'Uma mensagem recente do lead parece recusa; o follow-up está suspenso e a sua decisão diz o que ela é. Julgue pelo histórico, principalmente pela última pergunta feita ao lead. Se ele dispensa o atendimento ou o contato, proponha close_reason="lost" (engano ou número errado: "mistake"), com reply null e handoff=false. Se a negativa responde só a uma opção, item, horário ou pergunta específica (ex.: "quer uma bebida?" seguido de "não quero"; "mais alguma coisa?" seguido de "não quero nada"), não é recusa: deixe close_reason null e continue o atendimento. Aqui close_reason é o seu julgamento: preencha-o quando for recusa mesmo que close não conste nas ações permitidas.',
           ]
         : []),
       'Em handoff, informe apenas que uma pessoa da equipe continuará por este mesmo canal.',
@@ -236,7 +239,7 @@ export class AgentDecisionPromptBuilder {
     ].join('\n');
     const platformLayer = this.layer(
       'platform_policy',
-      'platform-system-policy-v10',
+      'platform-system-policy-v11',
       'trusted',
       platformPolicy,
     );
@@ -744,20 +747,12 @@ export class BusinessModeActionPlanner {
         value: input.decision.handoff_reason ?? undefined,
       });
     if (input.decision.close_reason) {
-      const allowedReasons = new Set([
-        'not_a_lead',
-        'mistake',
-        'out_of_scope',
-        'lost',
-        'archived',
-      ]);
+      const allowed = AGENT_CLOSE_REASONS.has(input.decision.close_reason);
       result.push({
         key: 'close',
         type: 'close',
-        allowed: allowedReasons.has(input.decision.close_reason),
-        reason: allowedReasons.has(input.decision.close_reason)
-          ? null
-          : 'close_reason_not_allowed',
+        allowed,
+        reason: allowed ? null : 'close_reason_not_allowed',
         value: input.decision.close_reason,
       });
     }

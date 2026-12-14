@@ -100,24 +100,13 @@ describe('leadflow outreach stop marker', () => {
   });
 
   it.each([
-    // handoff, closeProposed, closeAllowed, canClose
-    [false, true, true, true, 'confirmed'],
-    [false, false, false, true, 'released'],
-    [false, false, false, false, 'suspended'],
-    [false, true, false, true, 'suspended'],
-    [true, false, false, true, 'suspended'],
-    [true, true, true, true, 'suspended'],
-  ] as const)(
-    'reviews a refusal: handoff=%s close=%s allowed=%s canClose=%s -> %s',
-    (handoff, closeProposed, closeAllowed, canClose, expected) => {
-      expect(
-        resolveLeadFlowRefusalReview({
-          handoff,
-          closeProposed,
-          closeAllowed,
-          canClose,
-        }),
-      ).toBe(expected);
-    },
-  );
+    [{ handoff: false, closeReason: 'lost' }, 'confirmed'],
+    [{ handoff: false, closeReason: 'mistake' }, 'confirmed'],
+    [{ handoff: false, closeReason: null }, 'released'],
+    [{ handoff: false, closeReason: 'whatever' }, 'suspended'],
+    [{ handoff: true, closeReason: null }, 'suspended'],
+    [{ handoff: true, closeReason: 'lost' }, 'suspended'],
+  ] as const)('reviews a refusal %j -> %s', (input, expected) => {
+    expect(resolveLeadFlowRefusalReview(input)).toBe(expected);
+  });
 });

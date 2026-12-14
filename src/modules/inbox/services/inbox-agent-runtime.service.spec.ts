@@ -142,13 +142,9 @@ describe('InboxAgentRuntimeService safety contracts', () => {
       {
         metadata = {},
         card = makeCard(),
-        canClose = true,
-        closeAllowed = Boolean(proposal.close_reason),
       }: {
         metadata?: Record<string, unknown>;
         card?: ReturnType<typeof makeCard>;
-        canClose?: boolean;
-        closeAllowed?: boolean;
       } = {},
     ) => {
       const repository = {
@@ -182,7 +178,6 @@ describe('InboxAgentRuntimeService safety contracts', () => {
           ...proposal,
         },
         'decision-1',
-        { canClose, closeAllowed },
       );
       return { review, conversation, card, update: repository.update };
     };
@@ -239,26 +234,17 @@ describe('InboxAgentRuntimeService safety contracts', () => {
     });
 
     it.each([
-      ['the role cannot close', {}, { canClose: false }],
-      ['the agent hands off', { handoff: true }, {}],
-      [
-        'closing is refused',
-        { close_reason: 'lost' },
-        { closeAllowed: false },
-      ],
-    ])(
-      'keeps contact suspended when %s',
-      async (_label, proposal, options) => {
-        const { review, conversation, card } = await run(proposal, {
-          metadata: pendingMarker(),
-          card: suspendedCard(),
-          ...options,
-        });
-        expect(review).toBe('suspended');
-        expect(conversation.metadata).toHaveProperty('leadflowOutreachStopped');
-        expect(card.followMode).toBe('disabled');
-      },
-    );
+      ['the agent hands off', { handoff: true }],
+      ['the close reason is unknown', { close_reason: 'whatever' }],
+    ])('keeps contact suspended when %s', async (_label, proposal) => {
+      const { review, conversation, card } = await run(proposal, {
+        metadata: pendingMarker(),
+        card: suspendedCard(),
+      });
+      expect(review).toBe('suspended');
+      expect(conversation.metadata).toHaveProperty('leadflowOutreachStopped');
+      expect(card.followMode).toBe('disabled');
+    });
 
     it('does not overwrite a stop with new drafts', async () => {
       const { update } = await run(
@@ -285,7 +271,7 @@ describe('InboxAgentRuntimeService safety contracts', () => {
   });
 
   describe('closing a confirmed refusal', () => {
-    const run = async (content: string) => {
+    const run = async (content: string, sells = true) => {
       const message = {
         id: 'message-1',
         direction: 'inbound',
@@ -322,8 +308,13 @@ describe('InboxAgentRuntimeService safety contracts', () => {
         service as unknown as {
           closeConfirmedRefusal: (...args: unknown[]) => Promise<void>;
         }
-      ).closeConfirmedRefusal(manager, conversation, { close_reason: 'lost' });
-      return { conversation, commands };
+      ).closeConfirmedRefusal(
+        manager,
+        conversation,
+        { close_reason: 'lost' },
+        { sells },
+      );
+      return { conversation, commands, repository };
     };
 
     it.each([
@@ -346,6 +337,23 @@ describe('InboxAgentRuntimeService safety contracts', () => {
         ).toHaveBeenCalledTimes(lostCalls);
       },
     );
+
+    it('ends as resolved, never as a loss, for a role that does not sell', async () => {
+      const { conversation, commands, repository } = await run(
+        'Não tenho interesse.',
+        false,
+      );
+      expect(conversation).toMatchObject({
+        status: 'resolved',
+        ownershipState: 'closed',
+        aiEnabled: false,
+        qualificationStatus: 'qualified',
+      });
+      expect(
+        commands.recordCommercialRefusalWithinTransaction,
+      ).not.toHaveBeenCalled();
+      expect(repository.save).not.toHaveBeenCalled();
+    });
   });
 
   it('claims due batches with transactional SKIP LOCKED', async () => {

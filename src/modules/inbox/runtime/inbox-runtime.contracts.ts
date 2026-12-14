@@ -184,3 +184,12 @@ export class InboxProviderError extends Error {
     super(code);
   }
 }
+
+/** The close reasons an agent decision may carry. */
+export const AGENT_CLOSE_REASONS: ReadonlySet<string> = new Set([
+  'not_a_lead',
+  'mistake',
+  'out_of_scope',
+  'lost',
+  'archived',
+]);

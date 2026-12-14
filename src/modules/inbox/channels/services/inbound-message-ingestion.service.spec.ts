@@ -509,6 +509,51 @@ describe('InboundMessageIngestionService durable invariants', () => {
     );
   });
 
+  it('reopens a resolved conversation and gives its card the cadence back', async () => {
+    const harness = createHarness();
+    await harness.service.ingest(message('wamid.resolved-first'));
+    harness.state.batches[0].status = 'completed';
+    Object.assign(harness.state.conversation!, {
+      status: 'resolved',
+      ownershipState: 'closed',
+      aiEnabled: false,
+      metadata: {
+        leadflowOutreachStopped: {
+          source: 'refusal_recognized',
+          decisionId: 'd-1',
+        },
+      },
+    });
+    harness.opportunityRepository.getMany.mockResolvedValue([
+      {
+        id: 'card',
+        followMode: 'disabled',
+        metadata: {
+          followUp: {
+            stopped: {
+              reason: 'refusal_recognized',
+              previousMode: 'automatic',
+            },
+          },
+        },
+      },
+    ]);
+
+    const result = await harness.service.ingest(
+      message('wamid.resolved-return'),
+    );
+
+    expect(result.conversation).toMatchObject({ status: 'new' });
+    expect(result.conversation.metadata).not.toHaveProperty(
+      'leadflowOutreachStopped',
+    );
+    expect(harness.opportunityRepository.update).toHaveBeenCalledWith(
+      'card',
+      expect.objectContaining({ followMode: 'automatic' }),
+    );
+    expect(harness.state.batches).toHaveLength(2);
+  });
+
   it('keeps an open paused conversation under human control', async () => {
     const activationPolicy = {
       evaluate: jest

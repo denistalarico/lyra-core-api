@@ -63,9 +63,7 @@ describe('Inbox Agent synthetic golden cases', () => {
     const stopped = recognized
       ? resolveLeadFlowRefusalReview({
           handoff,
-          closeProposed: agentCloses,
-          closeAllowed: agentCloses,
-          canClose: true,
+          closeReason: agentCloses ? 'lost' : null,
         }) !== 'released'
       : resolveLeadFlowOutreachStop({
           handoff,

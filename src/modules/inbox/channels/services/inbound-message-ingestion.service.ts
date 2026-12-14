@@ -3,7 +3,10 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, IsNull, MoreThan } from 'typeorm';
 import { ContactEntity } from '../../../contacts/entities/contact.entity';
 import { ContactMethodEntity } from '../../../contacts/entities/contact-method.entity';
-import { stopConversationOpportunityFollowUp } from '../../../crm/services/crm-opportunity-follow-up';
+import {
+  releaseConversationOpportunityFollowUp,
+  stopConversationOpportunityFollowUp,
+} from '../../../crm/services/crm-opportunity-follow-up';
 import { InboxAttributionObservationEntity } from '../../entities/inbox-attribution-observation.entity';
 import { InboxChannelEntity } from '../../entities/inbox-channel.entity';
 import { InboxConversationEntity } from '../../entities/inbox-conversation.entity';
@@ -194,7 +197,9 @@ export class InboundMessageIngestionService {
         : channelQualification;
       const terminalConversationStatus =
         conversation &&
-        (conversation.status === 'closed' || conversation.status === 'archived')
+        (conversation.status === 'closed' ||
+          conversation.status === 'resolved' ||
+          conversation.status === 'archived')
           ? conversation.status
           : null;
       const contactRelationship = this.contactRelationshipResolver
@@ -370,6 +375,11 @@ export class InboundMessageIngestionService {
         conversation.metadata = clearLeadFlowOutreachStopped(
           conversation.metadata,
         );
+        // A resolved conversation keeps its card open, so the cadence the
+        // refusal had suspended on it comes back with the new cycle.
+        if (terminalConversationStatus === 'resolved') {
+          await releaseConversationOpportunityFollowUp(manager, conversation);
+        }
       }
 
       const enrichedIdentity = this.createConversationIdentityMetadata(input);
@@ -496,7 +506,9 @@ export class InboundMessageIngestionService {
       if (
         !commercialRefusal &&
         !newerInbound &&
-        (conversation.status === 'closed' || conversation.status === 'archived')
+        (conversation.status === 'closed' ||
+          conversation.status === 'resolved' ||
+          conversation.status === 'archived')
       ) {
         conversation.status = 'new';
         conversation.closedAt = null;
