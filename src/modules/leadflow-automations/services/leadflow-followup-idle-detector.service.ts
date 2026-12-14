@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
 import { readOpportunityFollowUp } from '../../crm/services/crm-opportunity-follow-up';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
@@ -133,27 +133,30 @@ export class LeadFlowFollowupIdleDetectorService {
     ) {
       return true;
     }
-    // Opportunities that belong to this conversation: an open one with the
-    // follow-up on keeps the chain alive; no opportunity at all does not stop it.
-    const linked = await this.opportunities.find({
+    // The idle event carries this card's ID when one is set on the conversation.
+    const { opportunityId } = conversation;
+    const candidates = await this.opportunities.find({
       where: {
         tenantId: delivery.tenantId,
         workspaceId: delivery.workspaceId,
-        inboxConversationId: conversation.id,
+        agencyClientId: conversation.agencyClientId ?? IsNull(),
+        companyContextId: conversation.companyContextId ?? IsNull(),
+        scopeKind: conversation.scopeKind,
+        ...(opportunityId
+          ? { id: opportunityId }
+          : { inboxConversationId: conversation.id }),
       },
       select: {
-        id: true,
         status: true,
         followMode: true,
         followMessage: true,
         metadata: true,
       },
     });
-    const open = linked.filter((item) => item.status === 'open');
-    if (linked.length > 0 && open.length === 0) return true;
-    return (
-      open.length > 0 &&
-      open.every((item) => readOpportunityFollowUp(item).mode === 'disabled')
+    if (candidates.length === 0) return Boolean(opportunityId);
+    return !candidates.some(
+      (item) =>
+        item.status === 'open' && readOpportunityFollowUp(item).mode !== 'disabled',
     );
   }
 }

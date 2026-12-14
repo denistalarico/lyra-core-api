@@ -92,6 +92,39 @@ describe('LeadFlowFollowupIdleDetectorService', () => {
     });
 
     it.each([
+      ['lost', 'automatic'],
+      ['open', 'disabled'],
+    ])(
+      'does not arm when the target card is %s with mode %s and another card is eligible',
+      async (status, followMode) => {
+        active();
+        conversationFindOne.mockResolvedValue({
+          id: 'conversation-1',
+          status: 'open',
+          ownershipState: 'ai_active',
+          metadata: {},
+          opportunityId: 'opp-target',
+        });
+        const cards = [
+          {
+            id: 'opp-other',
+            status: 'open',
+            followMode: 'automatic',
+            metadata: {},
+          },
+          { id: 'opp-target', status, followMode, metadata: {} },
+        ];
+        opportunitiesFind.mockImplementation(
+          async ({ where }: { where: { id?: string } }) =>
+            cards.filter((card) => !where.id || card.id === where.id),
+        );
+
+        expect(await service.observeDelivery(delivery())).toBe(0);
+        expect(schedule).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
       ['assigned to it', 'agent-1', null],
       ['whose last agent reply was its own', null, { senderAgentId: 'agent-1' }],
     ])(
