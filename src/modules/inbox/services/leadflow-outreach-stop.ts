@@ -1,18 +1,14 @@
-import { EntityManager, In, LessThanOrEqual, Not } from 'typeorm';
 import type { InboxConversationEntity } from '../entities/inbox-conversation.entity';
-import { InboxMessageEntity } from '../entities/inbox-message.entity';
-import {
-  recognizeLeadFlowRefusal,
-  type LeadFlowRefusalKind,
-} from './leadflow-refusal.catalog';
+import type { LeadFlowRefusalKind } from './leadflow-refusal.catalog';
 
 /**
  * Marks a conversation as "stop contacting this lead" (§8A.4).
  *
  * Stopping contact never harms the lead, so the server sets it without human
- * approval whenever the agent hands off, proposes a close, or the lead refuses.
- * The follow-up gates read it when arming and when delivering. It is lifted when
- * a terminal conversation reopens as a fresh cycle, or when a person turns the
+ * approval whenever the agent hands off, proposes a close, or the lead seems to
+ * refuse. The follow-up gates read it when arming and when delivering. It is
+ * lifted when the agent finds the refusal was only about an offer, when a
+ * terminal conversation reopens as a fresh cycle, or when a person turns the
  * follow-up of the card back on.
  */
 export const LEADFLOW_OUTREACH_STOPPED_METADATA_KEY =
@@ -31,6 +27,8 @@ export interface LeadFlowOutreachStoppedState {
   refusalKind?: LeadFlowRefusalKind;
   excerpt?: string | null;
   closeReason?: string | null;
+  /** A recognized refusal the agent has not judged yet. */
+  awaitingAgent?: boolean;
 }
 
 export function readLeadFlowOutreachStopped(
@@ -79,49 +77,34 @@ export function clearLeadFlowOutreachStopped(
   return next;
 }
 
-/**
- * Why the server must stop contacting, from the decision and the lead's last
- * message. Order is the strongest evidence first; null means keep going.
- */
+/** Why the agent's decision alone makes the server stop; null keeps going. */
 export function resolveLeadFlowOutreachStop(input: {
   handoff: boolean;
   closeReason: string | null | undefined;
-  refusalRecognized: boolean;
 }): LeadFlowOutreachStopSource | null {
-  if (input.refusalRecognized) return 'refusal_recognized';
   if (input.handoff) return 'handoff';
   if (input.closeReason) return 'close_proposed';
   return null;
 }
 
 /**
- * Recognizes a refusal in the light of the last message the lead had received.
- * The history is only read when the words alone would already be a refusal.
+ * What the agent's decision says about a refusal that is waiting for it.
+ *  - confirmed: it proposed to close, so the refusal ends the relationship;
+ *  - released: it could close and chose not to, so only an offer was refused;
+ *  - suspended: no verdict (handoff, or closing is not allowed). Contact stays
+ *    stopped and nothing is closed nor marked lost.
  */
-export async function recognizeLeadFlowRefusalInConversation(
-  manager: EntityManager,
-  conversation: Pick<
-    InboxConversationEntity,
-    'id' | 'tenantId' | 'workspaceId'
-  >,
-  message: Pick<InboxMessageEntity, 'content' | 'occurredAt'>,
-): Promise<LeadFlowRefusalKind | null> {
-  if (!recognizeLeadFlowRefusal(message.content)) return null;
-  const previousOutbound = await manager
-    .getRepository(InboxMessageEntity)
-    .findOne({
-      select: { id: true, content: true },
-      where: {
-        tenantId: conversation.tenantId,
-        workspaceId: conversation.workspaceId,
-        conversationId: conversation.id,
-        direction: 'outbound',
-        status: Not(In(['draft', 'failed'])),
-        occurredAt: LessThanOrEqual(message.occurredAt),
-      },
-      order: { occurredAt: 'DESC' },
-    });
-  return recognizeLeadFlowRefusal(message.content, {
-    previousOutboundText: previousOutbound?.content,
-  });
+export type LeadFlowRefusalReview = 'confirmed' | 'released' | 'suspended';
+
+export function resolveLeadFlowRefusalReview(input: {
+  handoff: boolean;
+  closeProposed: boolean;
+  closeAllowed: boolean;
+  canClose: boolean;
+}): LeadFlowRefusalReview {
+  if (input.handoff) return 'suspended';
+  if (input.closeProposed) {
+    return input.closeAllowed ? 'confirmed' : 'suspended';
+  }
+  return input.canClose ? 'released' : 'suspended';
 }

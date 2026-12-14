@@ -33,25 +33,11 @@ function createHarness(
   const messageRepository = {
     ...baseRepository,
     findOne: jest.fn(
-      async ({ where }) => {
-        if (!where.direction)
-          return (
-            state.messages.find(
-              (item) => item.externalMessageId === where.externalMessageId,
-            ) ?? null
-          );
-        const before = where.occurredAt.type === 'lessThanOrEqual';
-        const matches = state.messages
-          .filter(
-            (item) =>
-              item.direction === where.direction &&
-              (before
-                ? item.occurredAt <= where.occurredAt.value
-                : item.occurredAt > where.occurredAt.value),
-          )
-          .sort((a, b) => b.occurredAt - a.occurredAt);
-        return matches[0] ?? null;
-      },
+      async ({ where }) =>
+        state.messages.find((item) => where.direction
+          ? item.direction === where.direction && item.occurredAt > where.occurredAt.value
+          : item.externalMessageId === where.externalMessageId,
+        ) ?? null,
     ),
     save: jest.fn(async (value) => {
       await baseRepository.save(value);
@@ -149,9 +135,6 @@ function createHarness(
   const notification = {
     publishInboundMessage: jest.fn().mockResolvedValue(undefined),
   };
-  const opportunityCommands = {
-    recordCommercialRefusalWithinTransaction: jest.fn(),
-  };
   return {
     state,
     settingsRepository,
@@ -159,13 +142,9 @@ function createHarness(
       dataSource as never,
       notification as never,
       activationPolicy as never,
-      undefined,
-      undefined,
-      opportunityCommands as never,
     ),
     notification,
     activationPolicy,
-    opportunityCommands,
     opportunityRepository,
   };
 }
@@ -187,21 +166,49 @@ function message(externalMessageId: string): NormalizedInboundMessage {
 }
 
 describe('InboundMessageIngestionService durable invariants', () => {
-  it('disqualifies and closes a clear first-message refusal before creating an agent batch', async () => {
+  it.each([
+    'Não quero nada, obrigado!',
+    'Não tenho interesse.',
+    'Não quero',
+  ])(
+    'only suspends the follow-up on %j and leaves the verdict to the agent',
+    async (content) => {
+      const harness = createHarness();
+      const result = await harness.service.ingest({
+        ...message('declined'),
+        content,
+      });
+      expect(result.conversation).toMatchObject({
+        qualificationStatus: 'qualified',
+        status: 'new',
+        ownershipState: 'ai_active',
+        aiEnabled: true,
+        metadata: {
+          leadflowOutreachStopped: {
+            source: 'refusal_recognized',
+            awaitingAgent: true,
+          },
+        },
+      });
+      expect(harness.state.batches).toHaveLength(1);
+    },
+  );
+
+  it('does not put a stop already on record back under review', async () => {
     const harness = createHarness();
+    await harness.service.ingest(message('previous'));
+    harness.state.conversation!.metadata = {
+      leadflowOutreachStopped: { source: 'close_proposed', decisionId: 'd-1' },
+    };
+
     const result = await harness.service.ingest({
       ...message('declined'),
-      content: 'Não quero nada, obrigado!',
+      content: 'Não quero',
     });
-    expect(result.conversation).toMatchObject({
-      qualificationStatus: 'disqualified',
-      qualificationReason: 'commercial_refusal',
-      status: 'closed',
-      ownershipState: 'closed',
-      aiEnabled: false,
-    });
-    expect(result.conversation.metadata).not.toHaveProperty('leadflowOutboundOptOut');
-    expect(harness.state.batches).toHaveLength(0);
+
+    expect(
+      result.conversation.metadata.leadflowOutreachStopped,
+    ).not.toHaveProperty('awaitingAgent');
   });
 
   it.each([
@@ -228,6 +235,7 @@ describe('InboundMessageIngestionService durable invariants', () => {
           at: input.occurredAt!.toISOString(),
           source: 'refusal_recognized',
           decisionId: null,
+          awaitingAgent: true,
           refusalKind,
           sourceMessageId: result.message.id,
         },
@@ -248,61 +256,33 @@ describe('InboundMessageIngestionService durable invariants', () => {
         }),
       },
     });
-    expect(harness.opportunityCommands.recordCommercialRefusalWithinTransaction)
-      .not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['Anotado! Mais alguma coisa?', 'Não quero nada, obrigado!', false],
-    ['Quer adicionar uma bebida?', 'Não quero', false],
-    ['Pedido anotado.', 'Não quero nada, obrigado!', true],
-  ])(
-    'reads %j before treating %j as a refusal of the relationship',
-    async (question, content, refused) => {
-      const harness = createHarness();
-      await harness.service.ingest(message('previous'));
-      harness.state.messages.push({
-        direction: 'outbound',
-        content: question,
-        occurredAt: new Date(),
-      });
-
-      const result = await harness.service.ingest({
-        ...message('answer'),
-        content,
-      });
-
-      expect(result.conversation.status).toBe(refused ? 'closed' : 'new');
-      expect(
-        'leadflowOutreachStopped' in (result.conversation.metadata ?? {}),
-      ).toBe(refused);
-      expect(
-        harness.opportunityCommands.recordCommercialRefusalWithinTransaction,
-      ).toHaveBeenCalledTimes(refused ? 1 : 0);
-    },
-  );
-
-  it('records the refusal on an existing lead once and keeps a repeated refusal closed', async () => {
+  it('keeps a confirmed refusal closed when the lead repeats it', async () => {
     const harness = createHarness();
     await harness.service.ingest(message('initial'));
-    const input = { ...message('declined'), content: 'Não tenho interesse.' };
-    const result = await harness.service.ingest(input);
-    const retry = await harness.service.ingest(input);
-    const repeated = await harness.service.ingest({
-      ...input,
-      externalMessageId: 'declined-again',
+    harness.state.batches[0].status = 'completed';
+    Object.assign(harness.state.conversation!, {
+      status: 'closed',
+      ownershipState: 'closed',
+      aiEnabled: false,
+      qualificationStatus: 'disqualified',
+      qualificationReason: 'commercial_refusal',
     });
 
-    expect(result.conversation).toMatchObject({
-      qualificationStatus: 'disqualified',
-      status: 'closed',
-      ownershipVersion: 2,
+    const repeated = await harness.service.ingest({
+      ...message('declined-again'),
+      content: 'Não tenho interesse.',
     });
-    expect(retry.deduplicated).toBe(true);
-    expect(repeated.conversation.status).toBe('closed');
-    expect(harness.opportunityCommands.recordCommercialRefusalWithinTransaction)
-      .toHaveBeenCalledTimes(1);
-    expect(harness.state.batches[0].messageCount).toBe(1);
+
+    expect(repeated.conversation).toMatchObject({
+      status: 'closed',
+      qualificationStatus: 'disqualified',
+    });
+    expect(
+      repeated.conversation.metadata.leadflowOutreachStopped,
+    ).not.toHaveProperty('awaitingAgent');
+    expect(harness.state.batches).toHaveLength(1);
   });
 
   it.each([
@@ -336,8 +316,6 @@ describe('InboundMessageIngestionService durable invariants', () => {
     expect(result.conversation.qualificationStatus).toBe('qualified');
     expect(result.conversation.metadata).not.toHaveProperty('leadflowOutreachStopped');
     expect(harness.opportunityRepository.update).not.toHaveBeenCalled();
-    expect(harness.opportunityCommands.recordCommercialRefusalWithinTransaction)
-      .not.toHaveBeenCalled();
   });
 
   it.each([
@@ -511,8 +489,15 @@ describe('InboundMessageIngestionService durable invariants', () => {
       ...message('wamid.stop'),
       content: 'Não tenho interesse, obrigado.',
     });
-    expect(refusal.conversation.status).toBe('closed');
     expect(refusal.conversation.metadata).toHaveProperty('leadflowOutreachStopped');
+    // The agent confirms the refusal and the runtime closes the conversation.
+    Object.assign(refusal.conversation, {
+      status: 'closed',
+      ownershipState: 'closed',
+      aiEnabled: false,
+      qualificationStatus: 'disqualified',
+      qualificationReason: 'commercial_refusal',
+    });
     refusal.conversation.metadata = { ...refusal.conversation.metadata, keep: 'me' };
 
     const result = await harness.service.ingest(message('wamid.stop-return'));

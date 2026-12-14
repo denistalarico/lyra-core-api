@@ -189,6 +189,8 @@ export class AgentDecisionPromptBuilder {
     appointmentHandoffMode?: boolean;
     conversationProgress?: unknown;
     stageTransitionCatalog?: CrmAiStageTransitionCatalog | null;
+    /** The server suspects a refusal and waits for this decision to judge it. */
+    refusalReview?: boolean;
   }) {
     const platformPolicy = [
       'Você produz somente AgentDecision v1 estritamente estruturada.',
@@ -212,6 +214,11 @@ export class AgentDecisionPromptBuilder {
       'Escreva como mensagem de chat, no idioma e no tom da conversa; o tamanho e o formato vêm de agent_role.',
       'Se o lead recusar claramente a oferta ou o atendimento comercial, inclusive após um follow-up, proponha close_reason="lost" quando close for permitido. Cite a mensagem da recusa em evidence_refs e deixe stage_transition, recommended_cta e follow-ups nulos, com handoff=false. Uma objeção, um adiamento ou uma negativa sobre apenas uma opção não é recusa da oportunidade.',
       'Não insista após recusa clara. reply pode ser vazio quando não houver resposta útil.',
+      ...(input.refusalReview
+        ? [
+            'Uma mensagem recente do lead parece recusa; o follow-up está suspenso e a sua decisão diz o que ela é. Julgue pelo histórico, principalmente pela última pergunta feita ao lead. Se ele dispensa o atendimento ou o contato, proponha close_reason="lost" (engano ou número errado: "mistake"), com reply null e handoff=false. Se a negativa responde só a uma opção, item, horário ou pergunta específica (ex.: "quer uma bebida?" seguido de "não quero"; "mais alguma coisa?" seguido de "não quero nada"), não é recusa: deixe close_reason null e continue o atendimento.',
+          ]
+        : []),
       'Em handoff, informe apenas que uma pessoa da equipe continuará por este mesmo canal.',
       ...(input.appointmentHandoffMode
         ? [
@@ -229,7 +236,7 @@ export class AgentDecisionPromptBuilder {
     ].join('\n');
     const platformLayer = this.layer(
       'platform_policy',
-      'platform-system-policy-v9',
+      'platform-system-policy-v10',
       'trusted',
       platformPolicy,
     );

@@ -17,16 +17,23 @@ import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity'
 import { CrmOpportunityCommandService } from '../../crm/services/crm-opportunity-command.service';
 import {
   readOpportunityFollowUp,
+  releaseConversationOpportunityFollowUp,
   stopConversationOpportunityFollowUp,
   writeOpportunityFollowUp,
 } from '../../crm/services/crm-opportunity-follow-up';
 import {
-  hasLeadFlowOutreachStopped,
-  recognizeLeadFlowRefusalInConversation,
+  clearLeadFlowOutreachStopped,
+  readLeadFlowOutreachStopped,
   recordLeadFlowOutreachStopped,
   resolveLeadFlowOutreachStop,
+  resolveLeadFlowRefusalReview,
   type LeadFlowOutreachStoppedState,
+  type LeadFlowRefusalReview,
 } from './leadflow-outreach-stop';
+import {
+  isExplicitLeadFlowCommercialRefusal,
+  LEADFLOW_COMMERCIAL_REFUSAL_REASON,
+} from './leadflow-contact-opt-out';
 import {
   CrmAiStageTransitionCatalog,
   CrmStageTransitionPolicyService,
@@ -692,6 +699,9 @@ export class InboxAgentRuntimeService {
         companyContextHash: settings?.companyContextPublishedHash ?? null,
         operationalRules,
         stageTransitionCatalog,
+        refusalReview:
+          Boolean(readLeadFlowOutreachStopped(conversation)?.awaitingAgent) &&
+          roleAllows.has('close'),
       });
       const correlationId = randomUUID();
       let providerResult: AgentDecisionResult | null = null;
@@ -943,20 +953,36 @@ export class InboxAgentRuntimeService {
             contextInbound &&
             latestInbound.id === contextInbound.id,
         );
+        let refusalReview: LeadFlowRefusalReview | null = null;
         if (latestContext) {
-          await this.persistDecisionFollowUp(
+          refusalReview = await this.persistDecisionFollowUp(
             manager,
             lockedConversation,
             opportunity,
             proposal,
-            latestInbound,
             decisionId,
+            {
+              canClose: roleAllows.has('close'),
+              closeAllowed: actionPlan.some(
+                (action) => action.type === 'close' && action.allowed === true,
+              ),
+            },
+          );
+        }
+        const refusalConfirmed = refusalReview === 'confirmed';
+        if (refusalConfirmed) {
+          await this.closeConfirmedRefusal(
+            manager,
+            lockedConversation,
+            proposal,
           );
         }
         await manager
           .getRepository(InboxConversationEntity)
           .save(lockedConversation);
-        const policyActions = this.evaluateGovernedActions({
+        // The server has just closed the conversation: there is nothing left to
+        // send, create or queue for review.
+        const policyActions = refusalConfirmed ? [] : this.evaluateGovernedActions({
           decisionId,
           batch,
           conversation: lockedConversation,
@@ -1034,6 +1060,7 @@ export class InboxAgentRuntimeService {
               automaticCrmAllowed: this.config.autoCrmEnabled,
               automaticHandoffAllowed: this.config.autoHandoffEnabled,
               actions: policyActions,
+              ...(refusalReview ? { refusalReview } : {}),
               mediaContext: this.mediaPolicy(media, derivatives),
             },
             contextSnapshot: {
@@ -1073,8 +1100,10 @@ export class InboxAgentRuntimeService {
             usage: providerResult.usage,
             latencyMs: providerResult.latencyMs,
             actionPlan,
-            appliedActions: [],
-            appliedAt: null,
+            appliedActions: refusalConfirmed
+              ? [{ type: 'close', value: proposal.close_reason }]
+              : [],
+            appliedAt: refusalConfirmed ? new Date() : null,
             reviewedBy: null,
             reviewedAt: null,
           });
@@ -1161,45 +1190,117 @@ export class InboxAgentRuntimeService {
     conversation: InboxConversationEntity,
     opportunity: CrmOpportunityEntity | null,
     proposal: AgentDecisionV1,
-    latestInbound: InboxMessageEntity | null,
     decisionId: string,
-  ): Promise<void> {
-    const refusalKind =
-      latestInbound?.messageType === 'text'
-        ? await recognizeLeadFlowRefusalInConversation(
-            manager,
-            conversation,
-            latestInbound,
-          )
-        : null;
-    const outreachStop = resolveLeadFlowOutreachStop({
+    closing: { canClose: boolean; closeAllowed: boolean },
+  ): Promise<LeadFlowRefusalReview | null> {
+    const pending = readLeadFlowOutreachStopped(conversation);
+    const review = pending?.awaitingAgent
+      ? resolveLeadFlowRefusalReview({
+          handoff: proposal.handoff,
+          closeProposed: Boolean(proposal.close_reason),
+          ...closing,
+        })
+      : null;
+    if (review === 'released') {
+      conversation.metadata = clearLeadFlowOutreachStopped(
+        conversation.metadata,
+      );
+      const released = await releaseConversationOpportunityFollowUp(
+        manager,
+        conversation,
+      );
+      await this.saveFollowUpDrafts(
+        manager,
+        released.find((item) => item.id === opportunity?.id) ?? released[0],
+        proposal,
+      );
+      return review;
+    }
+    const source = resolveLeadFlowOutreachStop({
       handoff: proposal.handoff,
       closeReason: proposal.close_reason,
-      refusalRecognized: refusalKind !== null,
     });
-    if (outreachStop) {
+    if (source) {
+      // A refusal keeps its own evidence; only the verdict is added to it.
       const stop: LeadFlowOutreachStoppedState = {
-        at: new Date().toISOString(),
-        source: outreachStop,
+        ...(pending?.awaitingAgent
+          ? pending
+          : { at: new Date().toISOString(), source }),
+        ...(source === 'handoff' ? { source } : {}),
+        awaitingAgent: false,
         decisionId,
-        ...(refusalKind && latestInbound
-          ? {
-              sourceMessageId: latestInbound.id,
-              refusalKind,
-              excerpt: latestInbound.content.trim().slice(0, 140),
-            }
-          : {}),
-        closeReason:
-          outreachStop === 'close_proposed' ? proposal.close_reason : null,
+        closeReason: proposal.close_reason ?? null,
       };
       conversation.metadata = recordLeadFlowOutreachStopped(
         conversation.metadata,
         stop,
       );
       await stopConversationOpportunityFollowUp(manager, conversation, stop);
-    } else if (!hasLeadFlowOutreachStopped(conversation)) {
+    } else if (!pending) {
       await this.saveFollowUpDrafts(manager, opportunity, proposal);
     }
+    return review;
+  }
+
+  /**
+   * The agent agreed that the lead refused: close the conversation. The card is
+   * marked lost only for the exact refusal phrases, as it was before the agent
+   * was asked; any other wording leaves it open for a person.
+   */
+  private async closeConfirmedRefusal(
+    manager: EntityManager,
+    conversation: InboxConversationEntity,
+    proposal: AgentDecisionV1,
+  ): Promise<void> {
+    const stop = readLeadFlowOutreachStopped(conversation);
+    const message = stop?.sourceMessageId
+      ? await manager.getRepository(InboxMessageEntity).findOne({
+          where: {
+            id: stop.sourceMessageId,
+            tenantId: conversation.tenantId,
+            workspaceId: conversation.workspaceId,
+            conversationId: conversation.id,
+          },
+        })
+      : null;
+    const exact = Boolean(
+      message && isExplicitLeadFlowCommercialRefusal(message.content),
+    );
+    const reason = exact
+      ? LEADFLOW_COMMERCIAL_REFUSAL_REASON
+      : (proposal.close_reason as string);
+    const previousStatus = conversation.qualificationStatus;
+    const occurredAt = new Date();
+
+    if (
+      exact &&
+      message &&
+      (previousStatus === 'qualified' || conversation.opportunityId) &&
+      this.config.autoCrmEnabled !== false
+    ) {
+      await this.opportunityCommands?.recordCommercialRefusalWithinTransaction(
+        manager,
+        conversation,
+        message,
+      );
+    }
+    await recordQualificationTransition(manager, {
+      conversation,
+      previousStatus,
+      newStatus: 'disqualified',
+      reason,
+      actor: { type: 'system' },
+      occurredAt,
+    });
+    conversation.qualificationStatus = 'disqualified';
+    conversation.qualificationReason = reason;
+    conversation.status = 'closed';
+    conversation.closedAt = occurredAt;
+    conversation.ownershipState = 'closed';
+    conversation.ownershipChangedAt = occurredAt;
+    conversation.ownershipReason = reason;
+    conversation.ownershipVersion += 1;
+    conversation.aiEnabled = false;
   }
 
   /**

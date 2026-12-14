@@ -7,11 +7,12 @@ import {
   hasLeadFlowOutreachStopped,
   recordLeadFlowOutreachStopped,
   resolveLeadFlowOutreachStop,
+  resolveLeadFlowRefusalReview,
 } from './leadflow-outreach-stop';
 
 describe('leadflow refusal catalog', () => {
   it('is versioned', () => {
-    expect(LEADFLOW_REFUSAL_CATALOG_VERSION).toBe(3);
+    expect(LEADFLOW_REFUSAL_CATALOG_VERSION).toBe(4);
   });
 
   it.each([
@@ -64,41 +65,6 @@ describe('leadflow refusal catalog', () => {
     expect(recognizeLeadFlowRefusal(text)).toBeNull();
   });
 
-  it.each([
-    ['Não quero', 'Quer adicionar uma bebida?'],
-    ['Não, obrigado, não preciso.', 'Precisa de nota fiscal?'],
-    ['não quero nada', 'Anotado. Mais alguma coisa?'],
-    ['Não quero nada não, valeu', 'Posso ajudar em algo mais?'],
-    ['Não preciso', 'Gostaria de agendar? Tenho horário amanhã.'],
-    ['Não quero', 'Por R$ 5.50 a mais, quer a borda recheada?'],
-  ])('keeps the lead when %j answers the offer %j', (text, question) => {
-    expect(
-      recognizeLeadFlowRefusal(text, { previousOutboundText: question }),
-    ).toBeNull();
-  });
-
-  it.each([
-    ['Não quero', 'Qual é o seu nome?'],
-    ['Não quero', 'Segue o orçamento. Fico à disposição.'],
-    ['Não quero', 'Se quiser, é só chamar.'],
-    ['Não quero', 'Você ainda tem interesse?'],
-    ['Não quero', null],
-    ['Não tenho interesse', 'Quer agendar?'],
-    ['Sem interesse', 'Quer agendar?'],
-  ])('still recognizes %j after %j', (text, question) => {
-    expect(
-      recognizeLeadFlowRefusal(text, { previousOutboundText: question }),
-    ).toBe('no_longer_interested');
-  });
-
-  it('keeps a wrong contact after an offer', () => {
-    expect(
-      recognizeLeadFlowRefusal('Número errado', {
-        previousOutboundText: 'Quer agendar?',
-      }),
-    ).toBe('wrong_contact');
-  });
-
   it('ignores null and undefined', () => {
     expect(recognizeLeadFlowRefusal(null)).toBeNull();
     expect(recognizeLeadFlowRefusal(undefined)).toBeNull();
@@ -126,17 +92,32 @@ describe('leadflow outreach stop marker', () => {
   });
 
   it.each([
-    [{ handoff: true, closeReason: null, refusalRecognized: false }, 'handoff'],
-    [
-      { handoff: false, closeReason: 'lost', refusalRecognized: false },
-      'close_proposed',
-    ],
-    [
-      { handoff: false, closeReason: null, refusalRecognized: true },
-      'refusal_recognized',
-    ],
-    [{ handoff: false, closeReason: null, refusalRecognized: false }, null],
+    [{ handoff: true, closeReason: null }, 'handoff'],
+    [{ handoff: false, closeReason: 'lost' }, 'close_proposed'],
+    [{ handoff: false, closeReason: null }, null],
   ] as const)('resolves the stop source %j -> %s', (input, expected) => {
     expect(resolveLeadFlowOutreachStop(input)).toBe(expected);
   });
+
+  it.each([
+    // handoff, closeProposed, closeAllowed, canClose
+    [false, true, true, true, 'confirmed'],
+    [false, false, false, true, 'released'],
+    [false, false, false, false, 'suspended'],
+    [false, true, false, true, 'suspended'],
+    [true, false, false, true, 'suspended'],
+    [true, true, true, true, 'suspended'],
+  ] as const)(
+    'reviews a refusal: handoff=%s close=%s allowed=%s canClose=%s -> %s',
+    (handoff, closeProposed, closeAllowed, canClose, expected) => {
+      expect(
+        resolveLeadFlowRefusalReview({
+          handoff,
+          closeProposed,
+          closeAllowed,
+          canClose,
+        }),
+      ).toBe(expected);
+    },
+  );
 });

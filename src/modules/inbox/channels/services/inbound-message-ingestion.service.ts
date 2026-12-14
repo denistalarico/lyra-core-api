@@ -3,7 +3,6 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, IsNull, MoreThan } from 'typeorm';
 import { ContactEntity } from '../../../contacts/entities/contact.entity';
 import { ContactMethodEntity } from '../../../contacts/entities/contact-method.entity';
-import { CrmOpportunityCommandService } from '../../../crm/services/crm-opportunity-command.service';
 import { stopConversationOpportunityFollowUp } from '../../../crm/services/crm-opportunity-follow-up';
 import { InboxAttributionObservationEntity } from '../../entities/inbox-attribution-observation.entity';
 import { InboxChannelEntity } from '../../entities/inbox-channel.entity';
@@ -43,7 +42,7 @@ import {
 } from '../../services/leadflow-contact-opt-out';
 import {
   clearLeadFlowOutreachStopped,
-  recognizeLeadFlowRefusalInConversation,
+  readLeadFlowOutreachStopped,
   recordLeadFlowOutreachStopped,
   type LeadFlowOutreachStoppedState,
 } from '../../services/leadflow-outreach-stop';
@@ -60,8 +59,6 @@ export class InboundMessageIngestionService {
     @Optional() private readonly runtimeConfig?: InboxRuntimeConfigService,
     @Optional()
     private readonly contactRelationshipResolver?: ContactRelationshipResolver,
-    @Optional()
-    private readonly opportunityCommands?: CrmOpportunityCommandService,
   ) {}
 
   async ingest(input: NormalizedInboundMessage) {
@@ -138,6 +135,14 @@ export class InboundMessageIngestionService {
       const channelQualification = internalContact
         ? { status: 'internal' as const, reason: 'workspace_internal_contact' }
         : await this.qualify(manager, input, channel);
+      const refusalKind =
+        !internalContact && !ignoredContact && input.messageType === 'text'
+          ? recognizeLeadFlowRefusal(input.content)
+          : null;
+      const refusalText =
+        refusalKind === 'no_longer_interested' &&
+        isExplicitLeadFlowCommercialRefusal(input.content);
+
       let conversation = await manager
         .getRepository(InboxConversationEntity)
         .findOne({
@@ -158,25 +163,16 @@ export class InboundMessageIngestionService {
       ) {
         throw new Error('inbox_channel_conversation_company_scope_mismatch');
       }
-      const refusalKind =
-        internalContact || ignoredContact || input.messageType !== 'text'
-          ? null
-          : conversation
-            ? await recognizeLeadFlowRefusalInConversation(
-                manager,
-                conversation,
-                { content: input.content, occurredAt },
-              )
-            : recognizeLeadFlowRefusal(input.content);
-      const refusalText =
-        refusalKind === 'no_longer_interested' &&
-        isExplicitLeadFlowCommercialRefusal(input.content);
-      const commercialRefusal =
+      // A refusal only suspends the follow-up here: the agent reads the history
+      // and decides whether it ends the relationship. One already confirmed
+      // stays closed when the lead repeats it.
+      const commercialRefusal = Boolean(
         refusalText &&
-        (channelQualification.status === 'qualified' ||
-          conversation?.qualificationStatus === 'qualified' ||
-          conversation?.qualificationReason ===
-            LEADFLOW_COMMERCIAL_REFUSAL_REASON);
+          (conversation?.status === 'closed' ||
+            conversation?.status === 'archived') &&
+          conversation.qualificationReason ===
+            LEADFLOW_COMMERCIAL_REFUSAL_REASON,
+      );
       const newerInbound =
         refusalKind && conversation
           ? await manager.getRepository(InboxMessageEntity).findOne({
@@ -190,7 +186,6 @@ export class InboundMessageIngestionService {
               },
             })
           : null;
-      const currentRefusal = commercialRefusal && !newerInbound;
       const qualification = commercialRefusal
         ? {
             status: 'disqualified' as const,
@@ -419,7 +414,13 @@ export class InboundMessageIngestionService {
       );
 
       if (refusalKind && !newerInbound) {
+        // A handoff or close already on record is not reopened for review.
+        const existingStop = readLeadFlowOutreachStopped(conversation);
         const stop: LeadFlowOutreachStoppedState = {
+          ...(!commercialRefusal &&
+          (!existingStop || existingStop.awaitingAgent)
+            ? { awaitingAgent: true }
+            : {}),
           at: occurredAt.toISOString(),
           source: 'refusal_recognized',
           decisionId: null,
@@ -432,43 +433,6 @@ export class InboundMessageIngestionService {
           stop,
         );
         await stopConversationOpportunityFollowUp(manager, conversation, stop);
-      }
-
-      if (currentRefusal) {
-        const previousStatus = conversation.qualificationStatus;
-        await recordQualificationTransition(manager, {
-          conversation,
-          previousStatus,
-          newStatus: 'disqualified',
-          reason: qualification.reason,
-          actor: { type: 'system' },
-          occurredAt,
-        });
-        conversation.qualificationStatus = 'disqualified';
-        conversation.qualificationReason = qualification.reason;
-        if (
-          !terminalConversationStatus &&
-          conversation.ownershipState !== 'human_active' &&
-          conversation.ownershipState !== 'handoff_requested'
-        ) {
-          if (
-            (previousStatus === 'qualified' || conversation.opportunityId) &&
-            this.runtimeConfig?.autoCrmEnabled !== false
-          ) {
-            await this.opportunityCommands?.recordCommercialRefusalWithinTransaction(
-              manager,
-              conversation,
-              message,
-            );
-          }
-          conversation.status = 'closed';
-          conversation.closedAt = occurredAt;
-          conversation.ownershipState = 'closed';
-          conversation.ownershipChangedAt = occurredAt;
-          conversation.ownershipReason = qualification.reason;
-          conversation.ownershipVersion += 1;
-          conversation.aiEnabled = false;
-        }
       }
 
       if (explicitOptOut) {

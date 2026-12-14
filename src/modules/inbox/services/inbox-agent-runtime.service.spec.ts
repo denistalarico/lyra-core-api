@@ -98,100 +98,254 @@ describe('InboxAgentRuntimeService safety contracts', () => {
   });
 
   describe('persisting follow-up at decision time', () => {
+    const makeCard = (overrides: Record<string, unknown> = {}) => ({
+      id: 'opp-1',
+      tenantId: 't',
+      workspaceId: 'w',
+      followMode: 'automatic',
+      followMessage: 'Oi, tudo bem?' as string | null,
+      metadata: {
+        followUp: {
+          texts: {
+            d0: 'Oi, tudo bem?',
+            d1: 'Passando de novo',
+            source: 'agent',
+          },
+        },
+      } as Record<string, unknown>,
+      ...overrides,
+    });
+    const suspendedCard = () =>
+      makeCard({
+        followMode: 'disabled',
+        followMessage: null,
+        metadata: {
+          followUp: {
+            stopped: {
+              reason: 'refusal_recognized',
+              previousMode: 'automatic',
+            },
+          },
+        },
+      });
+    const pendingMarker = () => ({
+      leadflowOutreachStopped: {
+        source: 'refusal_recognized',
+        decisionId: null,
+        awaitingAgent: true,
+        sourceMessageId: 'message-1',
+      },
+    });
+
     const run = async (
       proposal: Record<string, unknown>,
-      content: string,
-      metadata: Record<string, unknown> = {},
-      previousOutbound: string | null = null,
+      {
+        metadata = {},
+        card = makeCard(),
+        canClose = true,
+        closeAllowed = Boolean(proposal.close_reason),
+      }: {
+        metadata?: Record<string, unknown>;
+        card?: ReturnType<typeof makeCard>;
+        canClose?: boolean;
+        closeAllowed?: boolean;
+      } = {},
     ) => {
-      const card = {
-        id: 'opp-1',
-        tenantId: 't',
-        workspaceId: 'w',
-        followMode: 'automatic',
-        followMessage: 'Oi, tudo bem?',
-        metadata: {
-          followUp: { texts: { d0: 'Oi, tudo bem?', d1: 'Passando de novo', source: 'agent' } },
-        },
-      };
       const repository = {
         createQueryBuilder: jest.fn().mockReturnThis(),
         setFindOptions: jest.fn().mockReturnThis(),
         setLock: jest.fn().mockReturnThis(),
         getMany: jest.fn().mockResolvedValue([card]),
         update: jest.fn(),
-        findOne: jest
-          .fn()
-          .mockResolvedValue(
-            previousOutbound ? { id: 'out-1', content: previousOutbound } : null,
-          ),
       };
       const manager = { getRepository: () => repository };
-      const conversation = { id: 'c-1', tenantId: 't', workspaceId: 'w', metadata };
+      const conversation = {
+        id: 'c-1',
+        tenantId: 't',
+        workspaceId: 'w',
+        metadata,
+      };
       const service = serviceWith({});
-      await (
+      const review = await (
         service as unknown as {
-          persistDecisionFollowUp: (...args: unknown[]) => Promise<void>;
+          persistDecisionFollowUp: (...args: unknown[]) => Promise<unknown>;
         }
       ).persistDecisionFollowUp(
         manager,
         conversation,
         card,
-        { follow_text: 'novo', follow_text_next_day: 'novo 2', ...proposal },
-        { id: 'message-1', messageType: 'text', content },
+        {
+          handoff: false,
+          close_reason: null,
+          follow_text: 'novo',
+          follow_text_next_day: 'novo 2',
+          ...proposal,
+        },
         'decision-1',
+        { canClose, closeAllowed },
       );
-      return { conversation, update: repository.update };
+      return { review, conversation, card, update: repository.update };
     };
 
     it.each([
-      [{ handoff: true }, 'Quero falar com alguém', 'handoff'],
-      [{ close_reason: 'lost' }, 'Sem mais por aqui', 'close_proposed'],
-      [{}, 'Não, obrigado, não preciso.', 'refusal_recognized'],
-    ])('disables follow-up immediately for %s and %j', async (proposal, content, source) => {
-      const { conversation, update } = await run(proposal, content);
+      [{ handoff: true }, 'handoff'],
+      [{ close_reason: 'lost' }, 'close_proposed'],
+    ])('disables follow-up immediately for %j', async (proposal, source) => {
+      const { conversation, update } = await run(proposal);
       expect(conversation.metadata).toMatchObject({
         leadflowOutreachStopped: { source, decisionId: 'decision-1' },
       });
-      expect(update).toHaveBeenCalledWith('opp-1', expect.objectContaining({
-        followMode: 'disabled',
-        followMessage: null,
-        nextFollowUpAt: null,
-        metadata: {
-          followUp: expect.objectContaining({
-            texts: { d0: null, d1: null, source: 'agent' },
-            stopped: expect.objectContaining({ reason: source, decisionId: 'decision-1' }),
-          }),
-        },
-      }));
-    });
-
-    it('keeps the cadence when a short "no" answers an offer', async () => {
-      const { conversation } = await run(
-        {},
-        'Não quero',
-        {},
-        'Quer adicionar uma bebida?',
+      expect(update).toHaveBeenCalledWith(
+        'opp-1',
+        expect.objectContaining({
+          followMode: 'disabled',
+          followMessage: null,
+          nextFollowUpAt: null,
+        }),
       );
-      expect(conversation.metadata).not.toHaveProperty('leadflowOutreachStopped');
     });
 
-    it('does not overwrite the stop with new drafts', async () => {
-      const { update } = await run({}, 'Certo', {
-        leadflowOutreachStopped: { source: 'refusal_recognized', decisionId: null },
+    it('confirms a suspected refusal the agent proposes to close', async () => {
+      const { review, conversation } = await run(
+        { close_reason: 'lost' },
+        { metadata: pendingMarker(), card: suspendedCard() },
+      );
+      expect(review).toBe('confirmed');
+      expect(conversation.metadata).toMatchObject({
+        leadflowOutreachStopped: {
+          source: 'refusal_recognized',
+          awaitingAgent: false,
+          sourceMessageId: 'message-1',
+          closeReason: 'lost',
+        },
       });
+    });
+
+    it('gives the cadence back when only an offer was refused', async () => {
+      const { review, conversation, card, update } = await run(
+        {},
+        { metadata: pendingMarker(), card: suspendedCard() },
+      );
+      expect(review).toBe('released');
+      expect(conversation.metadata).not.toHaveProperty(
+        'leadflowOutreachStopped',
+      );
+      expect(card.followMode).toBe('automatic');
+      expect(card.followMessage).toBe('novo');
+      expect(update).toHaveBeenCalledWith(
+        'opp-1',
+        expect.objectContaining({ followMode: 'automatic' }),
+      );
+    });
+
+    it.each([
+      ['the role cannot close', {}, { canClose: false }],
+      ['the agent hands off', { handoff: true }, {}],
+      [
+        'closing is refused',
+        { close_reason: 'lost' },
+        { closeAllowed: false },
+      ],
+    ])(
+      'keeps contact suspended when %s',
+      async (_label, proposal, options) => {
+        const { review, conversation, card } = await run(proposal, {
+          metadata: pendingMarker(),
+          card: suspendedCard(),
+          ...options,
+        });
+        expect(review).toBe('suspended');
+        expect(conversation.metadata).toHaveProperty('leadflowOutreachStopped');
+        expect(card.followMode).toBe('disabled');
+      },
+    );
+
+    it('does not overwrite a stop with new drafts', async () => {
+      const { update } = await run(
+        {},
+        {
+          metadata: {
+            leadflowOutreachStopped: { source: 'handoff', decisionId: null },
+          },
+        },
+      );
       expect(update).not.toHaveBeenCalled();
     });
 
-    it('keeps saving drafts after the lead refuses only one offer', async () => {
-      const { conversation, update } = await run({}, 'Não quero esse sabor');
-      expect(conversation.metadata).not.toHaveProperty('leadflowOutreachStopped');
+    it('saves drafts on an ordinary decision', async () => {
+      const { conversation, update } = await run({});
+      expect(conversation.metadata).not.toHaveProperty(
+        'leadflowOutreachStopped',
+      );
       expect(update).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ followMessage: 'novo' }),
       );
-      expect(update.mock.calls[0][1]).not.toHaveProperty('followMode');
     });
+  });
+
+  describe('closing a confirmed refusal', () => {
+    const run = async (content: string) => {
+      const message = {
+        id: 'message-1',
+        direction: 'inbound',
+        messageType: 'text',
+        content,
+      };
+      const repository = {
+        findOne: jest.fn().mockResolvedValue(message),
+        create: jest.fn((value) => value),
+        save: jest.fn(async (value) => value),
+      };
+      const manager = { getRepository: () => repository };
+      const conversation = {
+        id: 'c-1',
+        tenantId: 't',
+        workspaceId: 'w',
+        opportunityId: 'opp-1',
+        status: 'open',
+        ownershipState: 'ai_active',
+        ownershipVersion: 1,
+        aiEnabled: true,
+        qualificationStatus: 'qualified',
+        metadata: {
+          leadflowOutreachStopped: { sourceMessageId: 'message-1' },
+        },
+      };
+      const commands = { recordCommercialRefusalWithinTransaction: jest.fn() };
+      const service = serviceWith({});
+      Object.assign(service, {
+        config: { autoCrmEnabled: true },
+        opportunityCommands: commands,
+      });
+      await (
+        service as unknown as {
+          closeConfirmedRefusal: (...args: unknown[]) => Promise<void>;
+        }
+      ).closeConfirmedRefusal(manager, conversation, { close_reason: 'lost' });
+      return { conversation, commands };
+    };
+
+    it.each([
+      ['Não tenho interesse.', 'commercial_refusal', 1],
+      ['Não quero', 'lost', 0],
+    ])(
+      'closes on %j and marks the card lost only for the exact phrase',
+      async (content, reason, lostCalls) => {
+        const { conversation, commands } = await run(content);
+        expect(conversation).toMatchObject({
+          status: 'closed',
+          ownershipState: 'closed',
+          ownershipVersion: 2,
+          aiEnabled: false,
+          qualificationStatus: 'disqualified',
+          qualificationReason: reason,
+        });
+        expect(
+          commands.recordCommercialRefusalWithinTransaction,
+        ).toHaveBeenCalledTimes(lostCalls);
+      },
+    );
   });
 
   it('claims due batches with transactional SKIP LOCKED', async () => {

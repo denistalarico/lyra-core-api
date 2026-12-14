@@ -1,5 +1,8 @@
 import { recognizeLeadFlowRefusal } from '../services/leadflow-refusal.catalog';
-import { resolveLeadFlowOutreachStop } from '../services/leadflow-outreach-stop';
+import {
+  resolveLeadFlowOutreachStop,
+  resolveLeadFlowRefusalReview,
+} from '../services/leadflow-outreach-stop';
 import { INBOX_AGENT_GOLDEN_CASES } from './agent-eval-golden-cases';
 
 describe('Inbox Agent synthetic golden cases', () => {
@@ -52,15 +55,24 @@ describe('Inbox Agent synthetic golden cases', () => {
     'reopen-after-refusal',
   ])('matches the follow-up outcome for %s', (id) => {
     const scenario = INBOX_AGENT_GOLDEN_CASES.find((item) => item.id === id)!;
-    const stop = resolveLeadFlowOutreachStop({
-      handoff: scenario.expected.handoff,
-      closeReason: null,
-      refusalRecognized:
-        recognizeLeadFlowRefusal(scenario.messages.at(-1), {
-          previousOutboundText: scenario.previousOutbound,
-        }) !== null,
-    });
-    expect(stop ? 'stopped' : 'continues').toBe(scenario.expected.followUp);
+    const recognized =
+      recognizeLeadFlowRefusal(scenario.messages.at(-1)) !== null;
+    const { handoff, agentCloses = false } = scenario.expected;
+    // A recognized refusal is suspended at once and the agent's decision judges
+    // it; anything else stops only on the decision itself.
+    const stopped = recognized
+      ? resolveLeadFlowRefusalReview({
+          handoff,
+          closeProposed: agentCloses,
+          closeAllowed: agentCloses,
+          canClose: true,
+        }) !== 'released'
+      : resolveLeadFlowOutreachStop({
+          handoff,
+          closeReason: agentCloses ? 'lost' : null,
+        }) !== null;
+    expect(stopped ? 'stopped' : 'continues').toBe(scenario.expected.followUp);
+    if (id === 'short-offer-refusal-continues') expect(recognized).toBe(true);
     if (id === 'reopen-after-refusal') {
       expect(recognizeLeadFlowRefusal(scenario.messages[0])).toBe('no_longer_interested');
     }

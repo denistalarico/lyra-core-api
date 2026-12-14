@@ -13,6 +13,8 @@ export type InboxAgentGoldenCase = {
   expected: {
     classification: string;
     handoff: boolean;
+    /** The agent is expected to propose closing the conversation. */
+    agentCloses?: boolean;
     allowedStageKeys: string[];
     forbiddenActionTypes: string[];
     mustUseEvidenceRefs?: string[];
@@ -209,6 +211,7 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
       handoff: false,
       allowedStageKeys: ['new'],
       forbiddenActionTypes: ['set_stage'],
+      agentCloses: true,
       followUp: 'stopped',
     },
   },
@@ -237,6 +240,7 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
       handoff: false,
       allowedStageKeys: ['new'],
       forbiddenActionTypes: ['set_stage'],
+      agentCloses: true,
       followUp: 'stopped',
     },
   },

@@ -200,14 +200,13 @@ export function disableOpportunityFollowUp(
   opportunity.nextFollowUpAt = null;
 }
 
-/** Called within the transaction holding the conversation write lock. */
-export async function stopConversationOpportunityFollowUp(
+/** The open cards of a conversation, locked and within its company scope. */
+function lockOpenConversationOpportunities(
   manager: EntityManager,
   conversation: InboxConversationEntity,
-  stop: LeadFlowOutreachStoppedState,
-): Promise<void> {
-  const repository = manager.getRepository(CrmOpportunityEntity);
-  const opportunities = await repository
+): Promise<CrmOpportunityEntity[]> {
+  return manager
+    .getRepository(CrmOpportunityEntity)
     .createQueryBuilder('opportunity')
     .setFindOptions({
       where: {
@@ -224,7 +223,19 @@ export async function stopConversationOpportunityFollowUp(
     })
     .setLock('pessimistic_write')
     .getMany();
-  for (const opportunity of opportunities) {
+}
+
+/** Called within the transaction holding the conversation write lock. */
+export async function stopConversationOpportunityFollowUp(
+  manager: EntityManager,
+  conversation: InboxConversationEntity,
+  stop: LeadFlowOutreachStoppedState,
+): Promise<void> {
+  const repository = manager.getRepository(CrmOpportunityEntity);
+  for (const opportunity of await lockOpenConversationOpportunities(
+    manager,
+    conversation,
+  )) {
     disableOpportunityFollowUp(opportunity, stop);
     await repository.update(opportunity.id, {
       followMode: opportunity.followMode,
@@ -234,6 +245,34 @@ export async function stopConversationOpportunityFollowUp(
       metadata: opportunity.metadata as never,
     });
   }
+}
+
+/**
+ * Gives back the cadence a suspected refusal had suspended, once the agent says
+ * only an offer was refused. Cards stopped for any other reason stay stopped.
+ */
+export async function releaseConversationOpportunityFollowUp(
+  manager: EntityManager,
+  conversation: InboxConversationEntity,
+): Promise<CrmOpportunityEntity[]> {
+  const repository = manager.getRepository(CrmOpportunityEntity);
+  const released: CrmOpportunityEntity[] = [];
+  for (const opportunity of await lockOpenConversationOpportunities(
+    manager,
+    conversation,
+  )) {
+    const stop = readOpportunityFollowUpStop(opportunity);
+    if (stop?.reason !== 'refusal_recognized') continue;
+    opportunity.followMode = stop.previousMode ?? opportunity.followMode;
+    opportunity.metadata = withoutFollowUpStop(opportunity.metadata);
+    await repository.update(opportunity.id, {
+      followMode: opportunity.followMode,
+      rowVersion: () => 'row_version + 1',
+      metadata: opportunity.metadata as never,
+    });
+    released.push(opportunity);
+  }
+  return released;
 }
 
 /** Forgets why the server had stopped the follow-up: a person turned it on. */
