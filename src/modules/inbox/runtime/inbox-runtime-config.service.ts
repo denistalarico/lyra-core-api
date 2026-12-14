@@ -29,6 +29,9 @@ export class InboxRuntimeConfigService implements OnModuleInit {
     process.env.INBOX_TRANSCRIPTION_MODEL ?? 'gpt-4o-mini-transcribe';
   readonly decisionModel = process.env.INBOX_DECISION_MODEL ?? 'gpt-6.1-terra';
   readonly visionModel = process.env.INBOX_VISION_MODEL ?? '';
+  // Rare and quality-critical (D8): the most capable model, not the runtime's.
+  readonly attendanceAnalysisModel =
+    process.env.LEADFLOW_ATTENDANCE_ANALYSIS_MODEL || 'gpt-6.2-astra';
   readonly activationSessionId = process.env.INBOX_LIVE_SESSION_ID ?? '';
   readonly transcriptionProcessorVersion =
     process.env.INBOX_TRANSCRIPTION_PROCESSOR_VERSION ?? 'transcription-v1';

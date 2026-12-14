@@ -1,3 +1,7 @@
+import {
+  resolveAttendanceReview,
+  withoutAttendanceReview,
+} from '../catalog/agent-attendance-review';
 import type { LeadFlowAgentChannelBindingEntity } from '../entities/leadflow-agent-channel-binding.entity';
 import type { LeadFlowAgentEntity } from '../entities/leadflow-agent.entity';
 import { LeadFlowAgentStatus } from '../enums/leadflow-agent-status.enum';
@@ -54,6 +58,8 @@ export interface LeadFlowAgentDetailResponse extends LeadFlowAgentSummaryRespons
   crmPolicy: LeadFlowAgentCrmPolicy;
   channelPolicy: LeadFlowAgentChannelPolicy;
   metadata: LeadFlowJsonObject;
+  /** Set while the saved instructions are the ones reviewed with the AI. */
+  attendanceReview: { textHash: string; reviewedAt: string } | null;
   createdAt: string;
 }
 
@@ -117,7 +123,8 @@ export function mapAgentDetail(
     handoffPolicy: agent.handoffPolicy ?? {},
     crmPolicy: agent.crmPolicy ?? {},
     channelPolicy: agent.channelPolicy ?? {},
-    metadata: agent.metadata ?? {},
+    metadata: withoutAttendanceReview(agent.metadata ?? {}),
+    attendanceReview: resolveAttendanceReview(agent),
     createdAt: agent.createdAt.toISOString(),
   };
 }

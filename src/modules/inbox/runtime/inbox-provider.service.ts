@@ -15,6 +15,7 @@ import {
   VisionAnalysisProvider,
   VisionAnalysisResult,
 } from './inbox-runtime.contracts';
+import { ATTENDANCE_ANALYSIS_SCHEMA } from './attendance-analysis';
 import { InboxRuntimeConfigService } from './inbox-runtime-config.service';
 import {
   InboxBudgetReservation,
@@ -25,6 +26,8 @@ import {
 /** Cache key of a PDF reading (an `inbox_media_derivatives` row of kind `vision`). */
 export const INBOX_DOCUMENT_PROCESSOR_VERSION = 'document-v1';
 const UNREADABLE_DOCUMENT = 'ILEGIVEL';
+// A person waits on the screen: one long attempt, under the proxy's timeout.
+const ANALYSIS_REQUEST = { timeoutMs: 50_000, maxAttempts: 1 };
 
 @Injectable()
 export class InboxProviderService
@@ -473,6 +476,93 @@ export class InboxProviderService
     );
   }
 
+  /** "Revisar com IA": returns the raw JSON; the caller validates it. */
+  async analyzeAttendance(input: {
+    tenantId: string;
+    workspaceId: string;
+    idempotencyKey: string;
+    correlationId?: string;
+    systemPolicy: string;
+    untrustedData: string;
+  }): Promise<{
+    output: unknown;
+    provider: string;
+    model: string;
+    usage: AgentDecisionResult['usage'];
+    latencyMs: number;
+    attempts?: number;
+  }> {
+    if (this.config.decisionMode === 'disabled')
+      throw new InboxProviderError('decision_provider_disabled', false);
+    const started = Date.now();
+    if (this.config.decisionMode === 'mock') {
+      return {
+        output: {
+          understanding: ['O agente deve seguir as instruções (teste).'],
+          ambiguities: [],
+          conflicts: [],
+          risks: [],
+          missing: [],
+          confidence: 'medium',
+        },
+        provider: 'mock',
+        model: 'mock-analysis-v1',
+        usage: { inputTokens: 0, outputTokens: 0, images: 0 },
+        latencyMs: Date.now() - started,
+      };
+    }
+    const model = this.config.attendanceAnalysisModel;
+    return this.withBudget('decision', input, model, 0, async () => {
+      const { response, attempts } = await this.request(
+        '/chat/completions',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            ...chatGenerationControls(model),
+            messages: [
+              { role: 'system', content: input.systemPolicy },
+              { role: 'user', content: input.untrustedData },
+            ],
+            response_format: {
+              type: 'json_schema',
+              json_schema: {
+                name: 'attendance_analysis_v1',
+                strict: true,
+                schema: ATTENDANCE_ANALYSIS_SCHEMA,
+              },
+            },
+          }),
+        },
+        input.idempotencyKey,
+        ANALYSIS_REQUEST,
+      );
+      const body = (await response.json()) as Record<string, unknown>;
+      const choice = firstChoice(body);
+      const message = messageRecord(choice);
+      const usage = providerUsage(body, 0);
+      assertNotRefused(message, choice, attempts, usage);
+      let output: unknown;
+      try {
+        output =
+          typeof message?.content === 'string'
+            ? JSON.parse(message.content)
+            : null;
+      } catch {
+        output = null;
+      }
+      return {
+        output,
+        provider: 'openai-compatible',
+        model,
+        usage,
+        latencyMs: Date.now() - started,
+        attempts,
+      };
+    });
+  }
+
   private async withBudget<
     T extends {
       usage: AgentDecisionResult['usage'];
@@ -534,9 +624,10 @@ export class InboxProviderService
     path: string,
     init: RequestInit,
     idempotencyKey: string,
+    limits: { timeoutMs: number; maxAttempts: number } = this.config,
   ): Promise<{ response: Response; attempts: number }> {
     let lastCode = 'provider_unavailable';
-    for (let attempt = 1; attempt <= this.config.maxAttempts; attempt += 1) {
+    for (let attempt = 1; attempt <= limits.maxAttempts; attempt += 1) {
       try {
         const response = await fetch(`${this.config.endpoint}${path}`, {
           ...init,
@@ -546,7 +637,7 @@ export class InboxProviderService
             Authorization: `Bearer ${this.config.apiKey}`,
             'Idempotency-Key': idempotencyKey,
           },
-          signal: AbortSignal.timeout(this.config.timeoutMs),
+          signal: AbortSignal.timeout(limits.timeoutMs),
         });
         if (response.ok) return { response, attempts: attempt };
         lastCode =
@@ -565,12 +656,12 @@ export class InboxProviderService
             ? 'provider_timeout'
             : 'provider_unavailable';
       }
-      if (attempt < this.config.maxAttempts)
+      if (attempt < limits.maxAttempts)
         await new Promise((resolve) =>
           setTimeout(resolve, 100 * attempt + Math.floor(Math.random() * 80)),
         );
     }
-    throw new InboxProviderError(lastCode, true, this.config.maxAttempts);
+    throw new InboxProviderError(lastCode, true, limits.maxAttempts);
   }
 }
 

@@ -87,6 +87,7 @@ import { InboxAutonomyAdminService } from './services/inbox-autonomy-admin.servi
 import { InboxAutonomyAdminController } from './inbox-autonomy-admin.controller';
 import { InboxAgentSimulationController } from './inbox-agent-simulation.controller';
 import { InboxAgentSimulationService } from './services/inbox-agent-simulation.service';
+import { InboxAttendanceAnalysisService } from './services/inbox-attendance-analysis.service';
 import { ConversationPlaybookStateService } from './runtime/conversation-playbook-state.service';
 import { CrmModule } from '../crm/crm.module';
 import { CrmPipelineEntity } from '../crm/entities/crm-pipeline.entity';
@@ -249,6 +250,7 @@ import { TelnyxSmsProvider } from './channels/sms/telnyx/telnyx-sms.provider';
     InboxWebchatLeadService,
     InboxAutonomyAdminService,
     InboxAgentSimulationService,
+    InboxAttendanceAnalysisService,
     ConversationPlaybookStateService,
     InstagramOAuthService,
     InstagramChannelConnectionService,

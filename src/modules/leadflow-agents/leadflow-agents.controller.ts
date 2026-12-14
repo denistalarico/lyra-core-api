@@ -33,6 +33,7 @@ import type {
   LeadFlowOperationsActionResponse,
 } from './dto';
 import {
+  ConfirmAttendanceReviewDto,
   ConfirmLeadFlowOperationsActionDto,
   CreateLeadFlowOperationsActionDto,
   PatchAgentDto,
@@ -222,6 +223,16 @@ export class LeadFlowAgentsController {
     @Body() dto: PatchAgentDto,
   ): Promise<LeadFlowAgentDetailResponse> {
     return this.agentService.patch(ctx, id, dto);
+  }
+
+  @Post(':id/attendance/review')
+  @RequirePermission(LEADFLOW_AGENTS_PERMISSIONS.manage)
+  confirmAttendanceReview(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ConfirmAttendanceReviewDto,
+  ): Promise<LeadFlowAgentDetailResponse> {
+    return this.agentService.confirmAttendanceReview(ctx, id, dto.textHash);
   }
 
   @ClientAreaExposed('leadflow_agents')

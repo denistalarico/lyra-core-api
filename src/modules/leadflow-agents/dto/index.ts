@@ -1,5 +1,6 @@
 export { ProvisionAgentDto } from './provision-agent.dto';
 export { PatchAgentDto } from './patch-agent.dto';
+export { ConfirmAttendanceReviewDto } from './confirm-attendance-review.dto';
 export {
   mapAgentDetail,
   mapAgentSummary,

@@ -16,8 +16,10 @@ import {
   RequirePermission,
   RequireProductEntitlement,
 } from '../permissions';
+import { AnalyzeAgentAttendanceDto } from './dto/analyze-agent-attendance.dto';
 import { SimulateAgentDecisionDto } from './dto/simulate-agent-decision.dto';
 import { InboxAgentSimulationService } from './services/inbox-agent-simulation.service';
+import { InboxAttendanceAnalysisService } from './services/inbox-attendance-analysis.service';
 
 /**
  * Lives in the Inbox module because the decision runtime does; the route sits
@@ -28,7 +30,10 @@ import { InboxAgentSimulationService } from './services/inbox-agent-simulation.s
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @RequireProductEntitlement('leadflow')
 export class InboxAgentSimulationController {
-  constructor(private readonly simulation: InboxAgentSimulationService) {}
+  constructor(
+    private readonly simulation: InboxAgentSimulationService,
+    private readonly attendanceAnalysis: InboxAttendanceAnalysisService,
+  ) {}
 
   @Post(':id/simulate')
   @HttpCode(200)
@@ -39,5 +44,17 @@ export class InboxAgentSimulationController {
     @Body() dto: SimulateAgentDecisionDto,
   ) {
     return this.simulation.simulate(ctx, id, dto);
+  }
+
+  /** Paid model call over the text being edited, hence `manage`. */
+  @Post(':id/attendance/analyze')
+  @HttpCode(200)
+  @RequirePermission(LEADFLOW_AGENTS_PERMISSIONS.manage)
+  analyzeAttendance(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AnalyzeAgentAttendanceDto,
+  ) {
+    return this.attendanceAnalysis.analyze(ctx, id, dto);
   }
 }

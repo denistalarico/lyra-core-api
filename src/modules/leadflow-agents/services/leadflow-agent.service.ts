@@ -31,6 +31,12 @@ import {
   type AgentAttendance,
 } from '../catalog/agent-attendance.catalog';
 import {
+  ATTENDANCE_REVIEW_METADATA_KEY,
+  attendanceTextHash,
+  savedAttendanceInstructions,
+  withoutAttendanceReview,
+} from '../catalog/agent-attendance-review';
+import {
   getAllowedActionsForType,
   getHandoffDefaultsByType,
   getHandoffPolicyDefaultsForType,
@@ -386,7 +392,11 @@ export class LeadFlowAgentService {
     }
     if (dto.avatarConfig !== undefined) agent.avatarConfig = dto.avatarConfig;
     if (dto.metadata !== undefined) {
-      agent.metadata = { ...agent.metadata, ...dto.metadata };
+      // The review seal is only written by confirmAttendanceReview.
+      agent.metadata = {
+        ...agent.metadata,
+        ...withoutAttendanceReview(dto.metadata),
+      };
     }
     if (dto.developerOverrides !== undefined) {
       agent.promptConfig = {
@@ -403,6 +413,37 @@ export class LeadFlowAgentService {
     // Um agente ativo não deve exigir um passo manual de publicação: se ele já
     // está operando, a configuração salva é a configuração vigente.
     await this.republishIfLive(ctx, agent, active);
+    return this.detail(ctx, agent.id);
+  }
+
+  /**
+   * "Está correto": seals the saved instructions the person had reviewed. It
+   * does not publish a version — the seal is not runtime configuration.
+   */
+  async confirmAttendanceReview(
+    ctx: RequestContext,
+    id: string,
+    textHash: string,
+  ): Promise<LeadFlowAgentDetailResponse> {
+    const active = await this.resolveActiveContext(ctx);
+    const agent = await this.findScopedAgent(ctx, active, id);
+    if (!ctx.userId) throw new ForbiddenException('User context is required.');
+    const text = savedAttendanceInstructions(agent);
+    if (!text || attendanceTextHash(text) !== textHash)
+      throw new ConflictException(
+        'O texto salvo é diferente do revisado. Salve e revise novamente.',
+      );
+
+    agent.metadata = {
+      ...agent.metadata,
+      [ATTENDANCE_REVIEW_METADATA_KEY]: {
+        textHash,
+        reviewedAt: new Date().toISOString(),
+        confirmedByUserId: ctx.userId,
+      },
+    };
+    agent.updatedById = ctx.userId;
+    await this.agentsRepository.save(agent);
     return this.detail(ctx, agent.id);
   }
 
