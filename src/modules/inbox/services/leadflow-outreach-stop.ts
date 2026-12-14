@@ -1,4 +1,5 @@
 import type { InboxConversationEntity } from '../entities/inbox-conversation.entity';
+import type { LeadFlowRefusalKind } from './leadflow-refusal.catalog';
 
 /**
  * Marks a conversation as "stop contacting this lead" (§8A.4).
@@ -20,7 +21,9 @@ export type LeadFlowOutreachStopSource =
 export interface LeadFlowOutreachStoppedState {
   at: string;
   source: LeadFlowOutreachStopSource;
-  decisionId: string;
+  decisionId: string | null;
+  sourceMessageId?: string;
+  refusalKind?: LeadFlowRefusalKind;
   excerpt?: string | null;
   closeReason?: string | null;
 }

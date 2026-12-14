@@ -17,14 +17,15 @@ import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity'
 import { CrmOpportunityCommandService } from '../../crm/services/crm-opportunity-command.service';
 import {
   readOpportunityFollowUp,
+  stopConversationOpportunityFollowUp,
   writeOpportunityFollowUp,
 } from '../../crm/services/crm-opportunity-follow-up';
 import {
+  hasLeadFlowOutreachStopped,
   recordLeadFlowOutreachStopped,
   resolveLeadFlowOutreachStop,
   type LeadFlowOutreachStoppedState,
 } from './leadflow-outreach-stop';
-import { isExplicitLeadFlowCommercialRefusal } from './leadflow-contact-opt-out';
 import { recognizeLeadFlowRefusal } from './leadflow-refusal.catalog';
 import {
   CrmAiStageTransitionCatalog,
@@ -813,6 +814,16 @@ export class InboxAgentRuntimeService {
         allowedDecisionActions: roleAllows,
       });
       return await this.dataSource.transaction(async (manager) => {
+        const lockedConversation = await manager
+          .getRepository(InboxConversationEntity)
+          .findOne({
+            where: {
+              id: conversation.id,
+              tenantId: batch.tenantId,
+              workspaceId: batch.workspaceId,
+            },
+            lock: { mode: 'pessimistic_write' },
+          });
         const lockedBatch = await manager
           .getRepository(InboxProcessingBatchEntity)
           .findOne({
@@ -822,16 +833,6 @@ export class InboxAgentRuntimeService {
               workspaceId: batch.workspaceId,
             },
             lock: { mode: 'pessimistic_write' },
-          });
-        const lockedConversation = await manager
-          .getRepository(InboxConversationEntity)
-          .findOne({
-            where: {
-              id: conversation.id,
-              tenantId: batch.tenantId,
-              workspaceId: batch.workspaceId,
-            },
-            lock: { mode: 'pessimistic_read' },
           });
         if (
           !lockedBatch ||
@@ -937,44 +938,24 @@ export class InboxAgentRuntimeService {
             [PLAYBOOK_PROGRESS_METADATA_KEY]: nextProgress,
           };
         }
-        // Stopping contact is always safe, so it needs no human approval: a
-        // handoff, a proposed close or a refusal switches the follow-up off now.
-        const outreachStop = resolveLeadFlowOutreachStop({
-          handoff: proposal.handoff,
-          closeReason: proposal.close_reason,
-          refusalRecognized:
-            latestInbound?.messageType === 'text' &&
-            (recognizeLeadFlowRefusal(latestInbound.content) !== null ||
-              isExplicitLeadFlowCommercialRefusal(latestInbound.content)),
-        });
-        const stopState = outreachStop
-          ? {
-              at: new Date().toISOString(),
-              source: outreachStop,
-              decisionId,
-              excerpt:
-                outreachStop === 'refusal_recognized'
-                  ? (latestInbound?.content?.trim().slice(0, 140) ?? null)
-                  : null,
-              closeReason:
-                outreachStop === 'close_proposed' ? proposal.close_reason : null,
-            }
-          : null;
-        if (stopState) {
-          lockedConversation.metadata = recordLeadFlowOutreachStopped(
-            lockedConversation.metadata,
-            stopState,
+        const latestContext = Boolean(
+          latestInbound &&
+            contextInbound &&
+            latestInbound.id === contextInbound.id,
+        );
+        if (latestContext) {
+          await this.persistDecisionFollowUp(
+            manager,
+            lockedConversation,
+            opportunity,
+            proposal,
+            latestInbound,
+            decisionId,
           );
         }
         await manager
           .getRepository(InboxConversationEntity)
           .save(lockedConversation);
-        await this.saveFollowUpDrafts(
-          manager,
-          opportunity,
-          proposal,
-          stopState,
-        );
         const policyActions = this.evaluateGovernedActions({
           decisionId,
           batch,
@@ -994,11 +975,7 @@ export class InboxAgentRuntimeService {
             operationalRules,
           },
           companyContextHash: settings?.companyContextPublishedHash ?? null,
-          latestContext: Boolean(
-            latestInbound &&
-            contextInbound &&
-            latestInbound.id === contextInbound.id,
-          ),
+          latestContext,
           latestInbound,
           // The E.164 recipient check only applies to WhatsApp — Instagram and
           // Messenger thread ids (`instagram:...`, `facebook_messenger:...`)
@@ -1179,6 +1156,48 @@ export class InboxAgentRuntimeService {
     }
   }
 
+  private async persistDecisionFollowUp(
+    manager: EntityManager,
+    conversation: InboxConversationEntity,
+    opportunity: CrmOpportunityEntity | null,
+    proposal: AgentDecisionV1,
+    latestInbound: InboxMessageEntity | null,
+    decisionId: string,
+  ): Promise<void> {
+    const refusalKind =
+      latestInbound?.messageType === 'text'
+        ? recognizeLeadFlowRefusal(latestInbound.content)
+        : null;
+    const outreachStop = resolveLeadFlowOutreachStop({
+      handoff: proposal.handoff,
+      closeReason: proposal.close_reason,
+      refusalRecognized: refusalKind !== null,
+    });
+    if (outreachStop) {
+      const stop: LeadFlowOutreachStoppedState = {
+        at: new Date().toISOString(),
+        source: outreachStop,
+        decisionId,
+        ...(refusalKind && latestInbound
+          ? {
+              sourceMessageId: latestInbound.id,
+              refusalKind,
+              excerpt: latestInbound.content.trim().slice(0, 140),
+            }
+          : {}),
+        closeReason:
+          outreachStop === 'close_proposed' ? proposal.close_reason : null,
+      };
+      conversation.metadata = recordLeadFlowOutreachStopped(
+        conversation.metadata,
+        stop,
+      );
+      await stopConversationOpportunityFollowUp(manager, conversation, stop);
+    } else if (!hasLeadFlowOutreachStopped(conversation)) {
+      await this.saveFollowUpDrafts(manager, opportunity, proposal);
+    }
+  }
+
   /**
    * Keeps the follow-up drafts the agent wrote on the opportunity.
    *
@@ -1195,13 +1214,8 @@ export class InboxAgentRuntimeService {
     manager: EntityManager,
     opportunity: CrmOpportunityEntity | null | undefined,
     proposal: AgentDecisionV1,
-    stop: LeadFlowOutreachStoppedState | null,
   ): Promise<void> {
     if (!opportunity) return;
-    if (stop) {
-      await this.stopFollowUp(manager, opportunity, stop);
-      return;
-    }
     const sameDay = draftText(proposal.follow_text);
     const nextDay = draftText(proposal.follow_text_next_day);
     if (!sameDay && !nextDay) return;
@@ -1221,45 +1235,6 @@ export class InboxAgentRuntimeService {
         followMessage: opportunity.followMessage,
         // TypeORM's deep-partial type cannot express an open jsonb bag; the
         // value is the entity's own column, already merged by the writer above.
-        metadata: opportunity.metadata as never,
-      },
-    );
-  }
-
-  /**
-   * The lead refused, asked for a person or the agent proposed to close: the
-   * card stops proposing follow-ups. The agent's drafts are dropped (a person's
-   * own texts on a manual card are kept) and the reason stays on the card.
-   */
-  private async stopFollowUp(
-    manager: EntityManager,
-    opportunity: CrmOpportunityEntity,
-    stop: LeadFlowOutreachStoppedState,
-  ): Promise<void> {
-    const agentDrafts =
-      readOpportunityFollowUp(opportunity).mode === 'automatic';
-    writeOpportunityFollowUp(opportunity, {
-      mode: 'disabled',
-      ...(agentDrafts
-        ? { texts: { d0: null, d1: null }, textsSource: 'agent' as const }
-        : {}),
-      stopped: {
-        reason: stop.source,
-        at: stop.at,
-        decisionId: stop.decisionId,
-        excerpt: stop.excerpt ?? null,
-        closeReason: stop.closeReason ?? null,
-      },
-    });
-    await manager.getRepository(CrmOpportunityEntity).update(
-      {
-        id: opportunity.id,
-        tenantId: opportunity.tenantId,
-        workspaceId: opportunity.workspaceId,
-      },
-      {
-        followMode: opportunity.followMode,
-        followMessage: opportunity.followMessage,
         metadata: opportunity.metadata as never,
       },
     );

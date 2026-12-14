@@ -4,6 +4,7 @@ import { DataSource, EntityManager, IsNull, MoreThan } from 'typeorm';
 import { ContactEntity } from '../../../contacts/entities/contact.entity';
 import { ContactMethodEntity } from '../../../contacts/entities/contact-method.entity';
 import { CrmOpportunityCommandService } from '../../../crm/services/crm-opportunity-command.service';
+import { stopConversationOpportunityFollowUp } from '../../../crm/services/crm-opportunity-follow-up';
 import { InboxAttributionObservationEntity } from '../../entities/inbox-attribution-observation.entity';
 import { InboxChannelEntity } from '../../entities/inbox-channel.entity';
 import { InboxConversationEntity } from '../../entities/inbox-conversation.entity';
@@ -40,7 +41,12 @@ import {
   recordLeadFlowOutboundOptOut,
   type SmsKeyword,
 } from '../../services/leadflow-contact-opt-out';
-import { clearLeadFlowOutreachStopped } from '../../services/leadflow-outreach-stop';
+import {
+  clearLeadFlowOutreachStopped,
+  recordLeadFlowOutreachStopped,
+  type LeadFlowOutreachStoppedState,
+} from '../../services/leadflow-outreach-stop';
+import { recognizeLeadFlowRefusal } from '../../services/leadflow-refusal.catalog';
 
 const DEFAULT_DEBOUNCE_SECONDS = 20;
 
@@ -131,9 +137,12 @@ export class InboundMessageIngestionService {
       const channelQualification = internalContact
         ? { status: 'internal' as const, reason: 'workspace_internal_contact' }
         : await this.qualify(manager, input, channel);
+      const refusalKind =
+        !internalContact && !ignoredContact && input.messageType === 'text'
+          ? recognizeLeadFlowRefusal(input.content)
+          : null;
       const refusalText =
-        !internalContact &&
-        input.messageType === 'text' &&
+        refusalKind === 'no_longer_interested' &&
         isExplicitLeadFlowCommercialRefusal(input.content);
 
       let conversation = await manager
@@ -145,7 +154,8 @@ export class InboundMessageIngestionService {
             channelId: input.channelId,
             externalThreadId: input.externalThreadId,
           },
-          ...(refusalText ? { lock: { mode: 'pessimistic_write' } } : {}),
+          // Serialize metadata writes with the decision runtime and CRM.
+          lock: { mode: 'pessimistic_write' },
         });
       if (
         conversation &&
@@ -162,7 +172,7 @@ export class InboundMessageIngestionService {
           conversation?.qualificationReason ===
             LEADFLOW_COMMERCIAL_REFUSAL_REASON);
       const newerInbound =
-        commercialRefusal && conversation
+        refusalKind && conversation
           ? await manager.getRepository(InboxMessageEntity).findOne({
               select: { id: true },
               where: {
@@ -337,7 +347,7 @@ export class InboundMessageIngestionService {
         }
       }
 
-      if (terminalConversationStatus && !commercialRefusal) {
+      if (terminalConversationStatus && !commercialRefusal && !newerInbound) {
         const aiActive =
           !internalContact &&
           !explicitOptOut &&
@@ -401,6 +411,22 @@ export class InboundMessageIngestionService {
           providerSequence: this.readProviderSequence(input.metadata),
         }),
       );
+
+      if (refusalKind && !newerInbound) {
+        const stop: LeadFlowOutreachStoppedState = {
+          at: occurredAt.toISOString(),
+          source: 'refusal_recognized',
+          decisionId: null,
+          sourceMessageId: message.id,
+          refusalKind,
+          excerpt: message.content.trim().slice(0, 140),
+        };
+        conversation.metadata = recordLeadFlowOutreachStopped(
+          conversation.metadata,
+          stop,
+        );
+        await stopConversationOpportunityFollowUp(manager, conversation, stop);
+      }
 
       if (currentRefusal) {
         const previousStatus = conversation.qualificationStatus;
@@ -489,7 +515,7 @@ export class InboundMessageIngestionService {
       );
 
       if (
-        !commercialRefusal ||
+        !refusalKind ||
         !conversation.lastMessageAt ||
         occurredAt >= conversation.lastMessageAt
       ) {
@@ -499,6 +525,7 @@ export class InboundMessageIngestionService {
       conversation.unreadCount = (conversation.unreadCount ?? 0) + 1;
       if (
         !commercialRefusal &&
+        !newerInbound &&
         (conversation.status === 'closed' || conversation.status === 'archived')
       ) {
         conversation.status = 'new';
@@ -565,6 +592,7 @@ export class InboundMessageIngestionService {
       if (
         (this.runtimeConfig?.ingestionWorkerEnabled ?? true) &&
         !commercialRefusal &&
+        !newerInbound &&
         smsKeyword === null &&
         conversation.ownershipState === 'ai_active' &&
         conversation.qualificationStatus === 'qualified'

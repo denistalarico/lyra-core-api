@@ -11,13 +11,14 @@ import {
 
 describe('leadflow refusal catalog', () => {
   it('is versioned', () => {
-    expect(LEADFLOW_REFUSAL_CATALOG_VERSION).toBe(1);
+    expect(LEADFLOW_REFUSAL_CATALOG_VERSION).toBe(2);
   });
 
   it.each([
     ['Não tenho interesse', 'no_longer_interested'],
     ['não tenho interesse, obrigado!', 'no_longer_interested'],
     ['Não, obrigado, não preciso.', 'no_longer_interested'],
+    ['Bom dia. Não quero. Obrigado!', 'no_longer_interested'],
     ['Não quero', 'no_longer_interested'],
     ['nao quero mais, valeu', 'no_longer_interested'],
     ['Obrigada, não preciso', 'no_longer_interested'],
@@ -33,6 +34,18 @@ describe('leadflow refusal catalog', () => {
   });
 
   it.each([
+    'Não, obrigado',
+    'Não quero?',
+    'Não. Quero!',
+    'Não, quero!',
+    'Não, tenho interesse.',
+    'Não\nquero!',
+    'Não foi engano',
+    'Não é número errado',
+    'Não cliquei sem querer',
+    'Número errado？',
+    'Não quero 東京',
+    'Oi, bom dia, não tenho interesse, obrigado, desculpe, valeu, boa noite',
     'Não quero esse sabor',
     'Não quero esse, quero o outro',
     'Quero cancelar a consulta',

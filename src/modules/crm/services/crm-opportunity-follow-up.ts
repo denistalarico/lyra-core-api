@@ -1,4 +1,7 @@
-import type { CrmOpportunityEntity } from '../entities/crm-opportunity.entity';
+import { EntityManager, IsNull } from 'typeorm';
+import type { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
+import type { LeadFlowOutreachStoppedState } from '../../inbox/services/leadflow-outreach-stop';
+import { CrmOpportunityEntity } from '../entities/crm-opportunity.entity';
 
 /**
  * The follow-up state of a single opportunity.
@@ -63,8 +66,11 @@ export interface CrmOpportunityFollowUpAttempt {
 /** Recorded when the server turns the follow-up off on its own. */
 export interface CrmOpportunityFollowUpStopped {
   reason: string;
+  previousMode?: CrmOpportunityFollowMode;
   at: string;
   decisionId?: string | null;
+  sourceMessageId?: string;
+  refusalKind?: LeadFlowOutreachStoppedState['refusalKind'];
   /** The lead's words that caused it, when a refusal was recognized. */
   excerpt?: string | null;
   /** The reason the agent gave, when it proposed to close. */
@@ -160,6 +166,74 @@ export function writeOpportunityFollowUp(
       ...(stopped ? { stopped } : {}),
     },
   };
+}
+
+export function readOpportunityFollowUpStop(
+  opportunity: Pick<CrmOpportunityEntity, 'metadata'>,
+): CrmOpportunityFollowUpStopped | null {
+  const followUp = plainObject(
+    opportunity.metadata?.[OPPORTUNITY_FOLLOW_UP_METADATA_KEY],
+  );
+  return plainObject(followUp?.stopped) as CrmOpportunityFollowUpStopped | null;
+}
+
+export function disableOpportunityFollowUp(
+  opportunity: CrmOpportunityEntity,
+  stop: LeadFlowOutreachStoppedState,
+): void {
+  writeOpportunityFollowUp(opportunity, {
+    mode: 'disabled',
+    texts: { d0: null, d1: null },
+    stopped: {
+      reason: stop.source,
+      previousMode:
+        readOpportunityFollowUpStop(opportunity)?.previousMode ??
+        readOpportunityFollowUp(opportunity).mode,
+      at: stop.at,
+      decisionId: stop.decisionId,
+      sourceMessageId: stop.sourceMessageId,
+      refusalKind: stop.refusalKind,
+      excerpt: stop.excerpt ?? null,
+      closeReason: stop.closeReason ?? null,
+    },
+  });
+  opportunity.nextFollowUpAt = null;
+}
+
+/** Called within the transaction holding the conversation write lock. */
+export async function stopConversationOpportunityFollowUp(
+  manager: EntityManager,
+  conversation: InboxConversationEntity,
+  stop: LeadFlowOutreachStoppedState,
+): Promise<void> {
+  const repository = manager.getRepository(CrmOpportunityEntity);
+  const opportunities = await repository
+    .createQueryBuilder('opportunity')
+    .setFindOptions({
+      where: {
+        tenantId: conversation.tenantId,
+        workspaceId: conversation.workspaceId,
+        agencyClientId: conversation.agencyClientId ?? IsNull(),
+        companyContextId: conversation.companyContextId ?? IsNull(),
+        scopeKind: conversation.scopeKind,
+        inboxConversationId: conversation.id,
+        status: 'open',
+        deletedAt: IsNull(),
+      },
+      order: { id: 'ASC' },
+    })
+    .setLock('pessimistic_write')
+    .getMany();
+  for (const opportunity of opportunities) {
+    disableOpportunityFollowUp(opportunity, stop);
+    await repository.update(opportunity.id, {
+      followMode: opportunity.followMode,
+      followMessage: opportunity.followMessage,
+      nextFollowUpAt: null,
+      rowVersion: () => 'row_version + 1',
+      metadata: opportunity.metadata as never,
+    });
+  }
 }
 
 /** Forgets why the server had stopped the follow-up: a person turned it on. */

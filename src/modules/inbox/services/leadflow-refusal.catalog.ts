@@ -16,7 +16,7 @@
  * Bump the version when the lists change so a decision can be traced to the
  * rules that were in force.
  */
-export const LEADFLOW_REFUSAL_CATALOG_VERSION = 1;
+export const LEADFLOW_REFUSAL_CATALOG_VERSION = 2;
 
 export type LeadFlowRefusalKind = 'no_longer_interested' | 'wrong_contact';
 
@@ -34,7 +34,6 @@ const COURTESY = [
   'desculpe',
   'desculpa',
   'por favor',
-  'nao',
 ];
 
 const CORES: Record<LeadFlowRefusalKind, readonly string[]> = {
@@ -81,21 +80,31 @@ const alternation = (items: readonly string[]) =>
     .join('|');
 
 const COURTESY_PATTERN = `(?:${alternation(COURTESY)})`;
+const SENTENCE_SEPARATOR = '\\s+\\.\\s+';
+const COURTESY_SEPARATOR = `(?:${SENTENCE_SEPARATOR}|\\s+)`;
 const MATCHERS: Array<[LeadFlowRefusalKind, RegExp]> = (
   Object.keys(CORES) as LeadFlowRefusalKind[]
-).map((kind) => [
-  kind,
-  new RegExp(
-    `^(?:${COURTESY_PATTERN}\\s+)*(?:${alternation(CORES[kind])})(?:\\s+${COURTESY_PATTERN})*$`,
-  ),
-]);
+).map((kind) => {
+  const prefix = kind === 'no_longer_interested'
+    ? `(?:nao${SENTENCE_SEPARATOR})?`
+    : '';
+  const core = alternation(CORES[kind]);
+  return [
+    kind,
+    new RegExp(
+      `^${prefix}(?:${COURTESY_PATTERN}${COURTESY_SEPARATOR})*(?:${core})(?:${COURTESY_SEPARATOR}${COURTESY_PATTERN})*$`,
+    ),
+  ];
+});
 
 export function normalizeRefusalText(value: string): string {
   return value
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
     .toLocaleLowerCase('pt-BR')
-    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/[.!…,;:\r\n]+/gu, ' . ')
+    .replace(/[^.\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/(?:\s*\.)+\s*$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -104,9 +113,9 @@ export function normalizeRefusalText(value: string): string {
 export function recognizeLeadFlowRefusal(
   value: string | null | undefined,
 ): LeadFlowRefusalKind | null {
-  if (!value) return null;
+  if (!value || /[?？]/u.test(value)) return null;
   const text = normalizeRefusalText(value);
-  if (!text || text.split(' ').length > MAX_WORDS) return null;
+  if (!text || text.split(/[.\s]+/).length > MAX_WORDS) return null;
   for (const [kind, matcher] of MATCHERS) {
     if (matcher.test(text)) return kind;
   }

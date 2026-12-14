@@ -18,8 +18,10 @@ import {
   readLeadFlowOutreachStopped,
 } from '../../inbox/services/leadflow-outreach-stop';
 import {
+  disableOpportunityFollowUp,
+  OPPORTUNITY_FOLLOW_UP_METADATA_KEY,
+  readOpportunityFollowUpStop,
   withoutFollowUpStop,
-  writeOpportunityFollowUp,
 } from './crm-opportunity-follow-up';
 import type { InboxMessageEntity } from '../../inbox/entities/inbox-message.entity';
 import {
@@ -160,18 +162,7 @@ export class CrmOpportunityCommandService {
       // follow-up off and says why, instead of showing a cadence that the
       // conversation marker would silently block.
       const stop = readLeadFlowOutreachStopped(conversation);
-      if (stop) {
-        writeOpportunityFollowUp(opportunity, {
-          mode: 'disabled',
-          stopped: {
-            reason: stop.source,
-            at: stop.at,
-            decisionId: stop.decisionId,
-            excerpt: stop.excerpt ?? null,
-            closeReason: stop.closeReason ?? null,
-          },
-        });
-      }
+      if (stop) disableOpportunityFollowUp(opportunity, stop);
 
       opportunity.rowVersion = 1;
       const saved = await manager
@@ -267,11 +258,24 @@ export class CrmOpportunityCommandService {
       this.assertVersion(locked, options.expectedVersion);
       const before = this.projection(locked);
       this.assertImmutableIdentity(locked, candidate);
+      const stoppedFollowUp =
+        locked.followMode === 'disabled' && readOpportunityFollowUpStop(locked)
+          ? locked.metadata?.[OPPORTUNITY_FOLLOW_UP_METADATA_KEY]
+          : null;
       for (const field of MUTABLE_FIELDS) {
         (locked[field] as unknown) = candidate[field];
       }
       if (reactivate) {
         locked.metadata = withoutFollowUpStop(locked.metadata);
+      } else if (stoppedFollowUp) {
+        // A candidate read before the stop may carry an obsolete cadence.
+        locked.followMode = 'disabled';
+        locked.followMessage = null;
+        locked.nextFollowUpAt = null;
+        locked.metadata = {
+          ...locked.metadata,
+          [OPPORTUNITY_FOLLOW_UP_METADATA_KEY]: stoppedFollowUp,
+        };
       }
       locked.rowVersion += 1;
       const saved = await manager
@@ -798,7 +802,11 @@ export class CrmOpportunityCommandService {
       this.findScopedStage(manager, ctx, candidate.stageId),
     ]);
     this.assertDerivedTarget(source, pipeline, stage, true);
-    await this.assertConversationAvailableForReconversion(manager, ctx, source);
+    const conversation = await this.assertConversationAvailableForReconversion(
+      manager,
+      ctx,
+      source,
+    );
 
     const correlationId = options.correlationId ?? randomUUID();
     const opportunity = manager.getRepository(CrmOpportunityEntity).create({
@@ -836,8 +844,8 @@ export class CrmOpportunityCommandService {
       cardColor: null,
       sortOrder: await this.nextSortOrder(manager, ctx, pipeline.id, stage.id),
       visibility: candidate.visibility || 'workspace',
-      // Same conversation, reopened: the mode the card had is the mode it keeps.
-      followMode: source.followMode,
+      followMode:
+        readOpportunityFollowUpStop(source)?.previousMode ?? source.followMode,
       followMessage: null,
       followSendAutomatically: false,
       metadata: {
@@ -847,6 +855,8 @@ export class CrmOpportunityCommandService {
       rowVersion: 1,
       deletedAt: null,
     });
+    const stop = readLeadFlowOutreachStopped(conversation);
+    if (stop) disableOpportunityFollowUp(opportunity, stop);
     const saved = await manager
       .getRepository(CrmOpportunityEntity)
       .save(opportunity);
@@ -2063,8 +2073,8 @@ export class CrmOpportunityCommandService {
     manager: EntityManager,
     ctx: RequestContext,
     source: CrmOpportunityEntity,
-  ): Promise<void> {
-    if (!source.inboxConversationId) return;
+  ): Promise<InboxConversationEntity | null> {
+    if (!source.inboxConversationId) return null;
     const conversation = await manager
       .getRepository(InboxConversationEntity)
       .findOne({
@@ -2110,6 +2120,7 @@ export class CrmOpportunityCommandService {
         message: 'The conversation already has an active opportunity.',
       });
     }
+    return conversation;
   }
 
   private async assertConversationAvailableForCreation(

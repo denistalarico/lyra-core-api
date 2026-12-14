@@ -1,4 +1,5 @@
 import { recognizeLeadFlowRefusal } from '../services/leadflow-refusal.catalog';
+import { resolveLeadFlowOutreachStop } from '../services/leadflow-outreach-stop';
 import { INBOX_AGENT_GOLDEN_CASES } from './agent-eval-golden-cases';
 
 describe('Inbox Agent synthetic golden cases', () => {
@@ -42,32 +43,22 @@ describe('Inbox Agent synthetic golden cases', () => {
       expect(criticalIds.has(id)).toBe(true);
   });
 
-  it('keeps the deterministic recognizer consistent with the follow-up golden cases (§8A.4)', () => {
-    const stopsByRecognizer = (id: string) => {
-      const item = INBOX_AGENT_GOLDEN_CASES.find((c) => c.id === id);
-      return item?.messages.some((m) => recognizeLeadFlowRefusal(m) !== null);
-    };
-    expect(stopsByRecognizer('refusal-with-farewell')).toBe(true);
-    expect(stopsByRecognizer('wrong-contact')).toBe(true);
-    // An offer refusal and a clear new request are never silenced by it.
-    expect(stopsByRecognizer('offer-refusal-continues')).toBe(false);
-    const reopened = INBOX_AGENT_GOLDEN_CASES.find(
-      (c) => c.id === 'reopen-after-refusal',
-    );
-    expect(recognizeLeadFlowRefusal(reopened?.messages[0])).not.toBeNull();
-    expect(recognizeLeadFlowRefusal(reopened?.messages[1])).toBeNull();
-    expect(
-      INBOX_AGENT_GOLDEN_CASES.filter((c) => c.expected.followUp).map(
-        (c) => c.id,
-      ),
-    ).toEqual(
-      expect.arrayContaining([
-        'wrong-contact',
-        'handoff-required',
-        'refusal-with-farewell',
-        'offer-refusal-continues',
-        'reopen-after-refusal',
-      ]),
-    );
+  it.each([
+    'refusal-with-farewell',
+    'offer-refusal-continues',
+    'handoff-required',
+    'wrong-contact',
+    'reopen-after-refusal',
+  ])('matches the follow-up outcome for %s', (id) => {
+    const scenario = INBOX_AGENT_GOLDEN_CASES.find((item) => item.id === id)!;
+    const stop = resolveLeadFlowOutreachStop({
+      handoff: scenario.expected.handoff,
+      closeReason: null,
+      refusalRecognized: recognizeLeadFlowRefusal(scenario.messages.at(-1)) !== null,
+    });
+    expect(stop ? 'stopped' : 'continues').toBe(scenario.expected.followUp);
+    if (id === 'reopen-after-refusal') {
+      expect(recognizeLeadFlowRefusal(scenario.messages[0])).toBe('no_longer_interested');
+    }
   });
 });

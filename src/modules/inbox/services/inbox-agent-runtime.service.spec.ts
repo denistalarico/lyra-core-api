@@ -97,92 +97,82 @@ describe('InboxAgentRuntimeService safety contracts', () => {
     );
   });
 
-  describe('stopping the follow-up of a lead who refused (§8A.4)', () => {
-    const stop = {
-      at: '2026-12-14T18:40:00.000Z',
-      source: 'refusal_recognized',
-      decisionId: 'decision-1',
-      excerpt: 'não, obrigado',
-    };
+  describe('persisting follow-up at decision time', () => {
     const run = async (
-      opportunity: Record<string, unknown> | null,
       proposal: Record<string, unknown>,
-      stopArg: unknown,
+      content: string,
+      metadata: Record<string, unknown> = {},
     ) => {
-      const update = jest.fn().mockResolvedValue(undefined);
-      const manager = { getRepository: () => ({ update }) };
+      const card = {
+        id: 'opp-1',
+        tenantId: 't',
+        workspaceId: 'w',
+        followMode: 'automatic',
+        followMessage: 'Oi, tudo bem?',
+        metadata: {
+          followUp: { texts: { d0: 'Oi, tudo bem?', d1: 'Passando de novo', source: 'agent' } },
+        },
+      };
+      const repository = {
+        createQueryBuilder: jest.fn().mockReturnThis(),
+        setFindOptions: jest.fn().mockReturnThis(),
+        setLock: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([card]),
+        update: jest.fn(),
+      };
+      const manager = { getRepository: () => repository };
+      const conversation = { id: 'c-1', tenantId: 't', workspaceId: 'w', metadata };
       const service = serviceWith({});
       await (
         service as unknown as {
-          saveFollowUpDrafts: (...args: unknown[]) => Promise<void>;
+          persistDecisionFollowUp: (...args: unknown[]) => Promise<void>;
         }
-      ).saveFollowUpDrafts(manager, opportunity, proposal, stopArg);
-      return update;
+      ).persistDecisionFollowUp(
+        manager,
+        conversation,
+        card,
+        { follow_text: 'novo', follow_text_next_day: 'novo 2', ...proposal },
+        { id: 'message-1', messageType: 'text', content },
+        'decision-1',
+      );
+      return { conversation, update: repository.update };
     };
-    const card = (mode: string, d0: string | null = 'Oi, tudo bem?') => ({
-      id: 'opp-1',
-      tenantId: 't',
-      workspaceId: 'w',
-      followMode: mode,
-      followMessage: d0,
-      metadata: {
-        followUp: { texts: { d0, d1: 'Passando de novo', source: 'agent' } },
-      },
+
+    it.each([
+      [{ handoff: true }, 'Quero falar com alguém', 'handoff'],
+      [{ close_reason: 'lost' }, 'Sem mais por aqui', 'close_proposed'],
+      [{}, 'Não, obrigado, não preciso.', 'refusal_recognized'],
+    ])('disables follow-up immediately for %s and %j', async (proposal, content, source) => {
+      const { conversation, update } = await run(proposal, content);
+      expect(conversation.metadata).toMatchObject({
+        leadflowOutreachStopped: { source, decisionId: 'decision-1' },
+      });
+      expect(update).toHaveBeenCalledWith('opp-1', expect.objectContaining({
+        followMode: 'disabled',
+        followMessage: null,
+        nextFollowUpAt: null,
+        metadata: {
+          followUp: expect.objectContaining({
+            texts: { d0: null, d1: null, source: 'agent' },
+            stopped: expect.objectContaining({ reason: source, decisionId: 'decision-1' }),
+          }),
+        },
+      }));
     });
 
-    it('clears the agent drafts, disables the card and records why', async () => {
-      const opportunity = card('automatic');
-      const update = await run(
-        opportunity,
-        { follow_text: 'novo', follow_text_next_day: 'novo 2' },
-        stop,
-      );
-      expect(update).toHaveBeenCalledWith(
-        { id: 'opp-1', tenantId: 't', workspaceId: 'w' },
-        expect.objectContaining({
-          followMode: 'disabled',
-          followMessage: null,
-          metadata: {
-            followUp: expect.objectContaining({
-              texts: { d0: null, d1: null, source: 'agent' },
-              stopped: expect.objectContaining({
-                reason: 'refusal_recognized',
-                decisionId: 'decision-1',
-                at: stop.at,
-                excerpt: 'não, obrigado',
-              }),
-            }),
-          },
-        }),
-      );
-    });
-
-    it('disables a manual card but keeps the texts the person wrote', async () => {
-      const opportunity = card('manual', 'Meu texto');
-      const update = await run(opportunity, {}, { ...stop, source: 'handoff' });
-      expect(update).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({
-          followMode: 'disabled',
-          followMessage: 'Meu texto',
-        }),
-      );
-    });
-
-    it('does nothing without an opportunity (the conversation marker still stops it)', async () => {
-      const update = await run(null, {}, stop);
+    it('does not overwrite the stop with new drafts', async () => {
+      const { update } = await run({}, 'Certo', {
+        leadflowOutreachStopped: { source: 'refusal_recognized', decisionId: null },
+      });
       expect(update).not.toHaveBeenCalled();
     });
 
-    it('keeps saving the drafts as before when nothing stops the contact', async () => {
-      const update = await run(
-        card('automatic'),
-        { follow_text: 'Oi de novo', follow_text_next_day: null },
-        null,
-      );
+    it('keeps saving drafts after the lead refuses only one offer', async () => {
+      const { conversation, update } = await run({}, 'Não quero esse sabor');
+      expect(conversation.metadata).not.toHaveProperty('leadflowOutreachStopped');
       expect(update).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ followMessage: 'Oi de novo' }),
+        expect.objectContaining({ followMessage: 'novo' }),
       );
       expect(update.mock.calls[0][1]).not.toHaveProperty('followMode');
     });

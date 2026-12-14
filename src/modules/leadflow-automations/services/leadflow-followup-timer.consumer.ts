@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
-import { IsNull, MoreThan, Repository } from 'typeorm';
+import { IsNull, MoreThan, Not, Repository } from 'typeorm';
 import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
 import {
   readOpportunityFollowUp,
@@ -251,13 +251,14 @@ export class LeadFlowFollowupTimerConsumer
     }
     if (!conversationId) return;
 
+    const conversationScope = {
+      id: conversationId,
+      tenantId: envelope.tenantId,
+      workspaceId: envelope.workspaceId,
+      ...companyScopeWhere(automation),
+    };
     const conversation = await this.conversations.findOne({
-      where: {
-        id: conversationId,
-        tenantId: envelope.tenantId,
-        workspaceId: envelope.workspaceId,
-        ...companyScopeWhere(automation),
-      },
+      where: conversationScope,
     });
     if (!conversation || isConversationTerminal(conversation)) return;
     if (
@@ -423,7 +424,15 @@ export class LeadFlowFollowupTimerConsumer
     // that does not need a rule about which attempt counts.
     const optedOut = hasLeadFlowOutboundOptOut(conversation);
 
+    const stoppedSinceStart = async () => {
+      const current = await this.conversations.findOne({
+        where: conversationScope,
+      });
+      return !current || isConversationTerminal(current);
+    };
+
     if (manualStep && step && conversationChannel) {
+      if (await stoppedSinceStart()) return;
       await this.recordManualStep({
         envelope,
         automationId,
@@ -491,6 +500,7 @@ export class LeadFlowFollowupTimerConsumer
       ) {
         channelResult = 'skipped_template_required';
       } else {
+        if (await stoppedSinceStart()) return;
         const result = await this.sendMessage.execute({
           tenantId: envelope.tenantId,
           workspaceId: envelope.workspaceId,
@@ -609,6 +619,7 @@ export class LeadFlowFollowupTimerConsumer
     const nextIndex = canonical
       ? plan.findIndex((item) => item.stepKey === next.stepKey)
       : attemptIndex + 1;
+    if (await stoppedSinceStart()) return;
     const subjectId = opportunityId ?? conversationId;
     await this.scheduler.schedule({
       tenantId: envelope.tenantId,
@@ -633,6 +644,8 @@ export class LeadFlowFollowupTimerConsumer
           id: opportunityId,
           tenantId: envelope.tenantId,
           workspaceId: envelope.workspaceId,
+          status: 'open',
+          followMode: Not('disabled'),
         },
         { nextFollowUpAt: fireAt },
       );
@@ -728,11 +741,22 @@ export class LeadFlowFollowupTimerConsumer
       workspaceId: input.envelope.workspaceId,
     };
     const opportunity = await this.opportunities.findOne({ where: scope });
-    if (!opportunity) return;
+    if (
+      !opportunity ||
+      readOpportunityFollowUp(opportunity).mode === 'disabled'
+    ) {
+      return;
+    }
     writeOpportunityFollowUp(opportunity, { attempt: input.attempt });
-    await this.opportunities.update(scope, {
-      metadata: opportunity.metadata as never,
-    });
+    // A concurrent stop changes the mode and owns the card's metadata.
+    await this.opportunities.update(
+      {
+        ...scope,
+        followMode: opportunity.followMode,
+        rowVersion: opportunity.rowVersion,
+      },
+      { metadata: opportunity.metadata as never },
+    );
   }
 
   private async clearNextFollowUp(

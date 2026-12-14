@@ -1015,92 +1015,109 @@ describe('CrmOpportunityCommandService', () => {
     });
   });
 
-  it('reconverts a terminal primary opportunity without reopening it and replays safely', async () => {
-    const conversationId = '00000000-0000-4000-8000-000000000050';
-    const contactId = '00000000-0000-4000-8000-000000000040';
-    const source = opportunity({
-      contactId,
-      contactName: 'Contato canônico',
-      inboxConversationId: conversationId,
-      sourceOpportunityId: null,
-      title: 'Ciclo encerrado',
-      status: 'lost',
-      lostAt: new Date('2026-07-01T00:00:00.000Z'),
-      businessMode: 'general',
-      currency: 'BRL',
-      priority: 'normal',
-      source: 'whatsapp',
-      metadata: { operatingMode: 'agency' },
-    });
-    const targetPipeline = pipeline();
-    const initialStage = stage({
-      id: '00000000-0000-4000-8000-000000000032',
-      pipelineId: targetPipeline.id,
-      type: 'open',
-      isWonStage: false,
-      isLostStage: false,
-      isInitialStage: true,
-    });
-    const conversation = {
-      id: conversationId,
-      tenantId: ctx.tenantId,
-      workspaceId: ctx.workspaceId,
-      contactId,
-      opportunityId: source.id,
-    } as InboxConversationEntity;
-    const { service, committed } = harness({
-      initial: [source],
-      pipelines: [targetPipeline],
-      stages: [initialStage],
-      conversations: [conversation],
-    });
-    const options = {
-      expectedVersion: source.rowVersion,
-      idempotencyKey: 'reconversion-1',
-      reason: 'renewed_interest',
-    };
+  it.each([false, true])(
+    'reconverts a terminal primary opportunity and replays safely (outreach stopped: %s)',
+    async (isStopped) => {
+      const conversationId = '00000000-0000-4000-8000-000000000050';
+      const contactId = '00000000-0000-4000-8000-000000000040';
+      const source = opportunity({
+        contactId,
+        contactName: 'Contato canônico',
+        inboxConversationId: conversationId,
+        sourceOpportunityId: null,
+        title: 'Ciclo encerrado',
+        status: 'lost',
+        lostAt: new Date('2026-07-01T00:00:00.000Z'),
+        businessMode: 'general',
+        currency: 'BRL',
+        priority: 'normal',
+        source: 'whatsapp',
+        followMode: isStopped ? 'disabled' : 'automatic',
+        metadata: {
+          operatingMode: 'agency',
+          ...(isStopped ? {
+            followUp: {
+              stopped: {
+                at: '2026-07-01T00:00:00.000Z',
+                reason: 'refusal_recognized',
+                previousMode: 'automatic',
+              },
+            },
+          } : {}),
+        },
+      });
+      const targetPipeline = pipeline();
+      const initialStage = stage({
+        id: '00000000-0000-4000-8000-000000000032',
+        pipelineId: targetPipeline.id,
+        type: 'open',
+        isWonStage: false,
+        isLostStage: false,
+        isInitialStage: true,
+      });
+      const conversation = {
+        id: conversationId,
+        tenantId: ctx.tenantId,
+        workspaceId: ctx.workspaceId,
+        contactId,
+        opportunityId: source.id,
+      } as InboxConversationEntity;
+      const { service, committed } = harness({
+        initial: [source],
+        pipelines: [targetPipeline],
+        stages: [initialStage],
+        conversations: [conversation],
+      });
+      const options = {
+        expectedVersion: source.rowVersion,
+        idempotencyKey: 'reconversion-1',
+        reason: 'renewed_interest',
+      };
 
-    const reconverted = await service.reconvertOpportunity(
-      ctx,
-      source.id,
-      { pipelineId: targetPipeline.id, title: 'Novo ciclo' },
-      options,
-    );
-    const replay = await service.reconvertOpportunity(
-      ctx,
-      source.id,
-      { pipelineId: targetPipeline.id, title: 'Novo ciclo' },
-      options,
-    );
+      const reconverted = await service.reconvertOpportunity(
+        ctx,
+        source.id,
+        { pipelineId: targetPipeline.id, title: 'Novo ciclo' },
+        options,
+      );
+      const replay = await service.reconvertOpportunity(
+        ctx,
+        source.id,
+        { pipelineId: targetPipeline.id, title: 'Novo ciclo' },
+        options,
+      );
 
-    expect(reconverted).toMatchObject({
-      contactId,
-      inboxConversationId: conversationId,
-      sourceOpportunityId: source.id,
-      pipelineId: targetPipeline.id,
-      stageId: initialStage.id,
-      status: 'open',
-      title: 'Novo ciclo',
-    });
-    expect(reconverted.id).not.toBe(source.id);
-    expect(replay.id).toBe(reconverted.id);
-    expect(committed.opportunities).toHaveLength(2);
-    expect(committed.opportunities[0]).toMatchObject({
-      id: source.id,
-      status: 'lost',
-      lostAt: source.lostAt,
-      rowVersion: source.rowVersion,
-    });
-    expect(committed.conversations[0].opportunityId).toBe(reconverted.id);
-    expect(committed.events.map((event) => event.eventType)).toEqual([
-      'opportunity_created',
-      'opportunity_reconverted',
-    ]);
-    expect(committed.events[1]).toMatchObject({
-      reason: 'renewed_interest',
-      policyVersion: 'crm-opportunity-reconversion-policy-v1',
-    });
-  });
+      expect(reconverted).toMatchObject({
+        contactId,
+        inboxConversationId: conversationId,
+        sourceOpportunityId: source.id,
+        pipelineId: targetPipeline.id,
+        stageId: initialStage.id,
+        status: 'open',
+        title: 'Novo ciclo',
+        followMode: 'automatic',
+        followMessage: null,
+      });
+      expect(reconverted.id).not.toBe(source.id);
+      expect(replay.id).toBe(reconverted.id);
+      expect(committed.opportunities).toHaveLength(2);
+      expect(committed.opportunities[0]).toMatchObject({
+        id: source.id,
+        status: 'lost',
+        lostAt: source.lostAt,
+        rowVersion: source.rowVersion,
+      });
+      expect(committed.conversations[0].opportunityId).toBe(reconverted.id);
+      expect(committed.events.map((event) => event.eventType)).toEqual([
+        'opportunity_created',
+        'opportunity_reconverted',
+      ]);
+      expect(committed.events[1]).toMatchObject({
+        reason: 'renewed_interest',
+        policyVersion: 'crm-opportunity-reconversion-policy-v1',
+      });
+    },
+  );
 
   it('rejects reconversion while the source opportunity is still open', async () => {
     const source = opportunity({
@@ -1346,13 +1363,19 @@ describe('CrmOpportunityCommandService — follow-up stopped by the server (§8A
         contactId,
         inboxConversationId: conversationId,
         followMode: 'automatic',
+        followMessage: 'Quer retomar?',
+        metadata: { followUp: { texts: { d1: 'Posso ajudar?' } } },
         rowVersion: 1,
       }),
       { actor: { type: 'ai' } },
     );
 
     expect(created.followMode).toBe('disabled');
-    expect(created.metadata.followUp).toMatchObject({ stopped });
+    expect(created.followMessage).toBeNull();
+    expect(created.metadata.followUp).toMatchObject({
+      texts: { d0: null, d1: null },
+      stopped,
+    });
   });
 
   it('lifts the conversation marker and forgets the reason when a person turns it on', async () => {
@@ -1376,6 +1399,31 @@ describe('CrmOpportunityCommandService — follow-up stopped by the server (§8A
     expect(committed.opportunities[0].metadata.followUp).not.toHaveProperty(
       'stopped',
     );
+  });
+
+  it('preserves the suspension when an older CRM edit arrives without a version', async () => {
+    const initial = stoppedCard();
+    const { service } = harness({ initial: [initial] });
+    const saved = await service.updateOpportunity(
+      ctx,
+      opportunity({
+        id: initial.id,
+        inboxConversationId: initial.inboxConversationId,
+        title: 'Título editado',
+        followMode: 'automatic',
+        followMessage: 'Texto antigo',
+        nextFollowUpAt: new Date('2026-12-15T18:40:00.000Z'),
+        metadata: { followUp: { texts: { d1: 'Texto antigo' } }, keep: 1 },
+      }),
+    );
+
+    expect(saved).toMatchObject({
+      title: 'Título editado',
+      followMode: 'disabled',
+      followMessage: null,
+      nextFollowUpAt: null,
+      metadata: { keep: 1, followUp: { stopped } },
+    });
   });
 
   it.each([

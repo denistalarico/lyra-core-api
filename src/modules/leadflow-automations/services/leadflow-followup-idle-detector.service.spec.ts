@@ -43,22 +43,18 @@ describe('LeadFlowFollowupIdleDetectorService', () => {
       ]);
 
     it.each([
-      [
-        'outreach stopped by the server',
+      ...['refusal_recognized', 'handoff', 'close_proposed'].map((source) => [
+        source,
         {
           metadata: {
-            leadflowOutreachStopped: {
-              at: 'x',
-              source: 'handoff',
-              decisionId: 'd',
-            },
+            leadflowOutreachStopped: { at: 'x', source, decisionId: null },
           },
         },
-      ],
+      ] as const),
       ['commercial refusal', { qualificationReason: 'commercial_refusal' }],
       ['closed conversation', { status: 'closed' }],
       ['closed ownership', { ownershipState: 'closed' }],
-    ])('%s', async (_name, patch) => {
+    ] as const)('%s', async (_name, patch) => {
       active();
       conversationFindOne.mockResolvedValue({
         id: 'conversation-1',
