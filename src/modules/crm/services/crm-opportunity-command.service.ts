@@ -13,6 +13,14 @@ import { archiveLinkedActivities } from '../../activities/services/activity-arch
 import { InboxAutonomyControlEntity } from '../../inbox/entities/inbox-autonomy-control.entity';
 import { InboxDomainOutboxEntity } from '../../inbox/entities/inbox-domain-outbox.entity';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
+import {
+  LEADFLOW_OUTREACH_STOPPED_METADATA_KEY,
+  readLeadFlowOutreachStopped,
+} from '../../inbox/services/leadflow-outreach-stop';
+import {
+  withoutFollowUpStop,
+  writeOpportunityFollowUp,
+} from './crm-opportunity-follow-up';
 import type { InboxMessageEntity } from '../../inbox/entities/inbox-message.entity';
 import {
   isExplicitLeadFlowCommercialRefusal,
@@ -38,6 +46,11 @@ export type CrmCommandActor = {
 
 export type CrmCommandOptions = {
   actor?: CrmCommandActor;
+  /**
+   * A person explicitly switched the card's follow-up on. Lifts the "stop
+   * contacting" the server had set; ignored for automation and AI actors.
+   */
+  reactivateFollowUp?: boolean;
   /** Human-only CRM override; automation and AI actors can never use it. */
   manualStageOverride?: boolean;
   expectedVersion?: number;
@@ -143,6 +156,23 @@ export class CrmOpportunityCommandService {
         opportunity,
       );
 
+      // A card born after the lead refused (or was handed off) starts with the
+      // follow-up off and says why, instead of showing a cadence that the
+      // conversation marker would silently block.
+      const stop = readLeadFlowOutreachStopped(conversation);
+      if (stop) {
+        writeOpportunityFollowUp(opportunity, {
+          mode: 'disabled',
+          stopped: {
+            reason: stop.source,
+            at: stop.at,
+            decisionId: stop.decisionId,
+            excerpt: stop.excerpt ?? null,
+            closeReason: stop.closeReason ?? null,
+          },
+        });
+      }
+
       opportunity.rowVersion = 1;
       const saved = await manager
         .getRepository(CrmOpportunityEntity)
@@ -211,6 +241,23 @@ export class CrmOpportunityCommandService {
       );
       if (replay) return replay;
 
+      const reactivate =
+        options.reactivateFollowUp === true && this.isHumanActor(options.actor);
+      // Conversation before opportunity, the order the agent runtime locks in.
+      if (reactivate && candidate.inboxConversationId) {
+        await manager.getRepository(InboxConversationEntity).update(
+          {
+            id: candidate.inboxConversationId,
+            tenantId: this.requireTenantId(ctx),
+            workspaceId: this.requireWorkspaceId(ctx),
+          },
+          {
+            metadata: () =>
+              `metadata - '${LEADFLOW_OUTREACH_STOPPED_METADATA_KEY}'`,
+          },
+        );
+      }
+
       const locked = await this.findScopedOpportunity(
         manager,
         ctx,
@@ -222,6 +269,9 @@ export class CrmOpportunityCommandService {
       this.assertImmutableIdentity(locked, candidate);
       for (const field of MUTABLE_FIELDS) {
         (locked[field] as unknown) = candidate[field];
+      }
+      if (reactivate) {
+        locked.metadata = withoutFollowUpStop(locked.metadata);
       }
       locked.rowVersion += 1;
       const saved = await manager

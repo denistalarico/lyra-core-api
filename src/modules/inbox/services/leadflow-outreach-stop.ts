@@ -5,8 +5,9 @@ import type { InboxConversationEntity } from '../entities/inbox-conversation.ent
  *
  * Stopping contact never harms the lead, so the server sets it without human
  * approval whenever the agent hands off, proposes a close, or the lead refuses.
- * The follow-up gates read it when arming and when delivering. It is lifted only
- * when a terminal conversation reopens as a fresh cycle.
+ * The follow-up gates read it when arming and when delivering. It is lifted when
+ * a terminal conversation reopens as a fresh cycle, or when a person turns the
+ * follow-up of the card back on.
  */
 export const LEADFLOW_OUTREACH_STOPPED_METADATA_KEY =
   'leadflowOutreachStopped' as const;
@@ -20,26 +21,36 @@ export interface LeadFlowOutreachStoppedState {
   at: string;
   source: LeadFlowOutreachStopSource;
   decisionId: string;
+  excerpt?: string | null;
+  closeReason?: string | null;
 }
 
-export function hasLeadFlowOutreachStopped(
+export function readLeadFlowOutreachStopped(
   conversation:
     | Pick<InboxConversationEntity, 'metadata'>
     | Record<string, unknown>
     | null
     | undefined,
-): boolean {
+): LeadFlowOutreachStoppedState | null {
   const metadata =
     conversation && 'metadata' in conversation
       ? conversation.metadata
       : conversation;
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
-    return false;
+    return null;
   }
   const value: unknown = (metadata as Record<string, unknown>)[
     LEADFLOW_OUTREACH_STOPPED_METADATA_KEY
   ];
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as LeadFlowOutreachStoppedState)
+    : null;
+}
+
+export function hasLeadFlowOutreachStopped(
+  conversation: Parameters<typeof readLeadFlowOutreachStopped>[0],
+): boolean {
+  return readLeadFlowOutreachStopped(conversation) !== null;
 }
 
 export function recordLeadFlowOutreachStopped(

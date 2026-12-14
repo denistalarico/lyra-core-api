@@ -65,6 +65,10 @@ export interface CrmOpportunityFollowUpStopped {
   reason: string;
   at: string;
   decisionId?: string | null;
+  /** The lead's words that caused it, when a refusal was recognized. */
+  excerpt?: string | null;
+  /** The reason the agent gave, when it proposed to close. */
+  closeReason?: string | null;
 }
 
 export interface CrmOpportunityFollowUpState {
@@ -156,6 +160,17 @@ export function writeOpportunityFollowUp(
       ...(stopped ? { stopped } : {}),
     },
   };
+}
+
+/** Forgets why the server had stopped the follow-up: a person turned it on. */
+export function withoutFollowUpStop(
+  metadata: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  const followUp = plainObject(metadata?.[OPPORTUNITY_FOLLOW_UP_METADATA_KEY]);
+  if (!followUp || !('stopped' in followUp)) return metadata ?? {};
+  const rest = { ...followUp };
+  delete rest.stopped;
+  return { ...metadata, [OPPORTUNITY_FOLLOW_UP_METADATA_KEY]: rest };
 }
 
 /**

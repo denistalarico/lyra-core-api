@@ -1305,3 +1305,96 @@ describe('CrmOpportunityCommandService — autonomy mode (D3)', () => {
     expect(committed.events).toHaveLength(1);
   });
 });
+
+describe('CrmOpportunityCommandService — follow-up stopped by the server (§8A.4)', () => {
+  const conversationId = '00000000-0000-4000-8000-0000000000d0';
+  const contactId = '00000000-0000-4000-8000-0000000000d1';
+  const marker = {
+    at: '2026-12-14T18:40:00.000Z',
+    source: 'refusal_recognized',
+    decisionId: 'decision-1',
+    excerpt: 'não, obrigado',
+  };
+  const stopped = {
+    reason: 'refusal_recognized',
+    at: marker.at,
+    decisionId: 'decision-1',
+    excerpt: 'não, obrigado',
+  };
+  const stoppedCard = () =>
+    opportunity({
+      inboxConversationId: conversationId,
+      followMode: 'disabled',
+      metadata: { followUp: { stopped, attempts: [] } },
+    });
+  const conversation = () =>
+    ({
+      id: conversationId,
+      tenantId: ctx.tenantId,
+      workspaceId: ctx.workspaceId,
+      contactId,
+      opportunityId: null,
+      metadata: { leadflowOutreachStopped: marker },
+    }) as unknown as InboxConversationEntity;
+
+  it('creates a card from a marked conversation with the follow-up off and the reason', async () => {
+    const { service } = harness({ conversations: [conversation()] });
+
+    const created = await service.createOpportunity(
+      ctx,
+      opportunity({
+        contactId,
+        inboxConversationId: conversationId,
+        followMode: 'automatic',
+        rowVersion: 1,
+      }),
+      { actor: { type: 'ai' } },
+    );
+
+    expect(created.followMode).toBe('disabled');
+    expect(created.metadata.followUp).toMatchObject({ stopped });
+  });
+
+  it('lifts the conversation marker and forgets the reason when a person turns it on', async () => {
+    const initial = stoppedCard();
+    const { service, committed } = harness({
+      initial: [initial],
+      conversations: [conversation()],
+    });
+
+    await service.updateOpportunity(
+      ctx,
+      { ...initial, followMode: 'automatic' } as CrmOpportunityEntity,
+      { reactivateFollowUp: true },
+    );
+
+    const patched = committed.conversations[0].metadata as unknown;
+    expect((patched as () => string)()).toBe(
+      "metadata - 'leadflowOutreachStopped'",
+    );
+    expect(committed.opportunities[0].followMode).toBe('automatic');
+    expect(committed.opportunities[0].metadata.followUp).not.toHaveProperty(
+      'stopped',
+    );
+  });
+
+  it.each([
+    ['an automation', { reactivateFollowUp: true, actor: { type: 'automation' as const } }],
+    ['an ordinary edit', {}],
+  ])('keeps the marker on %s', async (_name, options) => {
+    const initial = stoppedCard();
+    const { service, committed } = harness({
+      initial: [initial],
+      conversations: [conversation()],
+    });
+
+    await service.updateOpportunity(ctx, { ...initial }, options);
+
+    expect(committed.conversations[0].metadata).toEqual({
+      leadflowOutreachStopped: marker,
+    });
+    expect(committed.opportunities[0].metadata.followUp).toHaveProperty(
+      'stopped',
+    );
+  });
+});

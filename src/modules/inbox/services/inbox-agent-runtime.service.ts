@@ -22,7 +22,7 @@ import {
 import {
   recordLeadFlowOutreachStopped,
   resolveLeadFlowOutreachStop,
-  type LeadFlowOutreachStopSource,
+  type LeadFlowOutreachStoppedState,
 } from './leadflow-outreach-stop';
 import { isExplicitLeadFlowCommercialRefusal } from './leadflow-contact-opt-out';
 import { recognizeLeadFlowRefusal } from './leadflow-refusal.catalog';
@@ -947,14 +947,23 @@ export class InboxAgentRuntimeService {
             (recognizeLeadFlowRefusal(latestInbound.content) !== null ||
               isExplicitLeadFlowCommercialRefusal(latestInbound.content)),
         });
-        if (outreachStop) {
-          lockedConversation.metadata = recordLeadFlowOutreachStopped(
-            lockedConversation.metadata,
-            {
+        const stopState = outreachStop
+          ? {
               at: new Date().toISOString(),
               source: outreachStop,
               decisionId,
-            },
+              excerpt:
+                outreachStop === 'refusal_recognized'
+                  ? (latestInbound?.content?.trim().slice(0, 140) ?? null)
+                  : null,
+              closeReason:
+                outreachStop === 'close_proposed' ? proposal.close_reason : null,
+            }
+          : null;
+        if (stopState) {
+          lockedConversation.metadata = recordLeadFlowOutreachStopped(
+            lockedConversation.metadata,
+            stopState,
           );
         }
         await manager
@@ -964,7 +973,7 @@ export class InboxAgentRuntimeService {
           manager,
           opportunity,
           proposal,
-          outreachStop ? { source: outreachStop, decisionId } : null,
+          stopState,
         );
         const policyActions = this.evaluateGovernedActions({
           decisionId,
@@ -1186,7 +1195,7 @@ export class InboxAgentRuntimeService {
     manager: EntityManager,
     opportunity: CrmOpportunityEntity | null | undefined,
     proposal: AgentDecisionV1,
-    stop: { source: LeadFlowOutreachStopSource; decisionId: string } | null,
+    stop: LeadFlowOutreachStoppedState | null,
   ): Promise<void> {
     if (!opportunity) return;
     if (stop) {
@@ -1225,7 +1234,7 @@ export class InboxAgentRuntimeService {
   private async stopFollowUp(
     manager: EntityManager,
     opportunity: CrmOpportunityEntity,
-    stop: { source: LeadFlowOutreachStopSource; decisionId: string },
+    stop: LeadFlowOutreachStoppedState,
   ): Promise<void> {
     const agentDrafts =
       readOpportunityFollowUp(opportunity).mode === 'automatic';
@@ -1236,8 +1245,10 @@ export class InboxAgentRuntimeService {
         : {}),
       stopped: {
         reason: stop.source,
-        at: new Date().toISOString(),
+        at: stop.at,
         decisionId: stop.decisionId,
+        excerpt: stop.excerpt ?? null,
+        closeReason: stop.closeReason ?? null,
       },
     });
     await manager.getRepository(CrmOpportunityEntity).update(

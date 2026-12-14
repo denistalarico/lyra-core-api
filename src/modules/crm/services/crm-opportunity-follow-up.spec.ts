@@ -5,6 +5,7 @@ import { FOLLOWUP_STEP_KEYS } from '../../leadflow-automations/catalog/followup-
 import { PatchCrmOpportunityFollowStepDto } from '../dto/patch-crm-opportunity-follow.dto';
 import type { CrmOpportunityEntity } from '../entities/crm-opportunity.entity';
 import {
+  withoutFollowUpStop,
   readOpportunityFollowUp,
   writeOpportunityFollowUp,
 } from './crm-opportunity-follow-up';
@@ -169,3 +170,20 @@ async function stepKeyErrors(stepKey: string): Promise<string[]> {
   const errors = await validate(step);
   return errors.map((error) => error.property);
 }
+
+describe('withoutFollowUpStop', () => {
+  it('drops only the reason the server recorded', () => {
+    expect(
+      withoutFollowUpStop({
+        other: 1,
+        followUp: { stopped: { reason: 'handoff', at: 'x' }, attempts: [] },
+      }),
+    ).toEqual({ other: 1, followUp: { attempts: [] } });
+  });
+
+  it('leaves metadata without a reason untouched', () => {
+    const metadata = { followUp: { attempts: [] } };
+    expect(withoutFollowUpStop(metadata)).toBe(metadata);
+    expect(withoutFollowUpStop(null)).toEqual({});
+  });
+});

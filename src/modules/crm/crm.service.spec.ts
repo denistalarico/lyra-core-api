@@ -806,4 +806,27 @@ describe('CrmService stage roles (D4)', () => {
       response: { reasonCode: 'stage_role_not_unique' },
     });
   });
+
+  it.each([
+    ['automatic', { reactivateFollowUp: true }],
+    ['manual', { reactivateFollowUp: true }],
+    ['disabled', {}],
+    [undefined, {}],
+  ])(
+    'asks to lift a server-side follow-up stop only when a person turns it on (%s)',
+    async (followMode, expected) => {
+      const { service, opportunityCommands } = createService();
+      jest
+        .spyOn(service, 'getOpportunity')
+        .mockResolvedValue({ id: 'opp-1', metadata: {} } as never);
+
+      await service.patchOpportunityFollow(ctx, 'opp-1', { followMode } as never);
+
+      expect(opportunityCommands.updateOpportunity).toHaveBeenCalledWith(
+        ctx,
+        expect.anything(),
+        expected,
+      );
+    },
+  );
 });

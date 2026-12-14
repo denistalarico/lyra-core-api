@@ -716,6 +716,9 @@ export class CrmService {
       {
         ...options,
         expectedVersion: dto.expectedVersion ?? options.expectedVersion,
+        ...(dto.followMode !== undefined && dto.followMode !== 'disabled'
+          ? { reactivateFollowUp: true }
+          : {}),
       },
     );
 
@@ -1146,7 +1149,11 @@ export class CrmService {
         : {}),
     });
 
-    return this.opportunityCommands.updateOpportunity(ctx, opportunity);
+    return this.opportunityCommands.updateOpportunity(ctx, opportunity, {
+      ...(dto.followMode && dto.followMode !== 'disabled'
+        ? { reactivateFollowUp: true }
+        : {}),
+    });
   }
 
   async patchOpportunityVisibility(

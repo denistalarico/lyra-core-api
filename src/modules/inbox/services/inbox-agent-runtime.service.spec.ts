@@ -98,7 +98,12 @@ describe('InboxAgentRuntimeService safety contracts', () => {
   });
 
   describe('stopping the follow-up of a lead who refused (§8A.4)', () => {
-    const stop = { source: 'refusal_recognized', decisionId: 'decision-1' };
+    const stop = {
+      at: '2026-12-14T18:40:00.000Z',
+      source: 'refusal_recognized',
+      decisionId: 'decision-1',
+      excerpt: 'não, obrigado',
+    };
     const run = async (
       opportunity: Record<string, unknown> | null,
       proposal: Record<string, unknown>,
@@ -143,6 +148,8 @@ describe('InboxAgentRuntimeService safety contracts', () => {
               stopped: expect.objectContaining({
                 reason: 'refusal_recognized',
                 decisionId: 'decision-1',
+                at: stop.at,
+                excerpt: 'não, obrigado',
               }),
             }),
           },
