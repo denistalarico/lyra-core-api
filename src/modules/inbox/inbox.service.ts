@@ -46,6 +46,7 @@ import { CrmPipelineEntity } from '../crm/entities/crm-pipeline.entity';
 import { NotificationsService } from '../notifications';
 import {
   resolveInboxCompanyScope,
+  assertDefaultAgentServesCompany,
   type InboxScopeKind,
 } from './inbox-company-scope';
 import {
@@ -350,6 +351,13 @@ export class InboxService {
     const companyScope = resolveInboxCompanyScope(ctx);
     if (dto.defaultPipelineId) {
       await this.requireActivePipelineForChannel(ctx, dto.defaultPipelineId);
+    }
+    if (dto.defaultAgentId) {
+      await assertDefaultAgentServesCompany(
+        this.channelsRepository.manager,
+        dto.defaultAgentId,
+        companyScope,
+      );
     }
     const channel = this.channelsRepository.create({
       ...companyScope,

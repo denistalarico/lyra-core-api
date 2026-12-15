@@ -1,5 +1,8 @@
+import { BadRequestException } from '@nestjs/common';
+import type { EntityManager } from 'typeorm';
 import type { RequestContext } from '../../common/context/request-context.interface';
 import { resolveCompanyAwareScope } from '../../common/context/company-aware-scope';
+import { LeadFlowAgentEntity } from '../leadflow-agents/entities/leadflow-agent.entity';
 
 export type InboxScopeKind = 'agency' | 'company' | 'legacy_unassigned';
 
@@ -61,6 +64,24 @@ export function agentServesCompany(
       !target.companyContextId ||
       agent.companyContextId === target.companyContextId)
   );
+}
+
+/** Refuses to store another company's agent as a channel or widget default. */
+export async function assertDefaultAgentServesCompany(
+  manager: EntityManager,
+  agentId: string,
+  scope: InboxCompanyScope,
+): Promise<void> {
+  const agent = await manager.findOneBy(LeadFlowAgentEntity, {
+    id: agentId,
+    tenantId: scope.tenantId,
+    workspaceId: scope.workspaceId,
+  });
+  if (!agent || !agentServesCompany(agent, scope)) {
+    throw new BadRequestException(
+      'Default agent must belong to the current company.',
+    );
+  }
 }
 
 export function inboxEntityMatchesScope(

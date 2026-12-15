@@ -11,7 +11,11 @@ import { FilesService } from '../../common/files/files.service';
 import { InboxService } from '../inbox/inbox.service';
 import { InboxSettingsService } from '../inbox/inbox-settings.service';
 import { InboxWebchatLeadService } from '../inbox/services/inbox-webchat-lead.service';
-import type { InboxCompanyScope } from '../inbox/inbox-company-scope';
+import {
+  assertDefaultAgentServesCompany,
+  resolveInboxCompanyScope,
+  type InboxCompanyScope,
+} from '../inbox/inbox-company-scope';
 import { ContactsService } from '../contacts/contacts.service';
 import type { RequestContext } from '../../common/context/request-context.interface';
 import { CreatePublicWebchatConversationDto } from './dto/create-public-webchat-conversation.dto';
@@ -71,6 +75,9 @@ export class WebchatService {
 
   async createWidget(ctx: RequestContext, dto: CreateWebchatWidgetDto) {
     const workspaceId = this.requireWorkspaceId(ctx);
+    if (dto.defaultAgentId) {
+      await this.requireCompanyAgent(ctx, dto.defaultAgentId);
+    }
 
     const widget = this.widgetsRepository.create({
       tenantId: ctx.tenantId,
@@ -129,8 +136,13 @@ export class WebchatService {
     if (dto.defaultLocale !== undefined)
       widget.defaultLocale = dto.defaultLocale;
     if (dto.aiEnabled !== undefined) widget.aiEnabled = dto.aiEnabled;
-    if (dto.defaultAgentId !== undefined)
+    if (dto.defaultAgentId !== undefined) {
+      // Only a change is checked: a stored value must not block other edits.
+      if (dto.defaultAgentId && dto.defaultAgentId !== widget.defaultAgentId) {
+        await this.requireCompanyAgent(ctx, dto.defaultAgentId);
+      }
       widget.defaultAgentId = dto.defaultAgentId;
+    }
     if (dto.agentDisplayName !== undefined) {
       widget.agentDisplayName = this.nullableString(dto.agentDisplayName);
     }
@@ -205,6 +217,14 @@ export class WebchatService {
    * the channel only appeared once a visitor wrote in, so a published Webchat
    * showed up in the Inbox as "not integrated yet".
    */
+  private requireCompanyAgent(ctx: RequestContext, agentId: string) {
+    return assertDefaultAgentServesCompany(
+      this.widgetsRepository.manager,
+      agentId,
+      resolveInboxCompanyScope(ctx),
+    );
+  }
+
   private async syncInboxChannel(widget: WebchatWidgetEntity) {
     await this.inboxService.syncWebchatChannel({
       ...this.inboxScopeFromWidget(widget),
