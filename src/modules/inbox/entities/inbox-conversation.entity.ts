@@ -154,7 +154,12 @@ export class InboxConversationEntity {
     length: 32,
     default: 'pending',
   })
-  qualificationStatus!: 'pending' | 'qualified' | 'disqualified' | 'internal';
+  qualificationStatus!:
+    | 'pending'
+    | 'qualified'
+    | 'disqualified'
+    | 'non_lead'
+    | 'internal';
 
   @Column({
     name: 'qualification_reason',

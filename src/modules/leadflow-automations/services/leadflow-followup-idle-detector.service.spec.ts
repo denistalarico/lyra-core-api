@@ -58,6 +58,9 @@ describe('LeadFlowFollowupIdleDetectorService', () => {
         },
       ] as const),
       ['commercial refusal', { qualificationReason: 'commercial_refusal' }],
+      ['flagged as not a lead', { qualificationStatus: 'non_lead' }],
+      ['internal contact', { qualificationStatus: 'internal' }],
+      ['blocked contact', { metadata: { blocked: true } }],
       ['closed conversation', { status: 'closed' }],
       ['closed ownership', { ownershipState: 'closed' }],
     ] as const)('%s', async (_name, patch) => {

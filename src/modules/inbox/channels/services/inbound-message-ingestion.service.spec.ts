@@ -48,10 +48,24 @@ function createHarness(
       if (!state.messages.includes(value)) state.messages.push(value);
       return value;
     }),
+    find: jest.fn(async () =>
+      state.messages.filter((item) => item.direction === 'inbound'),
+    ),
+    createQueryBuilder: jest.fn(() => broadcast),
+  };
+  const broadcast: Record<string, jest.Mock> = {
+    innerJoin: jest.fn(() => broadcast),
+    select: jest.fn(() => broadcast),
+    where: jest.fn(() => broadcast),
+    andWhere: jest.fn(() => broadcast),
+    getRawOne: jest.fn(async () => ({ senders: '0' })),
   };
   const conversationRepository = {
     ...baseRepository,
-    findOne: jest.fn(async () => state.conversation),
+    // The trusted-sender lookup filters on metadata; nobody is trusted here.
+    findOne: jest.fn(async (options?: { where?: { metadata?: unknown } }) =>
+      options?.where?.metadata ? null : state.conversation,
+    ),
     findOneByOrFail: jest.fn(async () => state.conversation),
     save: jest.fn(async (value) => {
       await baseRepository.save(value);
@@ -150,6 +164,8 @@ function createHarness(
     notification,
     activationPolicy,
     opportunityRepository,
+    broadcast,
+    savedContact: chain.getOne,
   };
 }
 
@@ -784,5 +800,132 @@ describe('InboundMessageIngestionService.ingestEcho', () => {
 
     expect(result).toBeNull();
     expect(harness.state.messages).toHaveLength(0);
+  });
+});
+
+describe('InboundMessageIngestionService solicitation filter (§8B.3)', () => {
+  const spam = 'Oferta imperdível! Responda SAIR para não receber.';
+
+  it('keeps obvious spam, flags it and lets nothing answer it', async () => {
+    const harness = createHarness();
+    const result = await harness.service.ingest({
+      ...message('spam'),
+      content: spam,
+    });
+
+    expect(result.conversation).toMatchObject({
+      qualificationStatus: 'non_lead',
+      qualificationReason: 'inbound_marketing',
+      ownershipState: 'paused',
+      aiEnabled: false,
+      assignedAgentId: null,
+      status: 'new',
+      metadata: {
+        inboundFilter: {
+          kind: 'marketing',
+          signal: 'unsubscribe_footer',
+          sourceMessageId: result.message.id,
+        },
+      },
+    });
+    expect(harness.state.messages).toHaveLength(1);
+    expect(harness.state.batches).toHaveLength(0);
+    expect(harness.notification.publishInboundMessage).not.toHaveBeenCalled();
+
+    const next = await harness.service.ingest({
+      ...message('next'),
+      content: 'E aí, vai querer?',
+    });
+    expect(next.conversation.qualificationStatus).toBe('non_lead');
+    expect(harness.state.batches).toHaveLength(0);
+  });
+
+  it('never reclassifies a legitimate thread as spam later on', async () => {
+    const harness = createHarness();
+    await harness.service.ingest(message('hello'));
+    const result = await harness.service.ingest({
+      ...message('later'),
+      content: spam,
+    });
+    expect(result.conversation.qualificationStatus).toBe('qualified');
+  });
+
+  it.each([
+    ['a trusted ad referral', { metadata: { referralTrusted: true } }],
+    ['an SMS keyword', { channelType: 'sms', content: 'STOP' }],
+  ])('does not filter %s', async (_name, patch) => {
+    const harness = createHarness();
+    const result = await harness.service.ingest({
+      ...message('lead'),
+      content: spam,
+      ...patch,
+    } as NormalizedInboundMessage);
+    expect(result.conversation.qualificationStatus).toBe('qualified');
+  });
+
+  it('does not filter a contact the business already has', async () => {
+    const harness = createHarness();
+    harness.savedContact
+      .mockResolvedValueOnce(null) // the internal-contact lookup
+      .mockResolvedValueOnce({ id: 'contact' });
+    const result = await harness.service.ingest({
+      ...message('known'),
+      sender: { externalId: '5511999999999', phone: '5511999999999' },
+      content: spam,
+    });
+    expect(result.conversation.qualificationStatus).toBe('qualified');
+  });
+
+  it('flags the same long text once a third sender sends it', async () => {
+    const text = `Temos uma condição especial para a sua empresa. ${'Fale conosco hoje mesmo. '.repeat(5)}`;
+    for (const [others, status] of [
+      ['1', 'qualified'],
+      ['2', 'non_lead'],
+    ]) {
+      const harness = createHarness();
+      harness.broadcast.getRawOne.mockResolvedValue({ senders: others });
+      const result = await harness.service.ingest({
+        ...message('blast'),
+        content: text,
+      });
+      expect(result.conversation.qualificationStatus).toBe(status);
+    }
+  });
+
+  it('stops answering an autoresponder that repeats itself', async () => {
+    const harness = createHarness();
+    const reply = (id: string) => ({
+      ...message(id),
+      content: `Obrigado pelo contato, protocolo ${id.length}. Retornamos em breve.`,
+    });
+    for (const id of ['a', 'bb', 'ccc']) {
+      const result = await harness.service.ingest(reply(id));
+      expect(result.conversation.qualificationStatus).toBe('qualified');
+    }
+    const version = harness.state.conversation!.ownershipVersion;
+    const result = await harness.service.ingest(reply('dddd'));
+
+    expect(result.conversation).toMatchObject({
+      qualificationStatus: 'non_lead',
+      qualificationReason: 'inbound_automated',
+      ownershipState: 'paused',
+      ownershipVersion: version + 1,
+      aiEnabled: false,
+      metadata: { inboundFilter: { signal: 'repeated_loop' } },
+    });
+  });
+
+  it('does not filter a sender someone already marked as not spam', async () => {
+    const harness = createHarness();
+    await harness.service.ingest({ ...message('spam'), content: spam });
+    Object.assign(harness.state.conversation!, {
+      qualificationStatus: 'qualified',
+      metadata: { inboundFilter: { trustedAt: '2026-12-15T10:00:00.000Z' } },
+    });
+    const result = await harness.service.ingest({
+      ...message('again'),
+      content: 'Digite 1 para vendas',
+    });
+    expect(result.conversation.qualificationStatus).toBe('qualified');
   });
 });

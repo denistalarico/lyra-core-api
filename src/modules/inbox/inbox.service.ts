@@ -883,6 +883,11 @@ export class InboxService {
     return saved;
   }
 
+  async confirmConversationNotSpam(ctx: RequestContext, id: string) {
+    await this.getConversation(ctx, id, { enrichProfile: false });
+    return this.ownershipService.confirmNotSpam(ctx, id);
+  }
+
   async assumeConversation(ctx: RequestContext, id: string) {
     await this.getConversation(ctx, id);
     return this.ownershipService.transition(ctx, id, 'assume');

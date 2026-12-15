@@ -249,6 +249,27 @@ describe('LeadFlowFollowupTimerConsumer', () => {
     },
   );
 
+  it.each([
+    { qualificationStatus: 'non_lead' },
+    { metadata: { blocked: true } },
+  ])('stops an already armed timer for %j', async (patch) => {
+    conversationsFindOne.mockResolvedValueOnce({
+      id: 'conversation-1',
+      status: 'open',
+      ownershipState: 'paused',
+      metadata: {},
+      ...patch,
+    });
+    const envelope = deliveryEnvelope();
+    envelope.payload.stopIfReplied = false;
+    envelope.payload.stopIfHandoff = false;
+
+    await consumer.handleTimer(envelope);
+
+    expect(send).not.toHaveBeenCalled();
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
   it('does not emit conversation.idle once outreach was stopped', async () => {
     conversationsFindOne.mockResolvedValueOnce({
       id: 'conversation-1',

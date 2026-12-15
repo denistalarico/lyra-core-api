@@ -18,7 +18,6 @@ import {
   InboxMediaKind,
 } from '../../entities/inbox-media-asset.entity';
 import { InboxMessageEntity } from '../../entities/inbox-message.entity';
-import { InboxProcessingBatchEntity } from '../../entities/inbox-processing-batch.entity';
 import { InboxSettingsEntity } from '../../entities/inbox-settings.entity';
 import { InboxNotificationPublisher } from '../../services/inbox-notification.publisher';
 import type {
@@ -50,8 +49,13 @@ import {
   type LeadFlowOutreachStoppedState,
 } from '../../services/leadflow-outreach-stop';
 import { recognizeLeadFlowRefusal } from '../../services/leadflow-refusal.catalog';
-
-const DEFAULT_DEBOUNCE_SECONDS = 20;
+import { extendInboxDebounce } from '../../services/inbox-debounce';
+import { LEADFLOW_SOLICITATION_CATALOG_VERSION } from '../../services/inbound-solicitation.catalog';
+import {
+  isInboundFiltered,
+  recordInboundFlag,
+} from '../../services/inbound-solicitation.state';
+import { screenInboundSolicitation } from './inbound-solicitation.screen';
 
 @Injectable()
 export class InboundMessageIngestionService {
@@ -203,12 +207,41 @@ export class InboundMessageIngestionService {
               },
             })
           : null;
+      // §8B.3: obvious marketing, spam and automatic messages are kept and
+      // flagged, never answered. A flagged thread stays so until a person says
+      // otherwise.
+      const alreadyFiltered =
+        !internalContact && isInboundFiltered(conversation);
+      const solicitation =
+        !alreadyFiltered &&
+        !ignoredContact &&
+        !explicitOptOut &&
+        smsKeyword === null &&
+        channelQualification.status === 'qualified'
+          ? await screenInboundSolicitation(manager, {
+              input,
+              channel,
+              conversation,
+              occurredAt,
+              contactRelationshipResolver: this.contactRelationshipResolver,
+            })
+          : null;
       const qualification = commercialRefusal
         ? {
             status: 'disqualified' as const,
             reason: LEADFLOW_COMMERCIAL_REFUSAL_REASON,
           }
-        : channelQualification;
+        : solicitation
+          ? {
+              status: 'non_lead' as const,
+              reason: `inbound_${solicitation.kind}`,
+            }
+          : alreadyFiltered
+            ? {
+                status: 'non_lead' as const,
+                reason: conversation!.qualificationReason ?? 'inbound_spam',
+              }
+            : channelQualification;
       const terminalConversationStatus =
         conversation &&
         (conversation.status === 'closed' ||
@@ -340,6 +373,28 @@ export class InboundMessageIngestionService {
           conversation.ownershipChangedAt = new Date();
         }
         conversation.aiEnabled = false;
+      } else if (solicitation) {
+        // Only the loop guard reaches a thread that already exists.
+        await recordQualificationTransition(manager, {
+          conversation,
+          previousStatus: conversation.qualificationStatus,
+          newStatus: 'non_lead',
+          reason: qualification.reason,
+          actor: { type: 'system' },
+          occurredAt,
+        });
+        conversation.qualificationStatus = 'non_lead';
+        conversation.qualificationReason = qualification.reason;
+        if (
+          !terminalConversationStatus &&
+          conversation.ownershipState === 'ai_active'
+        ) {
+          conversation.ownershipState = 'paused';
+          conversation.ownershipVersion += 1;
+          conversation.ownershipChangedAt = occurredAt;
+          conversation.ownershipReason = qualification.reason;
+        }
+        conversation.aiEnabled = false;
       } else if (
         !repeatedRefusal &&
         conversation.qualificationStatus !== 'qualified' &&
@@ -437,6 +492,16 @@ export class InboundMessageIngestionService {
           providerSequence: this.readProviderSequence(input.metadata),
         }),
       );
+
+      if (solicitation) {
+        conversation.metadata = recordInboundFlag(conversation.metadata, {
+          flaggedAt: occurredAt.toISOString(),
+          kind: solicitation.kind,
+          signal: solicitation.signal,
+          catalogVersion: LEADFLOW_SOLICITATION_CATALOG_VERSION,
+          sourceMessageId: message.id,
+        });
+      }
 
       // Keep the decision and its evidence once a stop is no longer under review.
       const existingStop = readLeadFlowOutreachStopped(conversation);
@@ -595,7 +660,7 @@ export class InboundMessageIngestionService {
         conversation.ownershipState === 'ai_active' &&
         conversation.qualificationStatus === 'qualified'
       ) {
-        await this.extendDebounce(manager, channel, conversation);
+        await extendInboxDebounce(manager, channel, conversation);
       }
 
       return {
@@ -608,7 +673,15 @@ export class InboundMessageIngestionService {
       };
     });
 
-    if (!result.deduplicated && !result.ignoredContact) {
+    // A flagged thread is silent for people too, unless one of them holds it.
+    if (
+      !result.deduplicated &&
+      !result.ignoredContact &&
+      !(
+        isInboundFiltered(result.conversation) &&
+        result.conversation.ownershipState !== 'human_active'
+      )
+    ) {
       void this.notificationPublisher.publishInboundMessage(result);
     }
     return result;
@@ -948,60 +1021,6 @@ export class InboundMessageIngestionService {
       );
     }
     return assets;
-  }
-
-  private async extendDebounce(
-    manager: EntityManager,
-    channel: InboxChannelEntity,
-    conversation: InboxConversationEntity,
-  ) {
-    const secondsValue = Number(
-      channel.settings?.debounceSeconds ?? DEFAULT_DEBOUNCE_SECONDS,
-    );
-    const seconds = Number.isFinite(secondsValue)
-      ? Math.min(300, Math.max(1, secondsValue))
-      : DEFAULT_DEBOUNCE_SECONDS;
-    const dueAt = new Date(Date.now() + seconds * 1000);
-    const repository = manager.getRepository(InboxProcessingBatchEntity);
-    const pending = await repository.findOne({
-      where: {
-        tenantId: conversation.tenantId,
-        workspaceId: conversation.workspaceId,
-        conversationId: conversation.id,
-        status: 'pending',
-      },
-      order: { generation: 'DESC' },
-    });
-    if (pending) {
-      pending.dueAt = dueAt;
-      pending.messageCount += 1;
-      await repository.save(pending);
-      return;
-    }
-    const latest = await repository.findOne({
-      where: {
-        tenantId: conversation.tenantId,
-        workspaceId: conversation.workspaceId,
-        conversationId: conversation.id,
-      },
-      order: { generation: 'DESC' },
-    });
-    await repository.save(
-      repository.create({
-        tenantId: conversation.tenantId,
-        workspaceId: conversation.workspaceId,
-        conversationId: conversation.id,
-        channelId: channel.id,
-        generation: (latest?.generation ?? 0) + 1,
-        status: 'pending',
-        dueAt,
-        messageCount: 1,
-        claimedAt: null,
-        claimedBy: null,
-        completedAt: null,
-        errorCode: null,
-      }),
-    );
   }
 
   /**

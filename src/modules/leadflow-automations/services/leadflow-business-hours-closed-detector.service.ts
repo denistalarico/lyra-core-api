@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import type { LeadFlowEventDeliveryEntity } from '../../leadflow-events/entities';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
 import { InboxDomainOutboxEntity } from '../../inbox/entities/inbox-domain-outbox.entity';
+import { isAutomatedContactSuppressed } from '../../inbox/services/inbound-solicitation.state';
 import { LeadFlowAutomationEntity } from '../entities/leadflow-automation.entity';
 import { OUTSIDE_BUSINESS_HOURS_RECIPE_KEY } from '../catalog/automation-recipes.catalog';
 import {
@@ -57,9 +58,28 @@ export class LeadFlowBusinessHoursClosedDetectorService {
     const cause = causeOf(delivery.eventName);
     if (!cause) return;
 
+    const conversation = await this.conversations.findOne({
+      where: {
+        id: delivery.aggregateId,
+        tenantId: delivery.tenantId,
+        workspaceId: delivery.workspaceId,
+      },
+      select: {
+        id: true,
+        ownershipState: true,
+        qualificationStatus: true,
+        metadata: true,
+      },
+    });
+    // Spam, internal and blocked contacts get no "we are closed" either.
+    if (conversation && isAutomatedContactSuppressed(conversation)) return;
+
     // The agent is mid-conversation: it answers, and it answers better than a
     // fixed sentence would. Only a conversation nobody is holding is ours.
-    if (cause === 'unattended' && (await this.agentIsAnswering(delivery))) {
+    if (
+      cause === 'unattended' &&
+      conversation?.ownershipState === 'ai_active'
+    ) {
       return;
     }
 
@@ -113,20 +133,6 @@ export class LeadFlowBusinessHoursClosedDetectorService {
     return windowStart
       ? `business-hours-closed:${delivery.aggregateId}:${windowStart.toISOString()}`
       : `business-hours-closed:${delivery.sourceEventId}`;
-  }
-
-  private async agentIsAnswering(
-    delivery: LeadFlowEventDeliveryEntity,
-  ): Promise<boolean> {
-    const conversation = await this.conversations.findOne({
-      where: {
-        id: delivery.aggregateId,
-        tenantId: delivery.tenantId,
-        workspaceId: delivery.workspaceId,
-      },
-      select: { id: true, ownershipState: true },
-    });
-    return conversation?.ownershipState === 'ai_active';
   }
 
   /**

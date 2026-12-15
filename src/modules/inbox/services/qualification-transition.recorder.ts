@@ -27,16 +27,17 @@ export const QUALIFICATION_STATUS_CHANGED_EVENT =
   'qualification_status_changed';
 
 /**
- * The four values `qualification_status` actually holds.
+ * The values `qualification_status` actually holds.
  *
  * Mirrors the entity's union rather than importing a shared enum, because there
  * is no shared enum: the column is a `varchar(32)` with a `'pending'` default,
- * and this is the complete set of values the four writers assign.
+ * and this is the complete set of values its writers assign.
  */
 export type QualificationStatus =
   | 'pending'
   | 'qualified'
   | 'disqualified'
+  | 'non_lead'
   | 'internal';
 
 /**

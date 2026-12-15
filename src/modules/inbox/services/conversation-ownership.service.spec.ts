@@ -2,6 +2,9 @@ import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity'
 import { InboxConversationEntity } from '../entities/inbox-conversation.entity';
 import { InboxConversationEventEntity } from '../entities/inbox-conversation-event.entity';
 import { InboxDomainOutboxEntity } from '../entities/inbox-domain-outbox.entity';
+import { InboxChannelEntity } from '../entities/inbox-channel.entity';
+import { InboxMessageEntity } from '../entities/inbox-message.entity';
+import { InboxProcessingBatchEntity } from '../entities/inbox-processing-batch.entity';
 import { ConversationOwnershipService } from './conversation-ownership.service';
 
 function handoffConversation() {
@@ -309,5 +312,111 @@ describe('ConversationOwnershipService manual AI activation', () => {
         'return_ai',
       ),
     ).rejects.toThrow('not eligible for automatic replies');
+  });
+});
+
+describe('ConversationOwnershipService "not spam" (§8B.3)', () => {
+  const ctx = { tenantId: 'tenant', workspaceId: 'workspace', userId: 'user' };
+
+  function filtered(inboundAgeHours: number, wouldActivate = true) {
+    const conversation = {
+      ...handoffConversation(),
+      channelId: 'channel',
+      source: 'whatsapp',
+      status: 'new',
+      ownershipState: 'paused',
+      qualificationStatus: 'non_lead',
+      qualificationReason: 'inbound_marketing',
+      metadata: { inboundFilter: { flaggedAt: 'x', kind: 'marketing' } },
+    } as unknown as InboxConversationEntity;
+    const batches = jest.fn((value: unknown) => Promise.resolve(value));
+    const manager = {
+      getRepository: jest.fn((entity) => {
+        if (entity === InboxConversationEntity)
+          return {
+            findOne: jest.fn().mockResolvedValue(conversation),
+            save: jest.fn((value: unknown) => Promise.resolve(value)),
+          };
+        if (entity === InboxChannelEntity)
+          return {
+            findOneBy: jest.fn().mockResolvedValue({
+              id: 'channel',
+              defaultAgentId: 'agent',
+              settings: {},
+            }),
+          };
+        if (entity === InboxMessageEntity)
+          return {
+            findOne: jest.fn().mockResolvedValue({
+              content: 'quero saber',
+              occurredAt: new Date(Date.now() - inboundAgeHours * 3_600_000),
+            }),
+          };
+        if (entity === InboxProcessingBatchEntity)
+          return {
+            findOne: jest.fn().mockResolvedValue(null),
+            create: (value: unknown) => value,
+            save: batches,
+          };
+        return {
+          create: (value: unknown) => value,
+          save: jest.fn((value: unknown) => Promise.resolve(value)),
+        };
+      }),
+    };
+    const evaluate = jest.fn().mockResolvedValue({ wouldActivate });
+    const service = new ConversationOwnershipService(
+      {
+        transaction: jest.fn(
+          (callback: (value: typeof manager) => Promise<unknown>) =>
+            callback(manager),
+        ),
+      } as never,
+      undefined,
+      undefined,
+      undefined,
+      { evaluate } as never,
+    );
+    return { service, conversation, batches, evaluate };
+  }
+
+  it('trusts the sender and hands the conversation back to the agent', async () => {
+    const { service, batches } = filtered(1);
+    const result = await service.confirmNotSpam(ctx, 'conversation');
+    expect(result).toMatchObject({
+      qualificationStatus: 'qualified',
+      qualificationReason: 'not_spam_confirmed',
+      ownershipState: 'ai_active',
+      aiEnabled: true,
+      assignedAgentId: 'agent',
+      metadata: { inboundFilter: { trustedByUserId: 'user' } },
+    });
+    expect(result.metadata.inboundFilter).not.toHaveProperty('flaggedAt');
+    expect(batches).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the next message once the reply window closed', async () => {
+    const { service, batches } = filtered(25);
+    const result = await service.confirmNotSpam(ctx, 'conversation');
+    expect(result.ownershipState).toBe('ai_active');
+    expect(batches).not.toHaveBeenCalled();
+  });
+
+  it('stays with people when the channel rules would not activate it', async () => {
+    const { service, batches } = filtered(1, false);
+    const result = await service.confirmNotSpam(ctx, 'conversation');
+    expect(result).toMatchObject({
+      qualificationStatus: 'qualified',
+      ownershipState: 'paused',
+    });
+    expect(batches).not.toHaveBeenCalled();
+  });
+
+  it('does nothing to a conversation that was not flagged', async () => {
+    const { service, conversation, evaluate } = filtered(1);
+    conversation.qualificationStatus = 'qualified';
+    await service.confirmNotSpam(ctx, 'conversation');
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(conversation.ownershipState).toBe('paused');
   });
 });

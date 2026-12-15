@@ -208,6 +208,7 @@ describe('CA7 production route boundaries and Agency preservation', () => {
        "inbox/inbox.controller.ts:archiveConversation",
        "inbox/inbox.controller.ts:assumeConversation",
        "inbox/inbox.controller.ts:close",
+       "inbox/inbox.controller.ts:confirmConversationNotSpam",
        "inbox/inbox.controller.ts:createConversation",
        "inbox/inbox.controller.ts:createMessage",
        "inbox/inbox.controller.ts:getConversation",

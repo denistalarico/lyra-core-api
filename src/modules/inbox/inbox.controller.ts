@@ -318,6 +318,19 @@ export class InboxController {
   }
 
   @ClientAreaExposed('leadflow_inbox')
+  @Post('conversations/:id/not-spam')
+  @RequireAnyPermission(
+    'leadflow.inbox.conversation.reply.assigned',
+    'leadflow.inbox.conversation.reply.client',
+  )
+  confirmConversationNotSpam(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id') id: string,
+  ) {
+    return this.inboxService.confirmConversationNotSpam(ctx, id);
+  }
+
+  @ClientAreaExposed('leadflow_inbox')
   @Post('conversations/:id/assume')
   @RequirePermission('leadflow.inbox.conversation.assign.client')
   assumeConversation(

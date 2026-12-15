@@ -28,6 +28,13 @@ import { InboxProcessingBatchEntity } from '../entities/inbox-processing-batch.e
 import { InboxNotificationPublisher } from './inbox-notification.publisher';
 import { InboxHandoffWhatsAppNotifier } from './inbox-handoff-whatsapp.notifier';
 import { hasLeadFlowOutboundOptOut } from './leadflow-contact-opt-out';
+import { AgentActivationPolicyService } from './agent-activation-policy.service';
+import { extendInboxDebounce } from './inbox-debounce';
+import {
+  isInboundFiltered,
+  trustInboundSender,
+} from './inbound-solicitation.state';
+import { InboxMessageEntity } from '../entities/inbox-message.entity';
 import { resolveInboxCompanyScope } from '../inbox-company-scope';
 
 export type ConversationOwnershipAction =
@@ -54,7 +61,120 @@ export class ConversationOwnershipService {
     private readonly opportunityCommands?: CrmOpportunityCommandService,
     @Optional()
     private readonly whatsAppNotifier?: InboxHandoffWhatsAppNotifier,
+    @Optional()
+    private readonly activationPolicy?: AgentActivationPolicyService,
   ) {}
+
+  /**
+   * "Not spam" (§8B.3): trusts the sender in this company and gives the
+   * conversation back to the agent, under the same activation rules as any
+   * lead. It answers now only inside the channel's reply window; otherwise on
+   * the next message.
+   */
+  async confirmNotSpam(
+    ctx: RequestContext,
+    conversationId: string,
+  ): Promise<InboxConversationEntity> {
+    if (!ctx.workspaceId)
+      throw new BadRequestException('Workspace context is required.');
+    if (!ctx.userId) throw new BadRequestException('User context is required.');
+    return this.dataSource.transaction(async (manager) => {
+      const repository = manager.getRepository(InboxConversationEntity);
+      const conversation = await repository.findOne({
+        where: {
+          id: conversationId,
+          tenantId: ctx.tenantId,
+          workspaceId: ctx.workspaceId,
+        },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!conversation)
+        throw new NotFoundException('Inbox conversation not found.');
+      await this.assertManagedContext(manager, ctx, conversation);
+      if (!isInboundFiltered(conversation)) return conversation;
+
+      const occurredAt = new Date();
+      await recordQualificationTransition(manager, {
+        conversation,
+        previousStatus: conversation.qualificationStatus,
+        newStatus: 'qualified',
+        reason: 'not_spam_confirmed',
+        actor: { type: 'user', userId: ctx.userId ?? null },
+        occurredAt,
+      });
+      conversation.qualificationStatus = 'qualified';
+      conversation.qualificationReason = 'not_spam_confirmed';
+      conversation.metadata = trustInboundSender(
+        conversation.metadata,
+        ctx.userId ?? null,
+      );
+      await this.reactivateAfterNotSpam(manager, conversation, occurredAt);
+      const saved = await repository.save(conversation);
+      await manager.getRepository(InboxConversationEventEntity).save({
+        tenantId: saved.tenantId,
+        workspaceId: saved.workspaceId,
+        conversationId: saved.id,
+        eventType: 'conversation_not_spam',
+        actorType: 'user',
+        actorUserId: ctx.userId ?? null,
+        payload: { ownershipState: saved.ownershipState },
+      });
+      return saved;
+    });
+  }
+
+  private async reactivateAfterNotSpam(
+    manager: EntityManager,
+    conversation: InboxConversationEntity,
+    occurredAt: Date,
+  ) {
+    if (
+      conversation.ownershipState !== 'paused' ||
+      ['resolved', 'closed', 'archived'].includes(conversation.status) ||
+      hasLeadFlowOutboundOptOut(conversation) ||
+      !this.activationPolicy
+    ) {
+      return;
+    }
+    if (!conversation.channelId) return;
+    const channel = await manager.getRepository(InboxChannelEntity).findOneBy({
+      id: conversation.channelId,
+      tenantId: conversation.tenantId,
+      workspaceId: conversation.workspaceId,
+    });
+    if (!channel) return;
+    const inbound = await manager.getRepository(InboxMessageEntity).findOne({
+      where: {
+        tenantId: conversation.tenantId,
+        workspaceId: conversation.workspaceId,
+        conversationId: conversation.id,
+        direction: 'inbound',
+      },
+      order: { occurredAt: 'DESC' },
+    });
+    const activation = await this.activationPolicy.evaluate({
+      tenantId: conversation.tenantId,
+      workspaceId: conversation.workspaceId,
+      channelId: channel.id,
+      messageText: inbound?.content,
+      qualificationStatus: 'qualified',
+    });
+    if (!activation.wouldActivate) return;
+    conversation.ownershipState = 'ai_active';
+    conversation.ownershipVersion += 1;
+    conversation.ownershipChangedAt = occurredAt;
+    conversation.ownershipReason = 'not_spam_confirmed';
+    conversation.aiEnabled = true;
+    conversation.assignedAgentId = channel.defaultAgentId;
+    const windowOpen =
+      inbound &&
+      (conversation.source === 'sms' ||
+        occurredAt.getTime() - inbound.occurredAt.getTime() <
+          24 * 60 * 60 * 1000);
+    if (windowOpen) {
+      await extendInboxDebounce(manager, channel, conversation);
+    }
+  }
 
   async requestHandoff(
     ctx: RequestContext,
@@ -237,6 +357,14 @@ export class ConversationOwnershipService {
       ) {
         throw new ConflictException(
           'This conversation is not eligible for automatic replies.',
+        );
+      }
+
+      // Handing a flagged thread to the agent is also saying "not spam".
+      if (action === 'return_ai' && isInboundFiltered(conversation)) {
+        conversation.metadata = trustInboundSender(
+          conversation.metadata,
+          ctx.userId ?? null,
         );
       }
 

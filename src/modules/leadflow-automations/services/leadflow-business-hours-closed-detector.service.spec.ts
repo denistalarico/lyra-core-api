@@ -45,6 +45,7 @@ function build(
     workspaceHours?: Record<string, unknown> | null;
     automationSchedule?: Record<string, unknown> | null;
     ownershipState?: string;
+    qualificationStatus?: string;
   } = {},
 ) {
   const execute = jest.fn().mockResolvedValue({});
@@ -75,6 +76,7 @@ function build(
     findOne: jest.fn().mockResolvedValue({
       id: 'conversation-1',
       ownershipState: overrides.ownershipState ?? 'paused',
+      qualificationStatus: overrides.qualificationStatus ?? 'qualified',
     }),
   } as unknown as Repository<InboxConversationEntity>;
   const automations = {
@@ -150,6 +152,15 @@ describe('LeadFlowBusinessHoursClosedDetectorService', () => {
         payload: expect.objectContaining({ reason: 'unattended' }),
       }),
     );
+  });
+
+  it('never tells a flagged sender that the business is closed', async () => {
+    const { detector, execute } = build({ qualificationStatus: 'non_lead' });
+
+    await detector.observeDelivery(inbound());
+    await detector.observeDelivery(handoff());
+
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it('stays quiet while the agent is answering the conversation', async () => {
