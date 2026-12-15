@@ -158,7 +158,11 @@ run('CA12 dashboards and daily company isolation (Agency test only)', () => {
       `CREATE TABLE inbox_channels(id uuid PRIMARY KEY, tenant_id uuid, workspace_id uuid, agency_client_id uuid, company_context_id uuid, deleted_at timestamptz)`,
     );
     await runner.query(
-      `CREATE TABLE inbox_conversations(id uuid PRIMARY KEY, tenant_id uuid, workspace_id uuid, channel_id uuid, business_mode text)`,
+      `CREATE TABLE inbox_conversations(id uuid PRIMARY KEY, tenant_id uuid, workspace_id uuid, channel_id uuid, business_mode text, scope_kind text, agency_client_id uuid, company_context_id uuid, source text, external_thread_id text, qualification_status text, metadata jsonb NOT NULL DEFAULT '{}')`,
+    );
+    // F8D: the scope predicates leave out spam, which reads these two.
+    await runner.query(
+      `CREATE TABLE inbox_settings(tenant_id uuid, workspace_id uuid, scope_kind text, agency_client_id uuid, company_context_id uuid, ignored_contacts jsonb NOT NULL DEFAULT '{}')`,
     );
     await runner.query(
       `CREATE TABLE inbox_messages(id uuid PRIMARY KEY, tenant_id uuid, workspace_id uuid, conversation_id uuid, direction text, status text, occurred_at timestamptz, sender_agent_id uuid)`,

@@ -1,3 +1,8 @@
+import {
+  NOT_SPAM_CONVERSATION_SQL,
+  NOT_SPAM_OPPORTUNITY_SQL,
+} from './leadflow-spam-exclusion.sql';
+
 /**
  * What "this client's data" means in LeadFlow analytics, written once.
  *
@@ -47,6 +52,12 @@
  * `LeadFlowOperationalAnalyticsService`; the variation between those copies was
  * only ever which aliases were in scope, never a difference of intent.
  *
+ * ## Spam is not data
+ *
+ * `CHANNEL` and `OPPORTUNITY` also drop what is marked as spam
+ * (`leadflow-spam-exclusion.sql.ts`, §8B.4/D24), so no read that is scoped can
+ * count it. `CHANNEL_ONLY` reads channels, which have no spam.
+ *
  * ## Known overlap: the contexts cover, they do not partition
  *
  * A channel carrying **both** `clientId` and `operatingMode: 'agency'` matches
@@ -62,7 +73,7 @@
  */
 export const LEADFLOW_SCOPE_SQL = {
   /** Requires aliases `conversation` and `channel`. */
-  CHANNEL: `(
+  CHANNEL: `((
   ($3 = 'client' AND channel.metadata->>'clientId' = $4)
   OR
   ($3 = 'agency' AND (
@@ -70,6 +81,8 @@ export const LEADFLOW_SCOPE_SQL = {
     OR channel.metadata->>'clientId' IS NULL
     OR channel.metadata->>'operatingMode' = 'agency'
   ))
+)
+  AND ${NOT_SPAM_CONVERSATION_SQL}
 )`,
 
   /** Requires alias `channel`. For querying `inbox_channels` directly. */
@@ -83,13 +96,15 @@ export const LEADFLOW_SCOPE_SQL = {
 )`,
 
   /** Requires alias `opportunity`. */
-  OPPORTUNITY: `(
+  OPPORTUNITY: `((
   ($3 = 'client' AND opportunity.metadata->>'clientId' = $4)
   OR
   ($3 = 'agency' AND (
     opportunity.metadata->>'clientId' IS NULL
     OR opportunity.metadata->>'operatingMode' = 'agency'
   ))
+)
+  AND ${NOT_SPAM_OPPORTUNITY_SQL}
 )`,
 } as const;
 
@@ -164,13 +179,15 @@ export function leadFlowScopeParameters(
  */
 export const LEADFLOW_SCOPE_SQL_COMPANY = {
   /** Requires aliases `conversation` and `channel`. */
-  CHANNEL: `(
+  CHANNEL: `((
   ($3 = 'client' AND channel.agency_client_id = $4::uuid AND channel.company_context_id = $5::uuid)
   OR
   ($3 = 'agency' AND (
     conversation.channel_id IS NULL
     OR channel.agency_client_id IS NULL
   ))
+)
+  AND ${NOT_SPAM_CONVERSATION_SQL}
 )`,
 
   /** Requires alias `channel`. For querying `inbox_channels` directly. */
@@ -181,10 +198,12 @@ export const LEADFLOW_SCOPE_SQL_COMPANY = {
 )`,
 
   /** Requires alias `opportunity`. */
-  OPPORTUNITY: `(
+  OPPORTUNITY: `((
   ($3 = 'client' AND opportunity.agency_client_id = $4::uuid AND opportunity.company_context_id = $5::uuid)
   OR
   ($3 = 'agency' AND opportunity.agency_client_id IS NULL)
+)
+  AND ${NOT_SPAM_OPPORTUNITY_SQL}
 )`,
 } as const;
 

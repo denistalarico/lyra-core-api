@@ -237,7 +237,15 @@ async function createMinimalSchema(runner: import('typeorm').QueryRunner) {
     CREATE TABLE inbox_conversations (
       id uuid PRIMARY KEY, tenant_id uuid NOT NULL, workspace_id uuid NOT NULL,
       channel_id uuid, business_mode varchar(80) NOT NULL DEFAULT 'general',
-      assigned_agent_id uuid, created_at timestamptz NOT NULL
+      assigned_agent_id uuid, created_at timestamptz NOT NULL,
+      scope_kind varchar(24), agency_client_id uuid, company_context_id uuid,
+      source varchar(40), external_thread_id varchar(255),
+      qualification_status varchar(32), metadata jsonb NOT NULL DEFAULT '{}'
+    );
+    CREATE TABLE inbox_settings (
+      tenant_id uuid, workspace_id uuid, scope_kind varchar(24),
+      agency_client_id uuid, company_context_id uuid,
+      ignored_contacts jsonb NOT NULL DEFAULT '{}'
     );
     CREATE TABLE inbox_messages (
       id uuid PRIMARY KEY, tenant_id uuid NOT NULL, workspace_id uuid NOT NULL,
@@ -262,7 +270,7 @@ async function createMinimalSchema(runner: import('typeorm').QueryRunner) {
       id uuid PRIMARY KEY, tenant_id uuid NOT NULL, workspace_id uuid NOT NULL,
       pipeline_id uuid NOT NULL, stage_id uuid NOT NULL,
       business_mode varchar(80) NOT NULL DEFAULT 'general',
-      inbox_conversation_id uuid,
+      inbox_conversation_id uuid, lost_reason text,
       agency_client_id uuid, company_context_id uuid, created_at timestamptz NOT NULL
     );
     CREATE TABLE crm_lead_score_snapshots (

@@ -17,6 +17,7 @@ import { CrmStageEntity } from '../../crm/entities/crm-stage.entity';
 import { InboxConversationEventEntity } from '../../inbox/entities/inbox-conversation-event.entity';
 import type { GetCommercialJourneyAnalyticsDto } from '../dto/get-commercial-journey-analytics.dto';
 import type { CommercialJourneyProjectionInput } from '../types/commercial-journey-analytics.types';
+import { SPAM_OPPORTUNITY_SQL } from '../scope/leadflow-spam-exclusion.sql';
 import { projectCommercialJourney } from './commercial-journey-projector';
 
 const MAX_COHORT_DAYS = 366;
@@ -114,7 +115,7 @@ export class LeadFlowAnalyticsService {
     // reads the persisted `agency_client_id`/`company_context_id` columns
     // CC2F added to `crm_opportunities`/`crm_pipelines` instead.
     const { from, to } = this.resolvePeriod(query);
-    const cohort = await this.opportunities.find({
+    const found = await this.opportunities.find({
       where: this.withCompanyScope<CrmOpportunityEntity>(ctx, {
         tenantId,
         workspaceId,
@@ -124,11 +125,19 @@ export class LeadFlowAnalyticsService {
       order: { createdAt: 'ASC', id: 'ASC' },
       take: MAX_COHORT_OPPORTUNITIES + 1,
     });
-    if (cohort.length > MAX_COHORT_OPPORTUNITIES) {
+    // The limit counts spam too: dropping it first could hide a truncated read.
+    if (found.length > MAX_COHORT_OPPORTUNITIES) {
       throw new BadRequestException(
         `The selected cohort exceeds ${MAX_COHORT_OPPORTUNITIES} opportunities. Reduce the period.`,
       );
     }
+    // Spam is not data (§8B.4, D24): out of the cohort, and so out of its events.
+    const spam = await this.findSpamOpportunityIds(
+      tenantId,
+      workspaceId,
+      found.map((opportunity) => opportunity.id),
+    );
+    const cohort = found.filter((opportunity) => !spam.has(opportunity.id));
     if (cohort.length === 0) {
       return {
         from,
@@ -211,6 +220,27 @@ export class LeadFlowAnalyticsService {
         ]),
       ),
     };
+  }
+
+  private async findSpamOpportunityIds(
+    tenantId: string,
+    workspaceId: string,
+    opportunityIds: string[],
+  ): Promise<Set<string>> {
+    if (opportunityIds.length === 0) return new Set();
+    const rows = await this.opportunities.query<Array<{ id: string }>>(
+      `
+        /* leadflow-analytics:spam-opportunities */
+        SELECT opportunity.id
+        FROM crm_opportunities opportunity
+        WHERE opportunity.tenant_id = $1
+          AND opportunity.workspace_id = $2
+          AND opportunity.id = ANY($3::uuid[])
+          AND ${SPAM_OPPORTUNITY_SQL}
+      `,
+      [tenantId, workspaceId, opportunityIds],
+    );
+    return new Set(rows.map((row) => row.id));
   }
 
   private resolvePeriod(query: GetCommercialJourneyAnalyticsDto) {

@@ -45,6 +45,13 @@ export function isInboundFiltered(
   );
 }
 
+/**
+ * SQL twin of {@link isInboundFiltered}, over the `conversation` alias. Never
+ * NULL, so it can be negated.
+ */
+export const CONVERSATION_FILTERED_SQL = `(COALESCE(conversation.qualification_status, '') = 'non_lead'
+  AND COALESCE(conversation.metadata #>> '{${INBOUND_FILTER_METADATA_KEY},flaggedAt}', '') <> '')`;
+
 export function recordInboundFlag(
   metadata: Record<string, unknown> | null | undefined,
   state: InboundFilterState,

@@ -6,8 +6,17 @@ function harness() {
     void options;
     return Promise.resolve([]);
   });
-  const opportunities = { find: findOpportunities };
-  const opportunityEvents = { find: jest.fn().mockResolvedValue([]) };
+  const opportunities = {
+    find: findOpportunities,
+    query: jest.fn<Promise<unknown[]>, [string, unknown[]]>(() =>
+      Promise.resolve([]),
+    ),
+  };
+  const opportunityEvents = {
+    find: jest.fn<Promise<unknown[]>, [{ where: { opportunityId: unknown } }]>(
+      () => Promise.resolve([]),
+    ),
+  };
   const pipelines = { find: jest.fn().mockResolvedValue([]) };
   const stages = { find: jest.fn().mockResolvedValue([]) };
   const conversationEvents = { find: jest.fn().mockResolvedValue([]) };
@@ -70,9 +79,9 @@ describe('LeadFlowAnalyticsService', () => {
   });
 
   /** Minimal enough to satisfy the projector; scope is what these tests check. */
-  function fixtureOpportunity(): unknown {
+  function fixtureOpportunity(id = 'opp-1'): unknown {
     return {
-      id: 'opp-1',
+      id,
       pipelineId: 'pipeline-a',
       stageId: 'stage-1',
       inboxConversationId: null,
@@ -81,6 +90,42 @@ describe('LeadFlowAnalyticsService', () => {
       businessMode: 'general',
     };
   }
+
+  it('leaves spam out of the cohort and of everything read for it', async () => {
+    const h = harness();
+    h.findOpportunities.mockResolvedValueOnce([
+      fixtureOpportunity('opp-1'),
+      fixtureOpportunity('opp-spam'),
+    ] as never);
+    h.opportunities.query.mockResolvedValueOnce([{ id: 'opp-spam' }]);
+
+    const result = await h.service.getCommercialJourney(clientCtx, period);
+
+    const [sql, params] = h.opportunities.query.mock.calls[0];
+    expect(sql).toContain(
+      "lower(btrim(COALESCE(opportunity.lost_reason, ''))) = 'spam'",
+    );
+    expect(sql).toContain('opportunity.tenant_id = $1');
+    expect(params).toEqual(['tenant', 'workspace', ['opp-1', 'opp-spam']]);
+    expect(result.summary.opportunities).toBe(1);
+    const eventsCall = h.opportunityEvents.find.mock.calls[0][0];
+    expect(
+      (eventsCall.where.opportunityId as { _value: string[] })._value,
+    ).toEqual(['opp-1']);
+  });
+
+  it('reads nothing at all when the whole cohort is spam', async () => {
+    const h = harness();
+    h.findOpportunities.mockResolvedValueOnce([
+      fixtureOpportunity('opp-spam'),
+    ] as never);
+    h.opportunities.query.mockResolvedValueOnce([{ id: 'opp-spam' }]);
+
+    const result = await h.service.getCommercialJourney(clientCtx, period);
+
+    expect(result.summary.opportunities).toBe(0);
+    expect(h.opportunityEvents.find).not.toHaveBeenCalled();
+  });
 
   it('scopes pipelines by the same persisted columns as opportunities', async () => {
     const h = harness();
