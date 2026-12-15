@@ -20,7 +20,6 @@ export type InboundSolicitationSignal =
   | 'automatic_message'
   | 'automatic_notice'
   | 'bulk_sender_id'
-  | 'repeated_broadcast'
   | 'auto_attendant'
   | 'repeated_loop';
 
@@ -28,11 +27,6 @@ export interface InboundSolicitationMatch {
   kind: InboundSolicitationKind;
   signal: InboundSolicitationSignal;
 }
-
-/** A text this long, identical from several senders, was not typed by them. */
-export const BROADCAST_MIN_LENGTH = 120;
-export const BROADCAST_MIN_SENDERS = 3;
-export const BROADCAST_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /** Short repeats ("oi", "alô") are an impatient person, not a loop. */
 export const LOOP_MIN_LENGTH = 20;
@@ -133,15 +127,6 @@ export function matchFirstInbound(input: {
     return { kind: 'automated', signal: 'automatic_notice' };
   }
   return matchAutoAttendant(input.content);
-}
-
-/**
- * Same text, ignoring case and spacing. The database side of the broadcast
- * count applies these same two steps.
- */
-export function broadcastFingerprint(content: string): string | null {
-  const text = content.toLowerCase().replace(/\s+/g, ' ').trim();
-  return text.length >= BROADCAST_MIN_LENGTH ? text : null;
 }
 
 /** Near-identical: protocol numbers and punctuation do not tell texts apart. */

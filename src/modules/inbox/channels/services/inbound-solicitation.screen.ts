@@ -1,4 +1,4 @@
-import { EntityManager, IsNull, MoreThan, Raw } from 'typeorm';
+import { Between, EntityManager, IsNull, Raw } from 'typeorm';
 import { ContactEntity } from '../../../contacts/entities/contact.entity';
 import { ContactMethodEntity } from '../../../contacts/entities/contact-method.entity';
 import { ContactRelationship } from '../../../leadflow-agents/catalog/contact-relationship.catalog';
@@ -7,9 +7,6 @@ import { InboxConversationEntity } from '../../entities/inbox-conversation.entit
 import { InboxMessageEntity } from '../../entities/inbox-message.entity';
 import type { ContactRelationshipResolver } from '../../services/contact-relationship.resolver';
 import {
-  BROADCAST_MIN_SENDERS,
-  BROADCAST_WINDOW_MS,
-  broadcastFingerprint,
   loopFingerprint,
   LOOP_MIN_MESSAGES,
   LOOP_WINDOW_MS,
@@ -56,11 +53,11 @@ export async function screenInboundSolicitation(
   const match = conversation
     ? (matchAutoAttendant(input.content) ??
       (await matchLoop(manager, screen, conversation)))
-    : (matchFirstInbound({
+    : matchFirstInbound({
         channelType: input.channelType,
         senderId: input.externalThreadId,
         content: input.content,
-      }) ?? (await matchBroadcast(manager, screen)));
+      });
   if (!match) return null;
   return (await hasKnownRelationship(manager, screen)) ? null : match;
 }
@@ -80,7 +77,12 @@ async function matchLoop(
       workspaceId: input.workspaceId,
       conversationId: conversation.id,
       direction: 'inbound',
-      occurredAt: MoreThan(new Date(occurredAt.getTime() - LOOP_WINDOW_MS)),
+      // Bounded on both ends: a webhook that arrives late must not count the
+      // messages sent after it.
+      occurredAt: Between(
+        new Date(occurredAt.getTime() - LOOP_WINDOW_MS),
+        occurredAt,
+      ),
     },
     order: { occurredAt: 'DESC' },
     take: 20,
@@ -91,54 +93,6 @@ async function matchLoop(
   ).length;
   return repeats + 1 >= LOOP_MIN_MESSAGES
     ? { kind: 'automated', signal: 'repeated_loop' }
-    : null;
-}
-
-/** The same long text from several senders to one company (never across). */
-async function matchBroadcast(
-  manager: EntityManager,
-  { input, channel, occurredAt }: ScreenInput,
-): Promise<InboundSolicitationMatch | null> {
-  const fingerprint = broadcastFingerprint(input.content);
-  if (!fingerprint) return null;
-  const row = await manager
-    .getRepository(InboxMessageEntity)
-    .createQueryBuilder('message')
-    .innerJoin(
-      InboxConversationEntity,
-      'conversation',
-      'conversation.id = message.conversationId AND conversation.tenantId = message.tenantId AND conversation.workspaceId = message.workspaceId',
-    )
-    .select('COUNT(DISTINCT conversation.externalThreadId)', 'senders')
-    .where(
-      'message.tenantId = :tenantId AND message.workspaceId = :workspaceId',
-      { tenantId: input.tenantId, workspaceId: input.workspaceId },
-    )
-    .andWhere('conversation.scopeKind = :scopeKind', {
-      scopeKind: channel.scopeKind,
-    })
-    .andWhere(
-      'conversation.agencyClientId IS NOT DISTINCT FROM :agencyClientId',
-      { agencyClientId: channel.agencyClientId },
-    )
-    .andWhere(
-      'conversation.companyContextId IS NOT DISTINCT FROM :companyContextId',
-      { companyContextId: channel.companyContextId },
-    )
-    .andWhere("message.direction = 'inbound'")
-    .andWhere('message.occurredAt > :since', {
-      since: new Date(occurredAt.getTime() - BROADCAST_WINDOW_MS),
-    })
-    .andWhere('conversation.externalThreadId <> :sender', {
-      sender: input.externalThreadId,
-    })
-    .andWhere(
-      "btrim(regexp_replace(lower(message.content), '\\s+', ' ', 'g')) = :fingerprint",
-      { fingerprint },
-    )
-    .getRawOne<{ senders: string }>();
-  return Number(row?.senders ?? 0) + 1 >= BROADCAST_MIN_SENDERS
-    ? { kind: 'spam', signal: 'repeated_broadcast' }
     : null;
 }
 

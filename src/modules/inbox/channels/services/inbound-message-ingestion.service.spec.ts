@@ -48,17 +48,17 @@ function createHarness(
       if (!state.messages.includes(value)) state.messages.push(value);
       return value;
     }),
-    find: jest.fn(async () =>
-      state.messages.filter((item) => item.direction === 'inbound'),
+    find: jest.fn(
+      async ({ where }: { where: { occurredAt: { value: Date[] } } }) => {
+        const [from, to] = where.occurredAt.value;
+        return state.messages.filter(
+          (item: Record<string, any>) =>
+            item.direction === 'inbound' &&
+            item.occurredAt >= from &&
+            item.occurredAt <= to,
+        );
+      },
     ),
-    createQueryBuilder: jest.fn(() => broadcast),
-  };
-  const broadcast: Record<string, jest.Mock> = {
-    innerJoin: jest.fn(() => broadcast),
-    select: jest.fn(() => broadcast),
-    where: jest.fn(() => broadcast),
-    andWhere: jest.fn(() => broadcast),
-    getRawOne: jest.fn(async () => ({ senders: '0' })),
   };
   const conversationRepository = {
     ...baseRepository,
@@ -164,7 +164,6 @@ function createHarness(
     notification,
     activationPolicy,
     opportunityRepository,
-    broadcast,
     savedContact: chain.getOne,
   };
 }
@@ -876,22 +875,6 @@ describe('InboundMessageIngestionService solicitation filter (§8B.3)', () => {
     expect(result.conversation.qualificationStatus).toBe('qualified');
   });
 
-  it('flags the same long text once a third sender sends it', async () => {
-    const text = `Temos uma condição especial para a sua empresa. ${'Fale conosco hoje mesmo. '.repeat(5)}`;
-    for (const [others, status] of [
-      ['1', 'qualified'],
-      ['2', 'non_lead'],
-    ]) {
-      const harness = createHarness();
-      harness.broadcast.getRawOne.mockResolvedValue({ senders: others });
-      const result = await harness.service.ingest({
-        ...message('blast'),
-        content: text,
-      });
-      expect(result.conversation.qualificationStatus).toBe(status);
-    }
-  });
-
   it('stops answering an autoresponder that repeats itself', async () => {
     const harness = createHarness();
     const reply = (id: string) => ({
@@ -913,6 +896,20 @@ describe('InboundMessageIngestionService solicitation filter (§8B.3)', () => {
       aiEnabled: false,
       metadata: { inboundFilter: { signal: 'repeated_loop' } },
     });
+  });
+
+  it('does not count later messages against one that arrives late', async () => {
+    const harness = createHarness();
+    const reply = (id: string) => ({
+      ...message(id),
+      content: 'Obrigado pelo contato. Retornamos em breve.',
+    });
+    for (const id of ['a', 'b', 'c']) await harness.service.ingest(reply(id));
+    const result = await harness.service.ingest({
+      ...reply('late'),
+      occurredAt: new Date(Date.now() - 60_000),
+    });
+    expect(result.conversation.qualificationStatus).toBe('qualified');
   });
 
   it('does not filter a sender someone already marked as not spam', async () => {

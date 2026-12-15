@@ -65,6 +65,7 @@ for (const action of [
   'handoff',
   'pause-ai',
   'return-ai',
+  'not-spam',
   'close',
 ])
   inbox('conversation', 'POST', `/conversations/:id/${action}`);

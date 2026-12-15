@@ -90,6 +90,32 @@ describe('CA11 closed scope adapter', () => {
       }),
     ).toMatchObject({ createdById: userId });
   });
+  it('opens "not spam" to whoever could hand the conversation back to the agent', async () => {
+    const { service, query } = setup();
+    const notSpam = (level: 'manager' | 'operator' | 'viewer') =>
+      service.resolve(
+        'leadflow_inbox',
+        {
+          ...context,
+          memberAccess: { leadflow_inbox: { available: true, level } },
+        } as unknown as ClientAreaContext,
+        '',
+        {
+          method: 'POST',
+          routePath: '/inbox/conversations/:id/not-spam',
+          params: { id },
+          body: {},
+        },
+      );
+    query.mockResolvedValue([{ ...row, creator: null }]);
+    expect(await notSpam('manager')).not.toBeNull();
+    expect(await notSpam('operator')).toBeNull();
+    query.mockResolvedValue([row]);
+    expect(await notSpam('operator')).toMatchObject({ createdById: userId });
+    expect(await notSpam('viewer')).toBeNull();
+    query.mockResolvedValue([{ ...row, company: randomUUID() }]);
+    expect(await notSpam('manager')).toBeNull();
+  });
   it('rejects forged authors, internal metadata and foreign relational rows before commands', async () => {
     const { service } = setup();
     for (const body of [

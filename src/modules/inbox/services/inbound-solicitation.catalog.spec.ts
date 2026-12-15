@@ -1,5 +1,4 @@
 import {
-  broadcastFingerprint,
   loopFingerprint,
   matchAutoAttendant,
   matchFirstInbound,
@@ -64,6 +63,8 @@ describe('inbound solicitation catalog (§8B.3, strong rules)', () => {
 
   it.each([
     'Quero a promoção do anúncio',
+    // Pre-filled by a site or wa.me button: many leads send it word for word.
+    'Olá! Vi o site de vocês e gostaria de receber um orçamento com as condições de pagamento, os prazos de entrega e as opções disponíveis.',
     'Olá! Tenho interesse e queria mais informações, por favor.',
     'Gostaria de apresentar nossos serviços de tráfego pago',
     'Quero parar de receber mensagens',
@@ -88,11 +89,7 @@ describe('inbound solicitation catalog (§8B.3, strong rules)', () => {
     expect(matchAutoAttendant('Escolha uma das opções abaixo')).not.toBeNull();
   });
 
-  it('fingerprints only texts long enough to mean a blast or a loop', () => {
-    expect(broadcastFingerprint('Olá! Tenho interesse.')).toBeNull();
-    expect(broadcastFingerprint(`  Promo  ${'x'.repeat(130)}`)).toBe(
-      `promo ${'x'.repeat(130)}`,
-    );
+  it('fingerprints only texts long enough to mean a loop', () => {
     expect(loopFingerprint('oi oi')).toBeNull();
     expect(loopFingerprint('Seu protocolo é 123. Aguarde um momento.')).toBe(
       loopFingerprint('Seu protocolo é 987, aguarde um momento!'),
