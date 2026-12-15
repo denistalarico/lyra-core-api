@@ -67,10 +67,12 @@ import {
   dispositionAudit,
   dispositionLossNote,
   dispositionStopsOutreach,
+  outOfScopeStreakBefore,
   readDispositionState,
   recordDispositionState,
   resolveAgentDisposition,
   resolveDispositionCloseMode,
+  type DispositionLossReason,
   type DispositionOutcome,
 } from '../runtime/agent-disposition';
 import {
@@ -287,6 +289,15 @@ type DispositionApplied = {
   lossReason: string;
   opportunityMarked: boolean;
 };
+
+/** What closing by disposition would do, decided with the same guards in both modes. */
+type DispositionClosure =
+  | { closure: 'resolved'; lossReason: DispositionLossReason }
+  | {
+      closure: 'lost';
+      lossReason: DispositionLossReason;
+      message: InboxMessageEntity;
+    };
 
 /** Ends the conversation: no more AI, and a new message opens a fresh cycle. */
 function closeConversationRecord(
@@ -973,6 +984,9 @@ export class InboxAgentRuntimeService {
       const dispositionMode = resolveDispositionCloseMode(
         this.config.dispositionCloseMode,
       );
+      const dispositionStateBefore = readDispositionState(
+        conversation.metadata,
+      );
       const dispositionOutcome: DispositionOutcome =
         scopeOutcome.kind === 'in_scope' && !scopeForced
           ? resolveAgentDisposition(proposal, {
@@ -982,8 +996,10 @@ export class InboxAgentRuntimeService {
               latestInboundText: lastInboundMessage?.content ?? '',
               previousOutboundAsked:
                 lastOutboundMessage?.content.includes('?') ?? false,
-              outOfScopeStreak: readDispositionState(conversation.metadata)
-                .outOfScopeStreak,
+              outOfScopeStreak: outOfScopeStreakBefore(
+                dispositionStateBefore,
+                lastInboundMessage?.evidenceRef ?? null,
+              ),
               refusalReviewPending: Boolean(pendingStop?.awaitingAgent),
             })
           : {
@@ -1158,6 +1174,17 @@ export class InboxAgentRuntimeService {
           );
         }
         let refusalReview: LeadFlowRefusalReview | null = null;
+        // The outcome was resolved before this lock from a snapshot of the
+        // conversation. If another batch moved the disposition state meanwhile,
+        // the outcome is stale: the contact is still stopped (always safe), but
+        // nothing is closed on it.
+        const inboundRef = lastInboundMessage?.evidenceRef ?? null;
+        const dispositionStateChanged =
+          outOfScopeStreakBefore(
+            readDispositionState(lockedConversation.metadata),
+            inboundRef,
+          ) !== outOfScopeStreakBefore(dispositionStateBefore, inboundRef);
+        const closeAllowed = latestContext && !dispositionStateChanged;
         if (latestContext) {
           refusalReview = await this.persistDecisionFollowUp(
             manager,
@@ -1173,6 +1200,7 @@ export class InboxAgentRuntimeService {
             proposal,
             dispositionOutcome,
             decisionId,
+            inboundRef,
           );
         }
         const refusalConfirmed = refusalReview === 'confirmed';
@@ -1187,20 +1215,28 @@ export class InboxAgentRuntimeService {
         }
         // The agent ended the conversation by itself and the company let it
         // (live mode): the server closes it, as it does for a confirmed refusal.
-        // In shadow the close is only recorded.
+        // In shadow the same guards run and only the result is recorded.
         let dispositionApplied: DispositionApplied | undefined;
+        let dispositionWould: DispositionClosure | undefined;
         if (
-          latestContext &&
+          closeAllowed &&
           !refusalReview &&
-          dispositionOutcome.kind === 'close' &&
-          dispositionOutcome.live
+          dispositionOutcome.kind === 'close'
         ) {
-          dispositionApplied = await this.closeByDisposition(
+          const closure = await this.resolveDispositionClosure(
             manager,
             lockedConversation,
             dispositionOutcome,
-            decisionId,
           );
+          if (dispositionOutcome.live) {
+            dispositionApplied = await this.closeByDisposition(
+              manager,
+              lockedConversation,
+              closure,
+              dispositionOutcome,
+              decisionId,
+            );
+          } else dispositionWould = closure;
         }
         await manager
           .getRepository(InboxConversationEntity)
@@ -1264,10 +1300,29 @@ export class InboxAgentRuntimeService {
                 ),
                 activeOpportunityResolved: Boolean(opportunity),
               });
+        // What the audit says it was: a decision a newer message made stale or
+        // another batch overtook is recorded as such, never as a would-be close.
+        const auditedOutcome: DispositionOutcome =
+          dispositionOutcome.kind !== 'none' && !latestContext
+            ? {
+                kind: 'none',
+                disposition: proposal.disposition ?? null,
+                reason: 'stale_context',
+              }
+            : dispositionOutcome.kind === 'close' && !closeAllowed
+              ? {
+                  kind: 'none',
+                  disposition: proposal.disposition ?? null,
+                  reason: 'state_changed',
+                }
+              : dispositionOutcome;
         const dispositionAuditRecord = dispositionAudit(
           proposal,
-          dispositionOutcome,
-          dispositionApplied,
+          auditedOutcome,
+          dispositionApplied ??
+            (dispositionWould
+              ? { closure: dispositionWould.closure }
+              : undefined),
         );
         const decision = await manager
           .getRepository(InboxAgentDecisionEntity)
@@ -1574,34 +1629,28 @@ export class InboxAgentRuntimeService {
   }
 
   /**
-   * The agent ended the conversation on a disposition (§8A.3) and the company
-   * runs in live mode. A role that does not sell, a lead with something on the
-   * agenda or already handed to a person, and an internal contact end as
-   * resolved and never lost (D20, §11.3). Otherwise the contact is disqualified
-   * with the catalog reason and the card is marked lost with a note that quotes
-   * the message that justified it. No farewell is sent: the conversation closes
-   * in the same transaction that would queue it, as for a confirmed refusal.
+   * What ending on a disposition means for this conversation (§8A.3, §11.3),
+   * decided the same way in shadow and live so the sombra measures what live
+   * would do. A role that does not sell, a lead with something on the agenda or
+   * already handed to a person, an internal contact and an evidence message that
+   * is gone end as resolved and never lost (D20).
    */
-  private async closeByDisposition(
+  private async resolveDispositionClosure(
     manager: EntityManager,
     conversation: InboxConversationEntity,
     outcome: Extract<DispositionOutcome, { kind: 'close' }>,
-    decisionId: string,
-  ): Promise<DispositionApplied> {
-    const occurredAt = new Date();
+  ): Promise<DispositionClosure> {
     const { lossReason } = outcome;
-    const protectedLead =
-      outcome.closure === 'lost' &&
-      (conversation.qualificationStatus === 'internal' ||
-        (await hasProtectedLeadCommitment(manager, conversation)));
-    if (outcome.closure === 'resolved' || protectedLead) {
-      closeConversationRecord(conversation, 'resolved', 'resolved', occurredAt);
-      return { closure: 'resolved', lossReason, opportunityMarked: false };
-    }
-    const messageId = outcome.evidenceRef.replace(/^message:/, '');
+    const resolved = { closure: 'resolved', lossReason } as const;
+    if (outcome.closure === 'resolved') return resolved;
+    if (
+      conversation.qualificationStatus === 'internal' ||
+      (await hasProtectedLeadCommitment(manager, conversation))
+    )
+      return resolved;
     const message = await manager.getRepository(InboxMessageEntity).findOne({
       where: {
-        id: messageId,
+        id: outcome.evidenceRef.replace(/^message:/, ''),
         tenantId: conversation.tenantId,
         workspaceId: conversation.workspaceId,
         conversationId: conversation.id,
@@ -1610,13 +1659,33 @@ export class InboxAgentRuntimeService {
     });
     // The evidence was checked against the conversation before this point; a
     // message that is gone now leaves nothing to quote, so nothing is lost.
-    if (!message) {
+    return message ? { closure: 'lost', lossReason, message } : resolved;
+  }
+
+  /**
+   * The agent ended the conversation on a disposition and the company runs in
+   * live mode. When the closure is a loss, the contact is disqualified with the
+   * catalog reason and the card is marked lost with a note that quotes the
+   * message that justified it. No farewell is sent: the conversation closes in
+   * the same transaction that would queue it, as for a confirmed refusal.
+   */
+  private async closeByDisposition(
+    manager: EntityManager,
+    conversation: InboxConversationEntity,
+    closure: DispositionClosure,
+    outcome: Extract<DispositionOutcome, { kind: 'close' }>,
+    decisionId: string,
+  ): Promise<DispositionApplied> {
+    const occurredAt = new Date();
+    const { lossReason } = closure;
+    if (closure.closure === 'resolved') {
       closeConversationRecord(conversation, 'resolved', 'resolved', occurredAt);
       return { closure: 'resolved', lossReason, opportunityMarked: false };
     }
+    const messageId = closure.message.id;
     let opportunityMarked = false;
     if (this.config.autoCrmEnabled !== false) {
-      opportunityMarked =
+      const marked =
         (await this.opportunityCommands?.recordAgentDispositionLossWithinTransaction(
           manager,
           conversation,
@@ -1625,13 +1694,25 @@ export class InboxAgentRuntimeService {
             reason: lossReason,
             note: dispositionLossNote({
               lossReason,
-              excerpt: message.content,
+              excerpt: closure.message.content,
               messageId,
             }),
             decisionId,
             disposition: outcome.disposition,
           },
-        )) ?? false;
+        )) ?? 'unmarked';
+      // The card was won, or changed under us, between the decision and this
+      // lock: the sale is not undone by a message. End the service only.
+      if (marked === 'protected') {
+        closeConversationRecord(
+          conversation,
+          'resolved',
+          'resolved',
+          occurredAt,
+        );
+        return { closure: 'resolved', lossReason, opportunityMarked: false };
+      }
+      opportunityMarked = marked === 'marked';
     }
     const previousStatus = conversation.qualificationStatus;
     await recordQualificationTransition(manager, {

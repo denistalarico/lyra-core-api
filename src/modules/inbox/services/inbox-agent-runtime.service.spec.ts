@@ -442,6 +442,7 @@ describe('InboxAgentRuntimeService safety contracts', () => {
         message?: unknown;
         qualificationStatus?: string;
         autoCrmEnabled?: boolean;
+        crmResult?: 'marked' | 'unmarked' | 'protected';
       } = {},
     ) => {
       const message =
@@ -475,21 +476,28 @@ describe('InboxAgentRuntimeService safety contracts', () => {
       const commands = {
         recordAgentDispositionLossWithinTransaction: jest
           .fn()
-          .mockResolvedValue(true),
+          .mockResolvedValue(overrides.crmResult ?? 'marked'),
       };
       const service = serviceWith({});
       Object.assign(service, {
         config: { autoCrmEnabled: overrides.autoCrmEnabled ?? true },
         opportunityCommands: commands,
       });
-      const applied = await (
-        service as unknown as {
-          closeByDisposition: (...args: unknown[]) => Promise<unknown>;
-        }
-      ).closeByDisposition(
+      const internals = service as unknown as {
+        resolveDispositionClosure: (...args: unknown[]) => Promise<unknown>;
+        closeByDisposition: (...args: unknown[]) => Promise<unknown>;
+      };
+      const merged = { ...outcome, ...overrides.outcome };
+      const closure = await internals.resolveDispositionClosure(
         manager,
         conversation,
-        { ...outcome, ...overrides.outcome },
+        merged,
+      );
+      const applied = await internals.closeByDisposition(
+        manager,
+        conversation,
+        closure,
+        merged,
         'decision-1',
       );
       return { conversation, commands, applied };
@@ -552,6 +560,17 @@ describe('InboxAgentRuntimeService safety contracts', () => {
       expect(
         commands.recordAgentDispositionLossWithinTransaction,
       ).not.toHaveBeenCalled();
+    });
+
+    it('does not disqualify a contact whose card was won while the agent decided', async () => {
+      const { conversation, applied } = await run({ crmResult: 'protected' });
+      expect(conversation.status).toBe('resolved');
+      expect(conversation.qualificationStatus).toBe('qualified');
+      expect(applied).toEqual({
+        closure: 'resolved',
+        lossReason: 'no_longer_interested',
+        opportunityMarked: false,
+      });
     });
 
     it('still closes the conversation when the company turned CRM automation off', async () => {

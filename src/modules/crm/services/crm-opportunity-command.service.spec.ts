@@ -429,7 +429,7 @@ describe('CrmOpportunityCommandService', () => {
 
       const marked = await transaction(record(service));
 
-      expect(marked).toBe(true);
+      expect(marked).toBe('marked');
       expect(committed.opportunities[0]).toMatchObject({
         status: 'lost',
         lostReason: 'no_longer_interested',
@@ -451,9 +451,9 @@ describe('CrmOpportunityCommandService', () => {
         initial: [card()],
         stages: [lostStage()],
       });
-      expect(await transaction(record(service))).toBe(true);
+      expect(await transaction(record(service))).toBe('marked');
       // The card is no longer open: there is nothing left to close.
-      expect(await transaction(record(service))).toBe(false);
+      expect(await transaction(record(service))).toBe('unmarked');
       expect(
         committed.events.filter((event) => event.eventType === 'opportunity_lost'),
       ).toHaveLength(1);
@@ -469,8 +469,18 @@ describe('CrmOpportunityCommandService', () => {
         initial: [card((setup as { initial?: Record<string, unknown> }).initial)],
         stages: [lostStage()],
       });
-      expect(await transaction(record(service))).toBe(false);
+      expect(await transaction(record(service))).toBe('unmarked');
       expect(committed.opportunities[0].status).toBe('open');
+      expect(committed.events).toHaveLength(0);
+    });
+
+    it('never undoes a sale: a card already won is reported as protected', async () => {
+      const { service, transaction, committed } = harness({
+        initial: [card({ status: 'won' })],
+        stages: [lostStage()],
+      });
+      expect(await transaction(record(service))).toBe('protected');
+      expect(committed.opportunities[0].status).toBe('won');
       expect(committed.events).toHaveLength(0);
     });
   });

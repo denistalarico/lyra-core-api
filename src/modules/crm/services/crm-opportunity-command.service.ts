@@ -1355,6 +1355,16 @@ export class CrmOpportunityCommandService {
     }
   }
 
+  private conversationCompanyScope(conversation: InboxConversationEntity) {
+    return {
+      tenantId: conversation.tenantId,
+      workspaceId: conversation.workspaceId,
+      agencyClientId: conversation.agencyClientId ?? IsNull(),
+      companyContextId: conversation.companyContextId ?? IsNull(),
+      scopeKind: conversation.scopeKind,
+    };
+  }
+
   /**
    * The card the server may close on its own for this conversation: exactly one
    * open card in automatic mode, with no handoff or future commitment (§11.3),
@@ -1365,14 +1375,8 @@ export class CrmOpportunityCommandService {
     manager: EntityManager,
     conversation: InboxConversationEntity,
   ): Promise<CrmOpportunityEntity | null> {
-    const { tenantId, workspaceId, id: conversationId } = conversation;
-    const companyScope = {
-      tenantId,
-      workspaceId,
-      agencyClientId: conversation.agencyClientId ?? IsNull(),
-      companyContextId: conversation.companyContextId ?? IsNull(),
-      scopeKind: conversation.scopeKind,
-    };
+    const { id: conversationId } = conversation;
+    const companyScope = this.conversationCompanyScope(conversation);
     const candidates = await manager.getRepository(CrmOpportunityEntity).find({
       where: {
         ...companyScope,
@@ -1399,7 +1403,10 @@ export class CrmOpportunityCommandService {
    * (§8A.3): marks the card lost with a catalog reason and a note that names
    * the agent and quotes the message that justified it. The caller checked the
    * evidence and the confidence; this only applies the guards of the card.
-   * Returns whether the card was marked, so the audit says what really happened.
+   * Says what really happened: `marked`; `unmarked` when no card of the server
+   * to close exists or it is left to a person; `protected` when the card was
+   * won (or changed) under the decision, so the caller must not treat the
+   * contact as lost.
    */
   async recordAgentDispositionLossWithinTransaction(
     manager: EntityManager,
@@ -1411,12 +1418,23 @@ export class CrmOpportunityCommandService {
       decisionId: string;
       disposition: string;
     },
-  ): Promise<boolean> {
+  ): Promise<'marked' | 'unmarked' | 'protected'> {
     const opportunity = await this.findAutomaticClosureCandidate(
       manager,
       conversation,
     );
-    if (!opportunity) return false;
+    if (!opportunity) {
+      const won = await manager.getRepository(CrmOpportunityEntity).find({
+        where: {
+          ...this.conversationCompanyScope(conversation),
+          inboxConversationId: conversation.id,
+          status: 'won',
+          deletedAt: IsNull(),
+        },
+        take: 1,
+      });
+      return won.length ? 'protected' : 'unmarked';
+    }
     try {
       await this.applyStatusWithinTransaction(
         manager,
@@ -1443,14 +1461,15 @@ export class CrmOpportunityCommandService {
         input.note,
         true,
       );
-      return true;
+      return 'marked';
     } catch (error) {
-      // A stage, policy or version conflict leaves the card for human review.
+      // A stage, policy or version conflict means the card moved after it was
+      // read (a sale, a person): it is left as it is.
       if (
         error instanceof ConflictException ||
         error instanceof NotFoundException
       ) {
-        return false;
+        return 'protected';
       }
       throw error;
     }

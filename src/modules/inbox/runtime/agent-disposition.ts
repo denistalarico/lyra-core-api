@@ -52,7 +52,13 @@ export type DispositionIgnoredReason =
   | 'refusal_review'
   | 'low_confidence'
   | 'no_evidence'
-  | 'not_acknowledgement';
+  | 'not_acknowledgement'
+  /** The refusal may be about an offer, a channel or a moment, not the relationship. */
+  | 'ambiguous_refusal'
+  /** A newer message arrived while the agent decided: this decision is stale. */
+  | 'stale_context'
+  /** Another batch changed the conversation's disposition state meanwhile. */
+  | 'state_changed';
 
 export type DispositionOutcome =
   | {
@@ -93,6 +99,61 @@ export type DispositionContext = {
    */
   refusalReviewPending: boolean;
 };
+
+/**
+ * A refusal that keeps a door open: a channel ("dispenso a ligação"), an offer,
+ * a moment ("agora não") or a request ("pode mandar o orçamento"). The model
+ * reads the wording; the server still refuses to end the relationship on a
+ * message that carries one of these, because a wrong loss costs a customer.
+ * Conservative on purpose: the agent just carries on and asks.
+ */
+const AMBIGUOUS_REFUSAL_CUES = [
+  'mas',
+  'porém',
+  'porem',
+  'só',
+  'apenas',
+  'somente',
+  'pode (?:me )?(?:mandar|enviar|passar)',
+  'manda aí',
+  'orçamento',
+  'preço',
+  'valor',
+  'quanto',
+  'depois',
+  'por enquanto',
+  'por agora',
+  'agora não',
+  'agora nao',
+  'no momento',
+  'amanhã',
+  'semana que vem',
+  'mês que vem',
+  'ligação',
+  'ligações',
+  'ligar',
+  'telefone',
+  'visita',
+  'reunião',
+  'e-?mail',
+  'por aqui',
+];
+const AMBIGUOUS_REFUSAL = new RegExp(
+  `(?<![\\p{L}])(?:${AMBIGUOUS_REFUSAL_CUES.join('|')})(?![\\p{L}])`,
+  'iu',
+);
+/** A real "no, thanks" is short; a long message holds more than a refusal. */
+const REFUSAL_MAX_CHARS = 140;
+
+export function isAmbiguousRefusal(text: string): boolean {
+  const value = text.trim();
+  return (
+    !value ||
+    value.length > REFUSAL_MAX_CHARS ||
+    value.includes('?') ||
+    AMBIGUOUS_REFUSAL.test(value)
+  );
+}
 
 const none = (
   disposition: AgentDisposition | null,
@@ -138,6 +199,11 @@ export function resolveAgentDisposition(
   const evidenceRef = context.latestInboundRef;
   if (!evidenceRef || !decision.evidence_refs.includes(evidenceRef))
     return none(disposition, 'no_evidence');
+  if (
+    disposition === 'declined' &&
+    isAmbiguousRefusal(context.latestInboundText)
+  )
+    return none(disposition, 'ambiguous_refusal');
 
   const closure = context.sells ? 'lost' : 'resolved';
   if (disposition === 'declined')
@@ -207,7 +273,13 @@ export function applyDispositionOutcome(
     case 'none':
       return decision;
     case 'acknowledgement':
-      return { ...withoutCommercialMoves(decision), reply: null };
+      // `close_reason` goes too: the planner would rebuild a close proposal
+      // from it, and a thank-you is never one.
+      return {
+        ...withoutCommercialMoves(decision),
+        reply: null,
+        close_reason: null,
+      };
     case 'stop':
       return withoutFollowUps(decision);
     case 'close':
@@ -228,7 +300,22 @@ export type DispositionState = {
   outOfScopeStreak: number;
   lastDisposition: AgentDisposition | null;
   lastDecisionId: string | null;
+  /** `message:<id>` of the contact message already counted in the streak. */
+  countedRef: string | null;
 };
+
+/**
+ * The streak before the contact's message `ref`: a message already counted by
+ * another batch (the same last message read twice) is not counted again.
+ */
+export function outOfScopeStreakBefore(
+  state: DispositionState,
+  ref: string | null,
+): number {
+  return ref && state.countedRef === ref
+    ? Math.max(state.outOfScopeStreak - 1, 0)
+    : state.outOfScopeStreak;
+}
 
 export function readDispositionState(
   metadata: Record<string, unknown> | null | undefined,
@@ -247,6 +334,8 @@ export function readDispositionState(
       : null,
     lastDecisionId:
       typeof record.lastDecisionId === 'string' ? record.lastDecisionId : null,
+    countedRef:
+      typeof record.countedRef === 'string' ? record.countedRef : null,
   };
 }
 
@@ -260,6 +349,7 @@ export function recordDispositionState(
   decision: Pick<AgentDecisionV1, 'disposition'>,
   outcome: DispositionOutcome,
   decisionId: string,
+  inboundRef: string | null,
 ): Record<string, unknown> {
   if (outcome.kind === 'none' && outcome.reason === 'off') return metadata;
   const previous = readDispositionState(metadata);
@@ -267,9 +357,12 @@ export function recordDispositionState(
     (outcome.kind === 'stop' && outcome.disposition === 'out_of_scope_topic') ||
     (outcome.kind === 'close' && outcome.disposition === 'out_of_scope_topic');
   const next: DispositionState = {
-    outOfScopeStreak: counted ? previous.outOfScopeStreak + 1 : 0,
+    outOfScopeStreak: counted
+      ? outOfScopeStreakBefore(previous, inboundRef) + 1
+      : 0,
     lastDisposition: decision.disposition ?? null,
     lastDecisionId: decisionId,
+    countedRef: counted ? inboundRef : null,
   };
   return { ...metadata, [DISPOSITION_METADATA_KEY]: next };
 }
@@ -298,7 +391,7 @@ export function dispositionLossNote(input: {
 export function dispositionAudit(
   decision: Pick<AgentDecisionV1, 'disposition' | 'confidence'>,
   outcome: DispositionOutcome,
-  applied?: { closure: 'lost' | 'resolved'; opportunityMarked: boolean },
+  applied?: { closure: 'lost' | 'resolved'; opportunityMarked?: boolean },
 ): Record<string, unknown> | null {
   if (outcome.kind === 'none' && outcome.reason === 'off') return null;
   if (!decision.disposition) return null;
@@ -314,7 +407,9 @@ export function dispositionAudit(
           closure: applied?.closure ?? outcome.closure,
           lossReason: outcome.lossReason,
           evidenceRef: outcome.evidenceRef,
-          ...(applied ? { opportunityMarked: applied.opportunityMarked } : {}),
+          ...(applied?.opportunityMarked !== undefined
+            ? { opportunityMarked: applied.opportunityMarked }
+            : {}),
         }
       : {}),
   };

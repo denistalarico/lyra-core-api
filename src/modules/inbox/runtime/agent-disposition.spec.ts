@@ -4,6 +4,7 @@ import {
   dispositionLossNote,
   dispositionStopsOutreach,
   readDispositionState,
+  outOfScopeStreakBefore,
   recordDispositionState,
   resolveAgentDisposition,
   resolveDispositionCloseMode,
@@ -98,6 +99,38 @@ describe('resolveAgentDisposition', () => {
       evidenceRef: 'message:last',
       live: true,
     });
+  });
+
+  it.each([
+    'Dispenso a ligação, pode mandar o orçamento por aqui',
+    'Agora não, talvez depois',
+    'Não quero a ligação, só por mensagem',
+    'Não quero. Mas e o preço?',
+  ])('a refusal that keeps a door open is not a loss: %s', (text) => {
+    expect(
+      resolveAgentDisposition(
+        decision({ disposition: 'declined', confidence: 0.97 }),
+        context({ latestInboundText: text }),
+      ),
+    ).toMatchObject({
+      kind: 'none',
+      disposition: 'declined',
+      reason: 'ambiguous_refusal',
+    });
+  });
+
+  it.each([
+    'Não tenho interesse, obrigado.',
+    'Pode me tirar da lista, por favor',
+    'Número errado, não sou eu',
+    'Não me mande mais mensagens',
+  ])('a plain refusal still ends it: %s', (text) => {
+    expect(
+      resolveAgentDisposition(
+        decision({ disposition: 'declined' }),
+        context({ latestInboundText: text }),
+      ),
+    ).toMatchObject({ kind: 'close' });
   });
 
   it('a role that does not sell resolves instead of losing (D20)', () => {
@@ -267,6 +300,14 @@ describe('applyDispositionOutcome', () => {
     ]);
   });
 
+  it('an acknowledgement does not leave a close proposal behind', () => {
+    expect(
+      applyDispositionOutcome(decision({ close_reason: 'lost' }), {
+        kind: 'acknowledgement',
+      }).close_reason,
+    ).toBeNull();
+  });
+
   it('a live close drops the reply and every commercial move', () => {
     const applied = applyDispositionOutcome(
       decision({ close_reason: 'lost' }),
@@ -323,6 +364,7 @@ describe('disposition state', () => {
       { disposition: 'out_of_scope_topic' },
       stop,
       'd1',
+      'message:1',
     );
     expect(readDispositionState(metadata)).toMatchObject({
       outOfScopeStreak: 1,
@@ -335,6 +377,7 @@ describe('disposition state', () => {
       { disposition: 'out_of_scope_topic' },
       stop,
       'd2',
+      'message:2',
     );
     expect(readDispositionState(metadata).outOfScopeStreak).toBe(2);
     metadata = recordDispositionState(
@@ -342,6 +385,7 @@ describe('disposition state', () => {
       { disposition: 'continue' },
       { kind: 'none', disposition: 'continue', reason: 'continue' },
       'd3',
+      'message:3',
     );
     expect(readDispositionState(metadata).outOfScopeStreak).toBe(0);
   });
@@ -353,6 +397,7 @@ describe('disposition state', () => {
         { disposition: 'out_of_scope_topic' },
         stop,
         'd1',
+        'message:1',
       ),
       { disposition: 'out_of_scope_topic' },
       {
@@ -361,8 +406,34 @@ describe('disposition state', () => {
         reason: 'low_confidence',
       },
       'd2',
+      'message:2',
     );
     expect(readDispositionState(metadata).outOfScopeStreak).toBe(0);
+  });
+
+  it('counts the same contact message only once, even if two batches read it', () => {
+    const once = recordDispositionState(
+      {},
+      { disposition: 'out_of_scope_topic' },
+      stop,
+      'd1',
+      'message:1',
+    );
+    const twice = recordDispositionState(
+      once,
+      { disposition: 'out_of_scope_topic' },
+      stop,
+      'd2',
+      'message:1',
+    );
+    expect(readDispositionState(twice).outOfScopeStreak).toBe(1);
+    // The batch that reads M1 again decides with the streak M1 started from.
+    expect(outOfScopeStreakBefore(readDispositionState(once), 'message:1')).toBe(
+      0,
+    );
+    expect(outOfScopeStreakBefore(readDispositionState(once), 'message:2')).toBe(
+      1,
+    );
   });
 
   it('the off mode leaves the conversation untouched', () => {
@@ -373,6 +444,7 @@ describe('disposition state', () => {
         { disposition: 'declined' },
         { kind: 'none', disposition: 'declined', reason: 'off' },
         'd1',
+        'message:1',
       ),
     ).toBe(metadata);
   });
@@ -384,6 +456,7 @@ describe('disposition state', () => {
       outOfScopeStreak: 0,
       lastDisposition: null,
       lastDecisionId: null,
+      countedRef: null,
     });
     expect(readDispositionState(null).outOfScopeStreak).toBe(0);
   });
