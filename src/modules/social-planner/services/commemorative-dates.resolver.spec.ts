@@ -4,8 +4,10 @@ import {
 } from '../catalog/commemorative-dates.catalog';
 import { LeadFlowBusinessMode } from '../../leadflow-settings/enums/leadflow-business-mode.enum';
 import {
+  resolveBusinessModeDates,
   resolveCommemorativeDates,
   resolveCommemorativeDatesByKey,
+  resolveHolidays,
 } from './commemorative-dates.resolver';
 
 /**
@@ -267,6 +269,122 @@ describe('commemorative dates resolver', () => {
         businessMode: 'real_estate',
       });
       expect(dates.find((entry) => entry.key === 'world_habitat_day')?.date).toBe('2026-10-05');
+    });
+  });
+
+  describe('holidays (Agenda overlay)', () => {
+    const year = (country: string, y = 2026) =>
+      resolveHolidays({
+        periodStart: `${y}-01-01`,
+        periodEnd: `${y}-12-31`,
+        country,
+      });
+    const pairs = (list: ReturnType<typeof year>) =>
+      list.map((entry) => `${entry.date} ${entry.key} ${entry.holiday}`);
+
+    it('locks the Brazilian list for 2026', () => {
+      expect(pairs(year('BR'))).toEqual([
+        '2026-01-01 new_year public',
+        '2026-02-17 br_carnival optional',
+        '2026-04-03 good_friday public',
+        '2026-04-21 br_tiradentes public',
+        '2026-05-01 br_labour_day public',
+        '2026-06-04 br_corpus_christi optional',
+        '2026-09-07 br_independence public',
+        '2026-10-12 br_our_lady_aparecida public',
+        '2026-11-02 br_all_souls public',
+        '2026-11-15 br_republic public',
+        '2026-11-20 br_black_awareness public',
+        '2026-12-25 christmas public',
+      ]);
+    });
+
+    it('locks the US federal list for 2026, with observed weekdays', () => {
+      expect(
+        year('US').map(
+          (entry) => `${entry.date} ${entry.key}${entry.observed ? ' (obs)' : ''}`,
+        ),
+      ).toEqual([
+        '2026-01-01 new_year',
+        '2026-01-19 us_mlk_day',
+        '2026-02-16 us_presidents_day',
+        '2026-05-25 us_memorial_day',
+        '2026-06-19 us_juneteenth',
+        '2026-07-03 us_independence_day (obs)',
+        '2026-07-04 us_independence_day',
+        '2026-09-07 us_labor_day',
+        '2026-10-12 us_columbus_day',
+        '2026-11-11 us_veterans_day',
+        '2026-11-26 us_thanksgiving',
+        '2026-12-25 christmas',
+      ]);
+    });
+
+    it('excludes commemorative dates that do not close the business', () => {
+      const keys = year('BR').map((entry) => entry.key);
+      expect(keys).not.toContain('br_mothers_day');
+      expect(keys).not.toContain('br_valentines');
+      expect(keys).not.toContain('easter');
+      expect(year('US').map((entry) => entry.key)).not.toContain('good_friday');
+    });
+
+    it('moves a Sunday holiday to Monday and a Saturday one to Friday, across years', () => {
+      // Dec 25 2022 is a Sunday; Jan 1 2022 is a Saturday, observed Dec 31 2021.
+      const dec2022 = resolveHolidays({
+        periodStart: '2022-12-01',
+        periodEnd: '2022-12-31',
+        country: 'US',
+      });
+      expect(dec2022.map((e) => `${e.date}${e.observed ? ' obs' : ''}`)).toEqual([
+        '2022-12-25',
+        '2022-12-26 obs',
+      ]);
+      const dec2021 = resolveHolidays({
+        periodStart: '2021-12-30',
+        periodEnd: '2021-12-31',
+        country: 'US',
+      });
+      expect(dec2021.map((e) => e.date)).toEqual(['2021-12-31']);
+      expect(dec2021[0]?.observed).toBe(true);
+    });
+
+    it('never shifts a Brazilian holiday', () => {
+      expect(year('BR', 2022).some((entry) => entry.observed)).toBe(false);
+    });
+
+    it('falls back to Brazil and ignores malformed periods', () => {
+      expect(year('').map((e) => e.key)).toContain('br_tiradentes');
+      expect(
+        resolveHolidays({
+          periodStart: '2026-02-01',
+          periodEnd: '2026-01-01',
+          country: 'BR',
+        }),
+      ).toEqual([]);
+    });
+  });
+
+  describe('business-mode dates', () => {
+    it('lists only sector/commercial dates tagged for the mode', () => {
+      const dates = resolveBusinessModeDates({
+        periodStart: '2026-01-01',
+        periodEnd: '2026-12-31',
+        country: 'BR',
+        businessMode: 'clinics_esthetics',
+      });
+      const keys = dates.map((entry) => entry.key);
+      expect(keys).toContain('br_dentist_day');
+      // Untagged commercial dates are not "of the mode".
+      expect(keys).not.toContain('br_valentines');
+      expect(keys).not.toContain('black_friday');
+      expect(
+        resolveBusinessModeDates({
+          periodStart: '2026-01-01',
+          periodEnd: '2026-12-31',
+          country: 'BR',
+          businessMode: null,
+        }),
+      ).toEqual([]);
     });
   });
 });

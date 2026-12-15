@@ -18,6 +18,7 @@ export type LeadFlowClientKind =
   | 'appointment'
   | 'agenda'
   | 'agenda-settings'
+  | 'special-dates'
   | 'participant'
   | 'reminder'
   | 'agent'
@@ -151,6 +152,8 @@ add('leadflow_crm', 'contact-list', 'GET', `${contacts}/company-list`);
 const agenda = (kind: LeadFlowClientKind, method: string, path: string) =>
   add('leadflow_appointments', kind, method, `/leadflow/agenda/v1${path}`);
 agenda('agenda', 'GET', '/items');
+// 2026-12-15: holidays and Business Mode dates painted over the calendar.
+agenda('special-dates', 'GET', '/special-dates');
 agenda('appointment', 'GET', '/appointments');
 agenda('appointment', 'POST', '/appointments');
 agenda('appointment', 'GET', '/appointments/:id');

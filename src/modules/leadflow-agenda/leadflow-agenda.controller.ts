@@ -7,6 +7,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { RequestContextData } from '../../common/context/request-context.decorator';
@@ -27,12 +28,16 @@ import { PatchAppointmentLifecycleStatusDto } from '../appointments/dto/patch-ap
 import { PatchScheduledItemParticipantResponseDto } from '../appointments/dto/patch-scheduled-item-participant-response.dto';
 import { PatchScheduledItemDto } from '../appointments/dto/patch-scheduled-item.dto';
 import { LeadFlowAgendaService } from './leadflow-agenda.service';
+import { LeadFlowAgendaSpecialDatesService } from './leadflow-agenda-special-dates.service';
 
 @Controller('leadflow/agenda/v1')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @RequireProductEntitlement('leadflow')
 export class LeadFlowAgendaController {
-  constructor(private readonly agendaService: LeadFlowAgendaService) {}
+  constructor(
+    private readonly agendaService: LeadFlowAgendaService,
+    private readonly specialDatesService: LeadFlowAgendaSpecialDatesService,
+  ) {}
 
   @ClientAreaExposed('leadflow_appointments')
   @Get('items')
@@ -42,6 +47,21 @@ export class LeadFlowAgendaController {
   )
   listItems(@RequestContextData() context: RequestContext) {
     return this.agendaService.listItems(context);
+  }
+
+  /** Holidays and Business Mode dates to paint over the calendar (read-only). */
+  @ClientAreaExposed('leadflow_appointments')
+  @Get('special-dates')
+  @RequireAnyPermission(
+    'leadflow.appointments.item.view.assigned',
+    'leadflow.appointments.item.view.client',
+  )
+  listSpecialDates(
+    @RequestContextData() context: RequestContext,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.specialDatesService.list(context, from, to);
   }
 
   @ClientAreaExposed('leadflow_appointments')

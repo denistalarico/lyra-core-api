@@ -62,6 +62,8 @@ export type CommemorativeDateSignificance =
   | 'commercial'
   | 'sector';
 
+export type CommemorativeHoliday = 'public' | 'optional';
+
 export type CommemorativeDateRule =
   | { kind: 'fixed'; month: number; day: number }
   | {
@@ -86,6 +88,26 @@ export interface CommemorativeDateCatalogItem {
   rule: CommemorativeDateRule;
   /** NULL means every business mode. */
   businessModes: SocialBusinessModeKey[] | null;
+  /**
+   * Whether the day closes ordinary business, which `significance` does not
+   * say (Mother's Day and Tiradentes are both `national`). Absent = not a
+   * holiday. `public` is a legal holiday; `optional` is a "ponto facultativo"
+   * (Carnaval, Corpus Christi), which many businesses observe but none must.
+   * The Agenda paints these; the Planner ignores the field.
+   */
+  holiday?: CommemorativeHoliday;
+  /**
+   * Narrows `holiday` for a GLOBAL item to the countries that observe it
+   * (Good Friday is a Brazilian holiday, not a US federal one). Absent = every
+   * country the item resolves for.
+   */
+  holidayCountries?: string[];
+  /**
+   * Countries that move a holiday falling on a weekend to the nearest weekday
+   * (US federal rule: Saturday -> Friday, Sunday -> Monday). The observed day
+   * is the one the business actually closes.
+   */
+  holidayObservedCountries?: string[];
 }
 
 /**
@@ -153,6 +175,8 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Ano Novo',
     country: 'GLOBAL',
     significance: 'national',
+    holiday: 'public',
+    holidayObservedCountries: ['US'],
     rule: { kind: 'fixed', month: 1, day: 1 },
     businessModes: null,
   },
@@ -161,6 +185,8 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Natal',
     country: 'GLOBAL',
     significance: 'national',
+    holiday: 'public',
+    holidayObservedCountries: ['US'],
     rule: { kind: 'fixed', month: 12, day: 25 },
     businessModes: null,
   },
@@ -201,6 +227,8 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Sexta-feira Santa',
     country: 'GLOBAL',
     significance: 'national',
+    holiday: 'public',
+    holidayCountries: ['BR'],
     rule: { kind: 'easter', offsetDays: -2 },
     businessModes: null,
   },
@@ -242,6 +270,7 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Carnaval',
     country: 'BR',
     significance: 'national',
+    holiday: 'optional',
     rule: { kind: 'easter', offsetDays: -47 },
     businessModes: null,
   },
@@ -250,6 +279,7 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Corpus Christi',
     country: 'BR',
     significance: 'national',
+    holiday: 'optional',
     rule: { kind: 'easter', offsetDays: 60 },
     businessModes: null,
   },
@@ -258,6 +288,7 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Tiradentes',
     country: 'BR',
     significance: 'national',
+    holiday: 'public',
     rule: { kind: 'fixed', month: 4, day: 21 },
     businessModes: null,
   },
@@ -266,6 +297,7 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Dia do Trabalhador',
     country: 'BR',
     significance: 'national',
+    holiday: 'public',
     rule: { kind: 'fixed', month: 5, day: 1 },
     businessModes: null,
   },
@@ -298,6 +330,7 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Independência do Brasil',
     country: 'BR',
     significance: 'national',
+    holiday: 'public',
     rule: { kind: 'fixed', month: 9, day: 7 },
     businessModes: null,
   },
@@ -306,6 +339,7 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Nossa Senhora Aparecida',
     country: 'BR',
     significance: 'national',
+    holiday: 'public',
     rule: { kind: 'fixed', month: 10, day: 12 },
     businessModes: null,
   },
@@ -330,6 +364,7 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Finados',
     country: 'BR',
     significance: 'national',
+    holiday: 'public',
     rule: { kind: 'fixed', month: 11, day: 2 },
     businessModes: null,
   },
@@ -338,6 +373,7 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Proclamação da República',
     country: 'BR',
     significance: 'national',
+    holiday: 'public',
     rule: { kind: 'fixed', month: 11, day: 15 },
     businessModes: null,
   },
@@ -346,6 +382,7 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Dia da Consciência Negra',
     country: 'BR',
     significance: 'national',
+    holiday: 'public',
     rule: { kind: 'fixed', month: 11, day: 20 },
     businessModes: null,
   },
@@ -553,6 +590,7 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Martin Luther King Jr. Day',
     country: 'US',
     significance: 'national',
+    holiday: 'public',
     rule: { kind: 'weekday', month: 1, weekday: 2, ordinal: 3 },
     businessModes: null,
   },
@@ -561,6 +599,7 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: "Presidents' Day",
     country: 'US',
     significance: 'national',
+    holiday: 'public',
     rule: { kind: 'weekday', month: 2, weekday: 2, ordinal: 3 },
     businessModes: null,
   },
@@ -569,6 +608,7 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Memorial Day',
     country: 'US',
     significance: 'national',
+    holiday: 'public',
     rule: { kind: 'weekday', month: 5, weekday: 2, ordinal: -1 },
     businessModes: null,
   },
@@ -593,6 +633,8 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Juneteenth',
     country: 'US',
     significance: 'national',
+    holiday: 'public',
+    holidayObservedCountries: ['US'],
     rule: { kind: 'fixed', month: 6, day: 19 },
     businessModes: null,
   },
@@ -601,6 +643,8 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Independence Day',
     country: 'US',
     significance: 'national',
+    holiday: 'public',
+    holidayObservedCountries: ['US'],
     rule: { kind: 'fixed', month: 7, day: 4 },
     businessModes: null,
   },
@@ -609,7 +653,17 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Labor Day',
     country: 'US',
     significance: 'national',
+    holiday: 'public',
     rule: { kind: 'weekday', month: 9, weekday: 2, ordinal: 1 },
+    businessModes: null,
+  },
+  {
+    key: 'us_columbus_day',
+    label: "Columbus Day / Indigenous Peoples' Day",
+    country: 'US',
+    significance: 'national',
+    holiday: 'public',
+    rule: { kind: 'weekday', month: 10, weekday: 2, ordinal: 2 },
     businessModes: null,
   },
   {
@@ -617,6 +671,8 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Veterans Day',
     country: 'US',
     significance: 'national',
+    holiday: 'public',
+    holidayObservedCountries: ['US'],
     rule: { kind: 'fixed', month: 11, day: 11 },
     businessModes: null,
   },
@@ -625,6 +681,7 @@ export const COMMEMORATIVE_DATES: CommemorativeDateCatalogItem[] = [
     label: 'Thanksgiving',
     country: 'US',
     significance: 'national',
+    holiday: 'public',
     rule: { kind: 'weekday', month: 11, weekday: 5, ordinal: 4 },
     businessModes: null,
   },

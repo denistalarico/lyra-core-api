@@ -4,6 +4,7 @@ import {
   type CommemorativeDateCatalogItem,
   type CommemorativeDateRule,
   type CommemorativeDateSignificance,
+  type CommemorativeHoliday,
   type SocialBusinessModeKey,
 } from '../catalog/commemorative-dates.catalog';
 
@@ -123,6 +124,112 @@ export function resolveCommemorativeDatesByKey(
     },
     catalog.filter((item) => wanted.has(item.key)),
   );
+}
+
+export interface ResolvedHoliday {
+  key: string;
+  label: string;
+  /** ISO calendar day, `YYYY-MM-DD`. */
+  date: string;
+  country: string;
+  holiday: CommemorativeHoliday;
+  /** True when `date` is the weekday a weekend holiday was moved to. */
+  observed: boolean;
+}
+
+/**
+ * The days that close ordinary business in a period, for the Agenda overlay.
+ *
+ * Unlike `resolveCommemorativeDates` this keeps only catalog items flagged
+ * `holiday`, honours the per-item country narrowing (Good Friday is a Brazilian
+ * holiday only) and adds the observed weekday when a US federal holiday lands
+ * on a weekend. The observed day can fall in the adjacent year (Jan 1 on a
+ * Saturday is observed on Dec 31), so the year before and after are evaluated
+ * too and the result is clipped to the period.
+ */
+export function resolveHolidays(
+  input: { periodStart: string; periodEnd: string; country: string | null },
+  catalog: CommemorativeDateCatalogItem[] = COMMEMORATIVE_DATES,
+): ResolvedHoliday[] {
+  const start = parseIsoDate(input.periodStart);
+  const end = parseIsoDate(input.periodEnd);
+  if (!start || !end || input.periodEnd < input.periodStart) return [];
+
+  const country = normalizeCountry(input.country) ?? DEFAULT_COUNTRY;
+  const years = yearRange(start.year - 1, end.year + 1);
+  const resolved: ResolvedHoliday[] = [];
+
+  for (const item of catalog) {
+    if (!item.holiday || !matchesCountry(item, country)) continue;
+    if (item.holidayCountries && !item.holidayCountries.includes(country)) {
+      continue;
+    }
+
+    for (const year of years) {
+      const date = resolveRule(item.rule, year);
+      if (!date) continue;
+
+      const push = (day: string, observed: boolean) => {
+        if (day < input.periodStart || day > input.periodEnd) return;
+        resolved.push({
+          key: item.key,
+          label: item.label,
+          date: day,
+          country: item.country,
+          holiday: item.holiday as CommemorativeHoliday,
+          observed,
+        });
+      };
+
+      push(date, false);
+      if (item.holidayObservedCountries?.includes(country)) {
+        const observedDate = observedWeekday(date);
+        if (observedDate !== date) push(observedDate, true);
+      }
+    }
+  }
+
+  return resolved.sort(
+    (left, right) =>
+      left.date.localeCompare(right.date) ||
+      left.label.localeCompare(right.label),
+  );
+}
+
+/**
+ * Sector and commercial dates tagged for the business mode, i.e. the ones a
+ * business of that kind cares about. Dates for everyone (`businessModes: null`)
+ * are left out on purpose: shown on every company's Agenda they would be noise.
+ */
+export function resolveBusinessModeDates(
+  input: {
+    periodStart: string;
+    periodEnd: string;
+    country: string | null;
+    businessMode: SocialBusinessModeKey | null;
+  },
+  catalog: CommemorativeDateCatalogItem[] = COMMEMORATIVE_DATES,
+): ResolvedCommemorativeDate[] {
+  const mode = input.businessMode;
+  if (!mode) return [];
+  return resolveCommemorativeDates(
+    { ...input, businessMode: mode },
+    catalog.filter(
+      (item) =>
+        !item.holiday &&
+        item.significance !== 'national' &&
+        item.businessModes?.includes(mode),
+    ),
+  );
+}
+
+/** US federal rule: Saturday is observed on Friday, Sunday on Monday. */
+function observedWeekday(date: string): string {
+  const [year, month, day] = date.split('-').map(Number);
+  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  if (weekday === 6) return shiftDays(year, month, day, -1);
+  if (weekday === 0) return shiftDays(year, month, day, 1);
+  return date;
 }
 
 function resolveRule(rule: CommemorativeDateRule, year: number): string | null {
