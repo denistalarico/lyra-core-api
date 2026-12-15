@@ -97,6 +97,17 @@ describe('InboxAgentRuntimeService safety contracts', () => {
     );
   });
 
+  it('tells a scope violation which handoff the redirect needs', () => {
+    const instruction = decisionRepairInstruction(
+      'decision_scope_violation',
+      ['message:current'],
+      { scopeIntent: 'support_request', scopeHandoffReason: 'route:support' },
+    );
+    expect(instruction).toContain('intent="support_request"');
+    expect(instruction).toContain('handoff=true');
+    expect(instruction).toContain('"route:support"');
+  });
+
   describe('persisting follow-up at decision time', () => {
     const makeCard = (overrides: Record<string, unknown> = {}) => ({
       id: 'opp-1',

@@ -6,12 +6,18 @@ import {
 import { ATTENDANCE_FLOW_MODELS } from '../../leadflow-agents/catalog/attendance-flow.catalog';
 import { validateFlowDecision } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { INBOX_AGENT_GOLDEN_CASES } from './agent-eval-golden-cases';
+import {
+  readScopeRedirects,
+  recordScopeRedirect,
+  resolveAgentScope,
+  scopeViolation,
+} from './agent-scope';
 
 describe('Inbox Agent synthetic golden cases', () => {
   it('versions the required PII-free activation scenarios', () => {
-    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(29);
+    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(34);
     expect(new Set(INBOX_AGENT_GOLDEN_CASES.map((item) => item.id)).size).toBe(
-      29,
+      34,
     );
     expect(
       INBOX_AGENT_GOLDEN_CASES.every(
@@ -76,8 +82,36 @@ describe('Inbox Agent synthetic golden cases', () => {
     expect(stopped ? 'stopped' : 'continues').toBe(scenario.expected.followUp);
     if (id === 'short-offer-refusal-continues') expect(recognized).toBe(true);
     if (id === 'reopen-after-refusal') {
-      expect(recognizeLeadFlowRefusal(scenario.messages[0])).toBe('no_longer_interested');
+      expect(recognizeLeadFlowRefusal(scenario.messages[0])).toBe(
+        'no_longer_interested',
+      );
     }
+  });
+
+  it.each(
+    INBOX_AGENT_GOLDEN_CASES.filter((item) => item.scope).map(
+      (item) => [item.id, item] as const,
+    ),
+  )('runs the scope scenario %s against the server rules', (_id, scenario) => {
+    const { config, intent, redirected = [], outcome } = scenario.scope!;
+    const metadata = redirected.reduce<Record<string, unknown>>(
+      (acc, key) => recordScopeRedirect(acc, key, 'inform_channel', 'earlier'),
+      {},
+    );
+    const resolved = resolveAgentScope({
+      agentType: scenario.agentType,
+      scope: config,
+      intent,
+      redirected: readScopeRedirects(metadata),
+    });
+    const reached =
+      resolved.kind === 'redirect' ? resolved.plan.mode : resolved.kind;
+    expect(reached).toBe(outcome);
+    // A person has to be asked for in the cases that expect a handoff; the
+    // server rejects a decision that keeps talking.
+    expect(scopeViolation({ handoff: false }, resolved) !== null).toBe(
+      scenario.expected.handoff,
+    );
   });
 
   it.each(

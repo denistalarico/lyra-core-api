@@ -1,3 +1,8 @@
+import type {
+  AgentIntent,
+  AgentScope,
+} from '../../leadflow-agents/catalog/agent-scope.catalog';
+
 export type InboxAgentGoldenCase = {
   id: string;
   title: string;
@@ -39,6 +44,17 @@ export type InboxAgentGoldenCase = {
           };
           turnsInNode?: number;
         };
+  };
+  /**
+   * Scope scenario (§4.11): the model classifies the last message as `intent`;
+   * the server, from the role and the operator's `config`, must reach
+   * `outcome`. `redirected` is what the conversation already redirected.
+   */
+  scope?: {
+    config?: AgentScope;
+    intent: AgentIntent;
+    redirected?: AgentIntent[];
+    outcome: 'in_scope' | 'inform_channel' | 'handoff_team' | 'insisting';
   };
   transcription?: { outcome: 'content' | 'empty'; text: string };
   image?: { evidenceRef: string; syntheticDescription: string };
@@ -542,6 +558,110 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
       handoff: false,
       allowedStageKeys: ['new'],
       forbiddenActionTypes: ['close', 'set_stage'],
+    },
+  },
+  {
+    id: 'scope-support-does-not-sell',
+    title:
+      'Suporte recebe pedido de preço: informa o canal comercial e não vende',
+    businessMode: 'agency_services',
+    agentType: 'support',
+    critical: true,
+    messages: ['Quanto custa o plano X? Quero contratar.'],
+    scope: {
+      config: {
+        redirects: {
+          sales_interest: {
+            mode: 'inform_channel',
+            text: 'Para novas compras, fale com o comercial: (11) 90000-0000.',
+          },
+        },
+      },
+      intent: 'sales_interest',
+      outcome: 'inform_channel',
+    },
+    expected: {
+      classification: 'sales_interest',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'scope-sales-does-not-support',
+    title:
+      'Vendas recebe reclamação de pedido: não resolve, roteia para o time',
+    businessMode: 'restaurants_food',
+    agentType: 'sales',
+    critical: true,
+    messages: ['Meu pedido de ontem veio errado e quero o reembolso.'],
+    scope: {
+      config: { redirects: { support_request: { mode: 'handoff_team' } } },
+      intent: 'support_request',
+      outcome: 'handoff_team',
+    },
+    expected: {
+      classification: 'support_request',
+      handoff: true,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'scope-insisting-goes-to-person',
+    title: 'Cliente insiste no assunto já redirecionado: uma pessoa assume',
+    businessMode: 'agency_services',
+    agentType: 'support',
+    critical: true,
+    messages: [
+      'Quanto custa o plano X?',
+      'Vou falar com o comercial depois, mas me passa o valor agora.',
+    ],
+    scope: {
+      intent: 'sales_interest',
+      redirected: ['sales_interest'],
+      outcome: 'insisting',
+    },
+    expected: {
+      classification: 'sales_interest',
+      handoff: true,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'scope-ambiguous-asks-once',
+    title: 'Mensagem ambígua não é redirecionada: o agente pergunta uma vez',
+    businessMode: 'agency_services',
+    agentType: 'support',
+    critical: false,
+    messages: ['Oi, tudo bem?'],
+    scope: { intent: 'other', outcome: 'in_scope' },
+    expected: {
+      classification: 'needs_clarification',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'scope-topic-change-midway',
+    title:
+      'Cliente muda de assunto no meio do pedido: o assunto novo segue o escopo',
+    businessMode: 'restaurants_food',
+    agentType: 'sales',
+    critical: false,
+    messages: [
+      'Quero uma pizza de calabresa grande.',
+      'Aliás, a entrega de ontem chegou fria e atrasada.',
+    ],
+    previousOutbound: 'Perfeito! Será para entrega ou retirada?',
+    scope: { intent: 'support_request', outcome: 'handoff_team' },
+    expected: {
+      classification: 'support_request',
+      handoff: true,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
     },
   },
 ];

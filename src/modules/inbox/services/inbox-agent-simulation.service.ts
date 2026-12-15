@@ -28,6 +28,13 @@ import {
 } from '../runtime/agent-decision-v1.service';
 import { agentPromptProfileFrom } from '../runtime/agent-prompt-profile';
 import {
+  applyScopeOutcome,
+  forceScopeHandoff,
+  resolveAgentScope,
+  type ScopeRedirects,
+} from '../runtime/agent-scope';
+import { isAgentIntent } from '../../leadflow-agents/catalog/agent-scope.catalog';
+import {
   ConversationPlaybookDecisionError,
   ConversationPlaybookStateService,
   knownFlowFieldsFrom,
@@ -188,6 +195,15 @@ export class InboxAgentSimulationService {
     const priorAgentReplies = messages.filter(
       (message) => message.senderType === 'agent',
     ).length;
+    const agentScope = configuredProfile.attendance?.scope;
+    const scopeRedirected: ScopeRedirects = Object.fromEntries(
+      (dto.scopeRedirected ?? [])
+        .filter(isAgentIntent)
+        .map((intent) => [
+          intent,
+          { mode: 'handoff_team', at: 'simulation', decisionId: 'simulation' },
+        ]),
+    );
     const ownership = { state: 'ai_active', version: 1 };
     const contact = { id: null, displayName: leadName };
     const prompt = this.promptBuilder.build({
@@ -212,7 +228,10 @@ export class InboxAgentSimulationService {
       firstAgentReply: priorAgentReplies === 0,
       appointmentHandoffMode:
         rolePolicy.appointmentHandoff && isAppointmentHandoffMode(template),
-      conversationProgress: { canonicalFacts },
+      conversationProgress: {
+        canonicalFacts,
+        scopeRedirects: Object.keys(scopeRedirected),
+      },
       flowState: attendanceFlow ? sentState : null,
       knownFields: knownFlowFieldsFrom(previous, canonicalFacts),
       agent: agentProfile,
@@ -263,6 +282,7 @@ export class InboxAgentSimulationService {
     let decision: AgentDecisionV1 | null = null;
     let repairReason: string | null = null;
     let repairDetails: ConversationPlaybookDecisionErrorDetails = {};
+    let scopeForced = false;
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         result = await this.provider.decide({
@@ -318,6 +338,15 @@ export class InboxAgentSimulationService {
               playbook,
               canonicalFacts,
             });
+          this.playbookState.assertScopeDecision({
+            decision: result.decision,
+            outcome: resolveAgentScope({
+              agentType: agent.type,
+              scope: agentScope,
+              intent: result.decision.intent,
+              redirected: scopeRedirected,
+            }),
+          });
           decision = result.decision;
           attempts.push({ attempt, outcome: 'valid' });
           break;
@@ -332,6 +361,19 @@ export class InboxAgentSimulationService {
             error instanceof ConversationPlaybookDecisionError
               ? error.details
               : {};
+          // Same last resort as the live runtime: a person takes over.
+          if (
+            attempt === 1 &&
+            reason === 'decision_scope_violation' &&
+            result
+          ) {
+            decision = forceScopeHandoff(
+              result.decision as AgentDecisionV1,
+              'scope_violation',
+            );
+            scopeForced = true;
+            attempts.push({ attempt, outcome: 'forced_handoff', reason });
+          }
         }
       }
     } catch (error) {
@@ -343,6 +385,21 @@ export class InboxAgentSimulationService {
       throw error;
     }
 
+    const modelReply = decision?.reply ?? null;
+    const scopeOutcome = resolveAgentScope({
+      agentType: agent.type,
+      scope: agentScope,
+      intent: decision?.intent,
+      redirected: scopeRedirected,
+    });
+    if (decision && !scopeForced)
+      decision = applyScopeOutcome(
+        decision,
+        scopeOutcome,
+        attendanceFlow && sentState
+          ? { node_id: sentState.nodeId, transition: 'stay', branch_id: null }
+          : null,
+      );
     const actionPlan = decision
       ? await this.actionPlanner.plan({
           tenantId: ctx.tenantId,
@@ -392,6 +449,25 @@ export class InboxAgentSimulationService {
             },
           }
         : {}),
+      scope: {
+        intent: decision?.intent ?? null,
+        outcome: scopeForced ? 'forced_handoff' : scopeOutcome.kind,
+        ...(scopeOutcome.kind === 'redirect'
+          ? { mode: scopeOutcome.plan.mode }
+          : {}),
+        // The reply the model wrote, when the server replaced it.
+        ...(decision && modelReply !== decision.reply ? { modelReply } : {}),
+        // Send this back as `scopeRedirected` to continue the conversation.
+        redirected:
+          scopeOutcome.kind === 'in_scope'
+            ? Object.keys(scopeRedirected)
+            : [
+                ...new Set([
+                  ...Object.keys(scopeRedirected),
+                  scopeOutcome.intent,
+                ]),
+              ],
+      },
       provider: result?.provider ?? null,
       model: result?.model ?? null,
       usage: result?.usage ?? null,

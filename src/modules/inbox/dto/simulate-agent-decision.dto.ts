@@ -1,4 +1,5 @@
 import { Type } from 'class-transformer';
+import { AGENT_INTENTS } from '../../leadflow-agents/catalog/agent-scope.catalog';
 import {
   ArrayMaxSize,
   ArrayMinSize,
@@ -82,6 +83,17 @@ export class SimulateAgentDecisionDto {
   @ValidateNested()
   @Type(() => SimulatedFlowStateDto)
   flowState?: SimulatedFlowStateDto;
+
+  /**
+   * Subjects the simulated conversation already redirected (the previous
+   * response's `scope.redirected`): a second request on one of them goes to a
+   * person instead of being redirected again.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(5)
+  @IsIn(AGENT_INTENTS, { each: true })
+  scopeRedirected?: string[];
 
   /** Compile and return the prompt without calling the model (no cost). */
   @IsOptional()

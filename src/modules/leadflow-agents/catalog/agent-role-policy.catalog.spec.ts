@@ -47,6 +47,27 @@ describe('agent role policy', () => {
     }
   });
 
+  it('keeps support out of sales and sales out of support (§4.11)', () => {
+    const support = AGENT_ROLE_POLICIES[LeadFlowAgentType.Support].scope;
+    const sales = AGENT_ROLE_POLICIES[LeadFlowAgentType.Sales].scope;
+    expect(support.handles).not.toContain('sales_interest');
+    expect(support.handles).toEqual(
+      expect.arrayContaining(['support_request', 'information', 'other']),
+    );
+    expect(sales.handles).not.toContain('support_request');
+    expect(sales.handles).toEqual(
+      expect.arrayContaining(['sales_interest', 'information', 'other']),
+    );
+    expect(
+      AGENT_ROLE_POLICIES[LeadFlowAgentType.Qualifier].scope.handles,
+    ).toEqual(sales.handles);
+  });
+
+  it('gives every role a scope that handles the social conversation', () => {
+    for (const role of Object.values(AGENT_ROLE_POLICIES))
+      expect(role.scope.handles).toContain('other');
+  });
+
   it('falls back to the permissive custom policy for an unknown type', () => {
     const resolved = resolveAgentRolePolicy('made_up_type');
     expect(resolved.type).toBe(LeadFlowAgentType.Custom);

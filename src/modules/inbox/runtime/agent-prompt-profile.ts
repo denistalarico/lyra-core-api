@@ -19,6 +19,11 @@ import {
   type KnownFlowFields,
 } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { resolveAgentRolePolicy } from '../../leadflow-agents/catalog/agent-role-policy.catalog';
+import {
+  AGENT_INTENTS,
+  AGENT_INTENT_SPEC,
+} from '../../leadflow-agents/catalog/agent-scope.catalog';
+import { handledIntents, scopeRedirectPlans } from './agent-scope';
 
 /**
  * What the decision prompt needs to know about the acting agent.
@@ -158,6 +163,7 @@ export function compileAgentRoleLayer(
   );
   const audience = AUDIENCE[String(behavior.serviceAudience)];
   if (audience) lines.push(audience);
+  lines.push(...scopeLines(profile));
   const handoffWhen = (profile.attendance?.handoffWhen ?? []).map(
     (key) => AGENT_HANDOFF_WHEN[key],
   );
@@ -173,6 +179,34 @@ export function compileAgentRoleLayer(
     lines.push(...safety.map((item) => `- ${item}`));
   }
   return lines.join('\n');
+}
+
+/**
+ * The role's scope (§4.11), from the catalog only. What the operator wrote as
+ * the channel text never appears here: the server sends it, so the trusted
+ * layer stays free of typed text. Empty for a role that handles everything.
+ */
+function scopeLines(profile: AgentPromptProfile): string[] {
+  const scope = profile.attendance?.scope;
+  const plans = scopeRedirectPlans(profile.type, scope);
+  if (!plans.length) return [];
+  const handled = handledIntents(profile.type, scope);
+  const own = AGENT_INTENTS.filter(
+    (intent) => handled.has(intent) && intent !== 'other',
+  ).map((intent) => `${intent} (${AGENT_INTENT_SPEC[intent].label})`);
+  const neutral =
+    'recommended_cta, stage_transition, service e follow-ups nulos';
+  return [
+    `Escopo: você atende ${own.join(', ')} e a conversa social (other).`,
+    'Fora do seu escopo, não atenda, não venda, não resolva e não prometa nada sobre o assunto:',
+    ...plans.map(({ intent, plan }) => {
+      const head = `- ${intent} (${AGENT_INTENT_SPEC[intent].description}): intent="${intent}"`;
+      return plan.mode === 'inform_channel'
+        ? `${head}, handoff=false, ${neutral}; escreva só uma frase curta de encaminhamento, que o servidor troca pelo contato oficial cadastrado.`
+        : `${head}, handoff=true, handoff_reason="${plan.reason}", ${neutral}; a reply só avisa que uma pessoa da equipe continuará neste mesmo canal.`;
+    }),
+    'Se o contato insistir no mesmo assunto depois de encaminhado (conversationContext.playbookProgress.scopeRedirects lista o que já foi encaminhado), chame uma pessoa: handoff=true, handoff_reason="scope_insisting".',
+  ];
 }
 
 function introductionRule(policy: unknown, firstAgentReply: boolean): string {

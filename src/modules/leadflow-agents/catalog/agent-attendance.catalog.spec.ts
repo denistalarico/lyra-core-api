@@ -63,6 +63,80 @@ describe('normalizeAgentAttendance', () => {
     expect(readAgentAttendance({ instructions: 'x'.repeat(1501) })).toBeNull();
   });
 
+  describe('scope ("Fora do meu assunto")', () => {
+    it('keeps only known subjects, the two modes and a bounded channel text', () => {
+      expect(
+        normalizeAgentAttendance({
+          scope: {
+            redirects: {
+              sales_interest: {
+                mode: 'inform_channel',
+                text: '  Fale com o comercial: (11) 90000-0000  ',
+              },
+              support_request: { mode: 'handoff_team', text: 'ignorado' },
+              other: { mode: 'handoff_team' },
+              invented: { mode: 'handoff_team' },
+            },
+            extra: true,
+          },
+        }),
+      ).toEqual({
+        version: 2,
+        scope: {
+          redirects: {
+            sales_interest: {
+              mode: 'inform_channel',
+              text: 'Fale com o comercial: (11) 90000-0000',
+            },
+            support_request: { mode: 'handoff_team' },
+          },
+        },
+      });
+    });
+
+    it('accepts an inform_channel without text so the screen can warn', () => {
+      expect(
+        normalizeAgentAttendance({
+          scope: { redirects: { sales_interest: { mode: 'inform_channel' } } },
+        })?.scope,
+      ).toEqual({ redirects: { sales_interest: { mode: 'inform_channel' } } });
+    });
+
+    it('stores a custom agent’s subjects and drops an empty scope', () => {
+      expect(
+        normalizeAgentAttendance({
+          scope: { handles: ['sales_interest', 'sales_interest', 'other'] },
+        })?.scope,
+      ).toEqual({ handles: ['sales_interest', 'other'] });
+      expect(normalizeAgentAttendance({ scope: {} })).toBeUndefined();
+      expect(normalizeAgentAttendance({ scope: null })).toBeUndefined();
+    });
+
+    it('refuses an unknown mode or subject, an empty list and a long text', () => {
+      const invalid = (scope: unknown) =>
+        expect(() => normalizeAgentAttendance({ scope })).toThrow(
+          AgentAttendanceInvalidError,
+        );
+      invalid('texto');
+      invalid({ handles: ['invented'] });
+      invalid({ handles: ['other'] });
+      invalid({ handles: [] });
+      invalid({ redirects: { sales_interest: { mode: 'ignore' } } });
+      invalid({ redirects: { sales_interest: 'inform_channel' } });
+      invalid({
+        redirects: {
+          sales_interest: { mode: 'inform_channel', text: 'x'.repeat(301) },
+        },
+      });
+    });
+
+    it('keeps the flow when only the scope is broken in stored data', () => {
+      expect(
+        readAgentAttendance({ instructions: 'ok', scope: { handles: [] } }),
+      ).toEqual({ version: 1, instructions: 'ok' });
+    });
+  });
+
   it('builds ASCII snake_case keys accepted as CRM targets', () => {
     expect(attendanceFieldKey('Forma de pagamento (troco?)')).toBe(
       'forma_de_pagamento_troco',

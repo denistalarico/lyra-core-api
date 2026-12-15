@@ -1,3 +1,5 @@
+import type { AgentIntent } from '../../leadflow-agents/catalog/agent-scope.catalog';
+
 export type InboxProviderUsage = {
   inputTokens?: number;
   cachedInputTokens?: number;
@@ -128,6 +130,13 @@ export type AgentDecisionV1 = {
    * only a legal move from the stored state (`attendance-flow.graph.ts`).
    */
   flow?: AgentDecisionFlow | null;
+  /**
+   * The subject of the contact's last request, classified from a closed list.
+   * The server compares it with what the agent's role handles (§4.11). Absent
+   * on decisions stored before it existed and on the supervised mock: the
+   * scope rule does not apply to what was not classified.
+   */
+  intent?: AgentIntent | null;
   proposed_actions: Array<{
     type:
       | 'set_stage'

@@ -8,10 +8,19 @@
  * `service.handoffRules`), which still reaches the model as company data.
  *
  * Version 2 adds `mode` and `flow` (the visual "Fluxo de atendimento", see
- * `attendance-flow.catalog.ts`). It reads as v1 everywhere else: an agent
- * without them is `mode: 'text'`, and both modes persist so switching never
- * erases the other.
+ * `attendance-flow.catalog.ts`) and `scope` ("Fora do meu assunto", see
+ * `agent-scope.catalog.ts`). It reads as v1 everywhere else: an agent without
+ * them is `mode: 'text'`, and both modes persist so switching never erases the
+ * other.
  */
+import {
+  AGENT_REDIRECT_MODES,
+  AGENT_SCOPE_LIMITS,
+  isAgentIntent,
+  type AgentRedirectMode,
+  type AgentScope,
+  type AgentScopeRedirect,
+} from './agent-scope.catalog';
 import {
   ATTENDANCE_FLOW_LIMITS,
   ATTENDANCE_STEP_TYPES,
@@ -39,6 +48,8 @@ export type AgentAttendance = {
   /** Absent = `text`. Only `flow` makes the runtime walk `flow`. */
   mode?: AgentAttendanceMode;
   flow?: AttendanceFlow;
+  /** How the subjects outside the agent's role are redirected. */
+  scope?: AgentScope;
   successDefinition?: string;
   cta?: string;
   essentialInfo?: AgentAttendanceEssentialInfo[];
@@ -185,9 +196,74 @@ export function normalizeAgentAttendance(
       throw new AgentAttendanceInvalidError('mode flow needs a valid flow.');
     result.mode = input.mode;
   }
-  if (result.flow || result.mode) result.version = 2;
+  if (input.scope !== undefined && input.scope !== null) {
+    const scope = normalizeAgentScope(input.scope);
+    if (scope) result.scope = scope;
+  }
+  if (result.flow || result.mode || result.scope) result.version = 2;
 
   return Object.keys(result).length > 1 ? result : undefined;
+}
+
+/**
+ * Validates the "Fora do meu assunto" settings: only known subjects, only the
+ * two redirect modes, and a bounded text that only `inform_channel` keeps. An
+ * object with nothing left is stored as absent.
+ */
+export function normalizeAgentScope(value: unknown): AgentScope | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new AgentAttendanceInvalidError('scope must be an object.');
+  const input = value as Record<string, unknown>;
+  const scope: AgentScope = {};
+  if (input.handles !== undefined && input.handles !== null) {
+    if (!Array.isArray(input.handles))
+      throw new AgentAttendanceInvalidError('scope.handles must be a list.');
+    const handles = [...new Set(input.handles)];
+    if (!handles.every(isAgentIntent))
+      throw new AgentAttendanceInvalidError(
+        'scope.handles has an unknown subject.',
+      );
+    if (!handles.some((intent) => intent !== 'other'))
+      throw new AgentAttendanceInvalidError(
+        'scope.handles needs at least one subject.',
+      );
+    scope.handles = handles;
+  }
+  if (input.redirects !== undefined && input.redirects !== null) {
+    if (typeof input.redirects !== 'object' || Array.isArray(input.redirects))
+      throw new AgentAttendanceInvalidError(
+        'scope.redirects must be an object.',
+      );
+    const redirects: NonNullable<AgentScope['redirects']> = {};
+    for (const [intent, raw] of Object.entries(input.redirects)) {
+      // `other` is always handled, so it has nothing to redirect.
+      if (!isAgentIntent(intent) || intent === 'other') continue;
+      const item =
+        raw && typeof raw === 'object' && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : null;
+      if (!item)
+        throw new AgentAttendanceInvalidError(
+          `scope.redirects.${intent} must be an object.`,
+        );
+      if (!AGENT_REDIRECT_MODES.includes(item.mode as AgentRedirectMode))
+        throw new AgentAttendanceInvalidError(
+          `scope.redirects.${intent}.mode is invalid.`,
+        );
+      const redirect: AgentScopeRedirect = {
+        mode: item.mode as AgentRedirectMode,
+      };
+      const text = boundedText(
+        item.text,
+        AGENT_SCOPE_LIMITS.channelText,
+        `scope.redirects.${intent}.text`,
+      );
+      if (text && redirect.mode === 'inform_channel') redirect.text = text;
+      redirects[intent] = redirect;
+    }
+    if (Object.keys(redirects).length) scope.redirects = redirects;
+  }
+  return Object.keys(scope).length ? scope : undefined;
 }
 
 /**
@@ -203,6 +279,7 @@ export function readAgentAttendance(value: unknown): AgentAttendance | null {
     const rest = { ...(value as Record<string, unknown>) };
     delete rest.flow;
     delete rest.mode;
+    delete rest.scope;
     try {
       return normalizeAgentAttendance(rest) ?? null;
     } catch {

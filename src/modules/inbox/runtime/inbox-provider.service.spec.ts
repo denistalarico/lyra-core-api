@@ -397,6 +397,44 @@ describe('InboxProviderService', () => {
     },
   );
 
+  it('asks for the subject of the request as a closed list', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { content: JSON.stringify(validDecision()) },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+      ),
+    );
+    await liveDecisionProvider().decide(decisionInput());
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    const schema = (
+      JSON.parse(init.body as string) as {
+        response_format: {
+          json_schema: {
+            schema: {
+              required: string[];
+              properties: { intent: { enum: string[] } };
+            };
+          };
+        };
+      }
+    ).response_format.json_schema.schema;
+    expect(schema.required).toContain('intent');
+    expect(schema.properties.intent.enum).toEqual([
+      'sales_interest',
+      'support_request',
+      'order_or_reservation_status',
+      'information',
+      'other',
+    ]);
+  });
+
   it('closes the flow field to the ids of the agent flow, and to null without one', async () => {
     const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(() =>
       Promise.resolve(

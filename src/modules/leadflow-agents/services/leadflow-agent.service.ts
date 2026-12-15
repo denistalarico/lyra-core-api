@@ -521,10 +521,11 @@ export class LeadFlowAgentService {
       (!this.isRecord(input) ||
         input.flow !== undefined ||
         input.mode !== undefined ||
+        input.scope !== undefined ||
         (this.isRecord(previous) && previous.mode === 'flow'))
     ) {
       throw new ForbiddenException(
-        'Somente o proprietário da empresa pode editar o fluxo.',
+        'Somente o proprietário da empresa pode editar o fluxo e o escopo do atendimento.',
       );
     }
   }
@@ -537,7 +538,9 @@ export class LeadFlowAgentService {
     if (!this.isRecord(previous) || !this.isRecord(input)) return;
     const mode = input.mode === undefined ? previous.mode : undefined;
     const flow = input.flow === undefined ? previous.flow : undefined;
-    if (mode === undefined && flow === undefined) return;
+    // A screen that does not know the scope must not erase it by omission.
+    const scope = input.scope === undefined ? previous.scope : undefined;
+    if (mode === undefined && flow === undefined && scope === undefined) return;
     if (mode === 'flow' && input.flow === null) {
       throw new BadRequestException(
         'Escolha Instruções antes de remover o fluxo.',
@@ -549,6 +552,7 @@ export class LeadFlowAgentService {
       version: 2,
       ...(mode === undefined ? {} : { mode }),
       ...(flow === undefined ? {} : { flow }),
+      ...(scope === undefined ? {} : { scope }),
     };
   }
 

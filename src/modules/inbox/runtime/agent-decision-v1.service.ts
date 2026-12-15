@@ -15,6 +15,11 @@ import {
   compileAgentRoleLayer,
   type AgentPromptProfile,
 } from './agent-prompt-profile';
+import {
+  AGENT_INTENTS,
+  AGENT_INTENT_SPEC,
+  isAgentIntent,
+} from '../../leadflow-agents/catalog/agent-scope.catalog';
 import type { AttendanceFlowState } from '../../leadflow-agents/catalog/attendance-flow.catalog';
 import type { KnownFlowFields } from '../../leadflow-agents/catalog/attendance-flow.graph';
 
@@ -154,6 +159,12 @@ export class AgentDecisionV1Service {
       throw new Error('decision_schema_invalid_stage_transition');
     if (item.flow !== undefined && item.flow !== null && !validFlow(item.flow))
       throw new Error('decision_schema_invalid_flow');
+    if (
+      item.intent !== undefined &&
+      item.intent !== null &&
+      !isAgentIntent(item.intent)
+    )
+      throw new Error('decision_schema_invalid_intent');
   }
 
   assertEvidenceRefs(decision: AgentDecisionV1, allowedRefs: string[]): void {
@@ -171,7 +182,7 @@ export class AgentDecisionV1Service {
 
 @Injectable()
 export class AgentDecisionPromptBuilder {
-  readonly version = 'leadflow-prompt-compiler-v8';
+  readonly version = 'leadflow-prompt-compiler-v9';
   readonly budgetCharacters = 24_000;
 
   build(input: {
@@ -236,6 +247,8 @@ export class AgentDecisionPromptBuilder {
       'Quando agent_operator trouxer um fluxo de atendimento, preencha sempre o campo flow com um dos movimentos permitidos ali e conduza somente a etapa em flow.node_id. Nunca invente etapa, ramo ou transição; sem fluxo, flow deve ser null.',
       'Com fluxo, handoff=true somente com flow.transition="handoff" (e o inverso). Não afirme na conversa que a etapa mudou nem cite o fluxo ao contato.',
       'Em handoff, informe apenas que uma pessoa da equipe continuará por este mesmo canal.',
+      `Preencha sempre intent com o assunto principal do contato na última mensagem, usando exatamente um destes valores: ${AGENT_INTENTS.map((key) => `${key} (${AGENT_INTENT_SPEC[key].description})`).join('; ')}. Se a mensagem for ambígua, use other e faça uma única pergunta para entender o que o contato precisa.`,
+      'Siga o Escopo de agent_role: o assunto que não é do seu papel você não atende, não vende e não resolve, mesmo que o contexto da empresa tenha a resposta. Nunca ofereça preço, plano ou compra em suporte, nem diagnóstico, garantia ou reembolso em vendas.',
       ...(input.appointmentHandoffMode
         ? [
             'Este Business Mode atende agendamentos de diagnóstico, orçamento ou reunião, e o papel deste agente encaminha agendamentos. Quando o lead confirmar interesse em agendar, proponha handoff=true imediatamente, com handoff_reason curto e não vazio.',
@@ -252,7 +265,7 @@ export class AgentDecisionPromptBuilder {
     ].join('\n');
     const platformLayer = this.layer(
       'platform_policy',
-      'platform-system-policy-v13',
+      'platform-system-policy-v14',
       'trusted',
       platformPolicy,
     );

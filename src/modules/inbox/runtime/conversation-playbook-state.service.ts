@@ -12,6 +12,7 @@ import {
   type KnownFlowFields,
 } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import type { ConversationPlaybook } from '../../leadflow-settings/types/conversation-playbook.types';
+import { scopeViolation, type ScopeOutcome } from './agent-scope';
 import type { AgentDecisionV1 } from './inbox-runtime.contracts';
 
 export const PLAYBOOK_PROGRESS_METADATA_KEY = 'leadflowPlaybookProgress';
@@ -64,7 +65,8 @@ export type ConversationPlaybookDecisionErrorCode =
   | 'decision_flow_invalid_node'
   | 'decision_flow_invalid_transition'
   | 'decision_flow_invalid_branch'
-  | 'decision_flow_stuck';
+  | 'decision_flow_stuck'
+  | 'decision_scope_violation';
 
 /**
  * Safe diagnostic context for repairing a rejected decision. It intentionally
@@ -89,6 +91,8 @@ export type ConversationPlaybookDecisionErrorDetails = {
   allowedBranchIds?: string[];
   turnsInNode?: number;
   maxTurnsInNode?: number;
+  scopeIntent?: string;
+  scopeHandoffReason?: string;
 };
 
 export class ConversationPlaybookDecisionError extends Error {
@@ -210,6 +214,23 @@ export class ConversationPlaybookStateService {
           maxTurnsInNode: ATTENDANCE_FLOW_LIMITS.maxTurnsInNode,
         });
     }
+  }
+
+  /**
+   * The scope rule (§4.11): a subject the role does not handle is redirected,
+   * and a redirect that needs a person must come with the handoff. Runs for
+   * every agent, with or without a playbook.
+   */
+  assertScopeDecision(input: {
+    decision: AgentDecisionV1;
+    outcome: ScopeOutcome;
+  }) {
+    const violation = scopeViolation(input.decision, input.outcome);
+    if (!violation) return;
+    rejectDecision(violation.code, {
+      scopeIntent: violation.intent,
+      scopeHandoffReason: violation.handoffReason,
+    });
   }
 
   assertDecision(input: {

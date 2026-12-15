@@ -85,6 +85,26 @@ describe('AgentDecision v1 schema and policy', () => {
     ).toThrow('decision_schema_invalid');
   });
 
+  it('reads the intent as a closed subject, tolerating decisions without it', () => {
+    const schema = new AgentDecisionV1Service();
+    for (const intent of [
+      undefined,
+      null,
+      'sales_interest',
+      'support_request',
+      'order_or_reservation_status',
+      'information',
+      'other',
+    ])
+      expect(() => schema.assert({ ...validDecision, intent })).not.toThrow();
+    expect(() =>
+      schema.assert({ ...validDecision, intent: 'complaint' }),
+    ).toThrow('decision_schema_invalid_intent');
+    expect(() => schema.assert({ ...validDecision, intent: 3 })).toThrow(
+      'decision_schema_invalid_intent',
+    );
+  });
+
   it('keeps lead prompt injection inside an explicitly untrusted data boundary', () => {
     const prompt = new AgentDecisionPromptBuilder().build({
       businessMode: 'services',

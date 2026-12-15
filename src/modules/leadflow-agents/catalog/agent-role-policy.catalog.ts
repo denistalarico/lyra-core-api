@@ -1,4 +1,9 @@
 import { LeadFlowAgentType } from '../enums/leadflow-agent-type.enum';
+import {
+  AGENT_INTENTS,
+  type AgentIntent,
+  type AgentRedirectMode,
+} from './agent-scope.catalog';
 
 /**
  * The commercial actions an agent decision may resolve to.
@@ -48,6 +53,24 @@ export interface AgentRolePolicy {
    * quote, meeting); a support or order-taking agent answers instead.
    */
   appointmentHandoff: boolean;
+  /** Which subjects the role handles and what happens to the others. */
+  scope: AgentRoleScope;
+}
+
+/**
+ * The subject matrix of a role (§4.11): support does not sell, sales does not
+ * provide support. Trusted catalog data, not editable by the operator; the
+ * operator only chooses how the subjects outside it are redirected.
+ */
+export interface AgentRoleScope {
+  /** Subjects the role answers. `other` is always among them. */
+  handles: readonly AgentIntent[];
+  /**
+   * How a subject outside `handles` is redirected until the operator chooses.
+   * `inform_channel` needs the company's text; without it the runtime falls
+   * back to a person, never to silence.
+   */
+  defaultRedirect: AgentRedirectMode;
 }
 
 export interface AgentConversationStyle {
@@ -89,6 +112,7 @@ function policy(
     style: AgentConversationStyle;
     cta: AgentCtaPolicy;
     appointmentHandoff: boolean;
+    scope: AgentRoleScope;
   },
 ): AgentRolePolicy {
   const allowedDecisionActions = [
@@ -104,8 +128,14 @@ function policy(
     conversationStyle: conversation.style,
     ctaPolicy: conversation.cta,
     appointmentHandoff: conversation.appointmentHandoff,
+    scope: conversation.scope,
   };
 }
+
+const SALES_SCOPE: AgentRoleScope = {
+  handles: ['sales_interest', 'information', 'other'],
+  defaultRedirect: 'inform_channel',
+};
 
 export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
   [LeadFlowAgentType.Reception]: policy(
@@ -126,6 +156,10 @@ export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
           'não é obrigatório apresentar CTA; quando a intenção estiver clara, ofereça o próximo passo ou proponha handoff.',
       },
       appointmentHandoff: true,
+      scope: {
+        handles: ['information', 'other'],
+        defaultRedirect: 'handoff_team',
+      },
     },
   ),
   [LeadFlowAgentType.Qualifier]: policy(
@@ -146,6 +180,7 @@ export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
           'quando houver contexto mínimo, apresente um CTA concreto sem prolongar a conversa para coletar campos opcionais.',
       },
       appointmentHandoff: true,
+      scope: SALES_SCOPE,
     },
   ),
   [LeadFlowAgentType.Scheduler]: policy(
@@ -166,6 +201,15 @@ export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
           'convide para agendar assim que houver contexto mínimo; não prolongue a conversa.',
       },
       appointmentHandoff: true,
+      scope: {
+        handles: [
+          'sales_interest',
+          'order_or_reservation_status',
+          'information',
+          'other',
+        ],
+        defaultRedirect: 'inform_channel',
+      },
     },
   ),
   [LeadFlowAgentType.Sales]: policy(
@@ -186,6 +230,7 @@ export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
           'com contexto mínimo e as objeções tratadas, apresente um CTA concreto de avanço ou fechamento.',
       },
       appointmentHandoff: true,
+      scope: SALES_SCOPE,
     },
   ),
   [LeadFlowAgentType.Support]: policy(
@@ -206,6 +251,15 @@ export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
           'não ofereça CTA comercial por iniciativa própria; o objetivo é resolver. Se não conseguir resolver depois de duas tentativas, proponha handoff.',
       },
       appointmentHandoff: false,
+      scope: {
+        handles: [
+          'support_request',
+          'order_or_reservation_status',
+          'information',
+          'other',
+        ],
+        defaultRedirect: 'inform_channel',
+      },
     },
   ),
   // Operator-facing name is "Receber pedidos"; the enum keeps `concierge` so no
@@ -228,6 +282,15 @@ export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
           'não force CTA; depois que o cliente confirmar o resumo, proponha handoff para a equipe dar sequência, sem prometer prazo que não esteja no contexto.',
       },
       appointmentHandoff: false,
+      scope: {
+        handles: [
+          'sales_interest',
+          'order_or_reservation_status',
+          'information',
+          'other',
+        ],
+        defaultRedirect: 'inform_channel',
+      },
     },
   ),
   // A custom agent has no fixed archetype; it is developer-configured, so the
@@ -251,6 +314,7 @@ export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
           'quando houver contexto mínimo, apresente um CTA concreto sem prolongar a conversa.',
       },
       appointmentHandoff: true,
+      scope: { handles: AGENT_INTENTS, defaultRedirect: 'handoff_team' },
     },
   ),
 };

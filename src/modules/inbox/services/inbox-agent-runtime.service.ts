@@ -62,6 +62,14 @@ import {
 import { resolveFlowState } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { readFormsAddonEnabled } from '../../forms/forms-addon.state';
 import { agentPromptProfileFrom } from '../runtime/agent-prompt-profile';
+import {
+  applyScopeOutcome,
+  forceScopeHandoff,
+  readScopeRedirects,
+  recordScopeRedirect,
+  resolveAgentScope,
+  type ScopeOutcome,
+} from '../runtime/agent-scope';
 import { InboxAgentDecisionEntity } from '../entities/inbox-agent-decision.entity';
 import type { InboxAgentDecisionReviewOutcome } from '../entities/inbox-agent-decision.entity';
 import { InboxChannelEntity } from '../entities/inbox-channel.entity';
@@ -226,6 +234,11 @@ export function decisionRepairInstruction(
     case 'decision_flow_stuck':
       instruction.push(
         `REPAIR_RULE: a etapa atual já teve ${playbookDetails.turnsInNode ?? 0} respostas (limite ${playbookDetails.maxTurnsInNode ?? 4}) sem avançar. Não fique nela: avance se o contato já deu o que ela pede, ou chame uma pessoa (handoff=true, handoff_reason="flow_stuck", flow.transition "handoff").`,
+      );
+      break;
+    case 'decision_scope_violation':
+      instruction.push(
+        `REPAIR_RULE: o assunto desta mensagem (intent="${playbookDetails.scopeIntent ?? ''}") não é do seu papel e precisa de uma pessoa. Devolva handoff=true com handoff_reason=${JSON.stringify(playbookDetails.scopeHandoffReason ?? 'scope_violation')}, sem recommended_cta, etapa, serviço nem follow-ups, e uma reply que apenas avise que uma pessoa da equipe continuará neste mesmo canal, sem tratar do assunto. Com fluxo, use flow.transition "handoff".`,
       );
       break;
     default:
@@ -653,6 +666,8 @@ export class InboxAgentRuntimeService {
         agent.type,
         Boolean(stageTransitionCatalog?.capabilities.canProposeStageTransition),
       );
+      const agentScope = configuredProfile.attendance?.scope;
+      const scopeRedirected = readScopeRedirects(conversation.metadata);
       const projectedEvidence = projectConversationEvidence(
         orderedMessages,
         media,
@@ -732,6 +747,7 @@ export class InboxAgentRuntimeService {
         conversationProgress: {
           ...(currentProgress ?? {}),
           canonicalFacts,
+          scopeRedirects: Object.keys(scopeRedirected),
         },
         flowState,
         knownFields: knownFlowFieldsFrom(currentProgress, canonicalFacts),
@@ -750,6 +766,7 @@ export class InboxAgentRuntimeService {
       let proposal: AgentDecisionV1 | null = null;
       let repairReason: string | null = null;
       let repairPlaybookDetails: ConversationPlaybookDecisionErrorDetails = {};
+      let scopeForced = false;
       const allowedEvidenceRefs = [
         ...messageProjection.map((item) => item.evidenceRef),
         ...transcriptionProjection
@@ -837,6 +854,15 @@ export class InboxAgentRuntimeService {
                   canonicalFacts,
                 });
             }
+            progressReader.assertScopeDecision({
+              decision: providerResult.decision,
+              outcome: resolveAgentScope({
+                agentType: agent.type,
+                scope: agentScope,
+                intent: providerResult.decision.intent,
+                redirected: scopeRedirected,
+              }),
+            });
             proposal = providerResult.decision;
             break;
           } catch (validationError) {
@@ -858,8 +884,20 @@ export class InboxAgentRuntimeService {
               validationError instanceof ConversationPlaybookDecisionError
                 ? validationError.details
                 : {};
-            if (repairAttempt === 1)
+            if (repairAttempt === 1) {
+              // A decision that still breaks the scope after the repair does
+              // not fail the batch: a person takes over, so the contact is
+              // never left without an answer and nothing commercial is kept.
+              if (reason === 'decision_scope_violation') {
+                proposal = forceScopeHandoff(
+                  providerResult.decision as AgentDecisionV1,
+                  'scope_violation',
+                );
+                scopeForced = true;
+                break;
+              }
               throw new InboxProviderError(reason, false);
+            }
           }
         }
       } catch (error) {
@@ -867,6 +905,29 @@ export class InboxAgentRuntimeService {
         return null;
       }
       if (!providerResult || !proposal) return null;
+      // The scope is applied to the validated decision: the channel text comes
+      // from the registry, the commercial moves are dropped, and the flow stays
+      // where it was. A forced handoff is already final.
+      const scopeOutcome: ScopeOutcome = resolveAgentScope({
+        agentType: agent.type,
+        scope: agentScope,
+        intent: proposal.intent,
+        redirected: scopeRedirected,
+      });
+      if (!scopeForced)
+        proposal = applyScopeOutcome(
+          proposal,
+          scopeOutcome,
+          flowState
+            ? {
+                node_id: flowState.nodeId,
+                transition: 'stay',
+                branch_id: null,
+              }
+            : null,
+        );
+      const scopeRedirectedIntent =
+        scopeOutcome.kind === 'in_scope' ? null : scopeOutcome.intent;
       const actionPlan = await this.actionPlanner.plan({
         tenantId: batch.tenantId,
         workspaceId: batch.workspaceId,
@@ -1018,6 +1079,20 @@ export class InboxAgentRuntimeService {
           contextInbound &&
           latestInbound.id === contextInbound.id,
         );
+        if (latestContext && scopeRedirectedIntent) {
+          lockedConversation.metadata = recordScopeRedirect(
+            lockedConversation.metadata,
+            scopeRedirectedIntent,
+            scopeForced
+              ? 'violation'
+              : scopeOutcome.kind === 'insisting'
+                ? 'insisting'
+                : scopeOutcome.kind === 'redirect'
+                  ? scopeOutcome.plan.mode
+                  : 'handoff_team',
+            decisionId,
+          );
+        }
         let refusalReview: LeadFlowRefusalReview | null = null;
         if (latestContext) {
           refusalReview = await this.persistDecisionFollowUp(
@@ -1127,6 +1202,19 @@ export class InboxAgentRuntimeService {
               automaticHandoffAllowed: this.config.autoHandoffEnabled,
               actions: policyActions,
               ...(refusalReview ? { refusalReview } : {}),
+              ...(scopeRedirectedIntent
+                ? {
+                    scope: {
+                      intent: scopeRedirectedIntent,
+                      outcome: scopeForced
+                        ? 'forced_handoff'
+                        : scopeOutcome.kind,
+                      ...(scopeOutcome.kind === 'redirect'
+                        ? { mode: scopeOutcome.plan.mode }
+                        : {}),
+                    },
+                  }
+                : {}),
               mediaContext: this.mediaPolicy(media, derivatives),
             },
             contextSnapshot: {
