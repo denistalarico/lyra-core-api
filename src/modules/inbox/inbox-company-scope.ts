@@ -46,6 +46,23 @@ export function resolveInboxCompanyScope(
   };
 }
 
+/**
+ * Whether an agent may serve a channel (or a conversation of it): the same
+ * Agency Client and, when both name a Company Context, the same one. The
+ * agency's own agents and channels carry neither.
+ */
+export function agentServesCompany(
+  agent: { agencyClientId?: string | null; companyContextId?: string | null },
+  target: { agencyClientId?: string | null; companyContextId?: string | null },
+): boolean {
+  return (
+    (agent.agencyClientId ?? null) === (target.agencyClientId ?? null) &&
+    (!agent.companyContextId ||
+      !target.companyContextId ||
+      agent.companyContextId === target.companyContextId)
+  );
+}
+
 export function inboxEntityMatchesScope(
   ctx: RequestContext,
   entity: {

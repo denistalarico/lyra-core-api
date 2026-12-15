@@ -5,6 +5,7 @@ import { LeadFlowAgentEntity } from '../../leadflow-agents/entities/leadflow-age
 import { LeadFlowAgentChannelBindingEntity } from '../../leadflow-agents/entities/leadflow-agent-channel-binding.entity';
 import { LeadFlowAgentStatus } from '../../leadflow-agents/enums/leadflow-agent-status.enum';
 import { InboxChannelEntity } from '../entities/inbox-channel.entity';
+import { agentServesCompany } from '../inbox-company-scope';
 import {
   audienceServesRelationship,
   ContactRelationship,
@@ -98,13 +99,7 @@ export class AgentActivationPolicyService {
       );
     }
 
-    const agent = channel?.defaultAgentId
-      ? await this.dataSource.getRepository(LeadFlowAgentEntity).findOneBy({
-          id: channel.defaultAgentId,
-          tenantId: input.tenantId,
-          workspaceId: input.workspaceId,
-        })
-      : null;
+    const agent = await this.channelAgent(channel);
     if (
       !agent ||
       agent.status !== LeadFlowAgentStatus.Active ||
@@ -233,13 +228,7 @@ export class AgentActivationPolicyService {
     if (input.internalContact) exclusions.push('internal_contact');
     if (input.contactOptOut) exclusions.push('contact_opt_out');
 
-    const agent = channel?.defaultAgentId
-      ? await this.dataSource.getRepository(LeadFlowAgentEntity).findOneBy({
-          id: channel.defaultAgentId,
-          tenantId: input.tenantId,
-          workspaceId: input.workspaceId,
-        })
-      : null;
+    const agent = await this.channelAgent(channel);
     if (
       !agent ||
       agent.status !== LeadFlowAgentStatus.Active ||
@@ -304,6 +293,19 @@ export class AgentActivationPolicyService {
       },
       publicReplyText,
     };
+  }
+
+  /** The channel's default agent, unless it belongs to another company. */
+  private async channelAgent(channel: InboxChannelEntity | null) {
+    if (!channel?.defaultAgentId) return null;
+    const agent = await this.dataSource
+      .getRepository(LeadFlowAgentEntity)
+      .findOneBy({
+        id: channel.defaultAgentId,
+        tenantId: channel.tenantId,
+        workspaceId: channel.workspaceId,
+      });
+    return agent && agentServesCompany(agent, channel) ? agent : null;
   }
 
   private matchesReferralFilters(

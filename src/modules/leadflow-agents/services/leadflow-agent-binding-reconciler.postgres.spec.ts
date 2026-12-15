@@ -1,6 +1,8 @@
 import { randomUUID } from 'crypto';
 import { AgencyDataSource } from '../../../database/agency-typeorm.datasource';
 import { LeadFlowAgentBindingReconcilerService } from './leadflow-agent-binding-reconciler.service';
+import { AgentActivationPolicyService } from '../../inbox/services/agent-activation-policy.service';
+import { InboxAgentRuntimeService } from '../../inbox/services/inbox-agent-runtime.service';
 import { describePostgresIntegration } from '../../../testing/postgres-integration';
 import { deleteFixtureTenant } from '../../../testing/fixture-tenant';
 
@@ -21,6 +23,9 @@ run('LeadFlow default binding reconciliation PostgreSQL', () => {
       'leadflow_agent_versions',
       'leadflow_agents',
       'inbox_channels',
+      'agency_client_company_contexts',
+      'agency_clients',
+      'contacts',
     ]);
 
   beforeAll(async () => {
@@ -168,6 +173,132 @@ run('LeadFlow default binding reconciliation PostgreSQL', () => {
       Array<{ default_agent_id: string }>
     >('SELECT default_agent_id FROM inbox_channels WHERE id=$1', [channelId]);
     expect(channel.default_agent_id).toBe(agentId);
+  });
+
+  it('never binds or serves across two companies of the same workspace', async () => {
+    const company = async () => {
+      const contactId = randomUUID();
+      const agencyClientId = randomUUID();
+      const companyContextId = randomUUID();
+      await AgencyDataSource.query(
+        `INSERT INTO contacts (id,tenant_id,workspace_id,type,display_name)
+         VALUES ($1,$2,$3,'organization','Empresa')`,
+        [contactId, tenantId, workspaceId],
+      );
+      await AgencyDataSource.query(
+        `INSERT INTO agency_clients (id,tenant_id,workspace_id,display_name)
+         VALUES ($1,$2,$3,'Cliente')`,
+        [agencyClientId, tenantId, workspaceId],
+      );
+      await AgencyDataSource.query(
+        `INSERT INTO agency_client_company_contexts
+           (id,tenant_id,workspace_id,agency_client_id,company_contact_id)
+         VALUES ($1,$2,$3,$4,$5)`,
+        [companyContextId, tenantId, workspaceId, agencyClientId, contactId],
+      );
+      return { agencyClientId, companyContextId };
+    };
+    type Company = Awaited<ReturnType<typeof company>>;
+    const a = await company();
+    const b = await company();
+    const scopeAgent = async (id: string, scope: Company) => {
+      await AgencyDataSource.query(
+        `UPDATE leadflow_agents SET context_type='client',
+           agency_client_id=$1, company_context_id=$2 WHERE id=$3`,
+        [scope.agencyClientId, scope.companyContextId, id],
+      );
+    };
+    const scopeChannel = async (id: string, scope: Company) => {
+      await AgencyDataSource.query(
+        `UPDATE inbox_channels SET scope_kind='company',
+           agency_client_id=$1, company_context_id=$2 WHERE id=$3`,
+        [scope.agencyClientId, scope.companyContextId, id],
+      );
+    };
+    const defaultOf = async (channelId: string) => {
+      const [row] = await AgencyDataSource.query<
+        Array<{ default_agent_id: string | null }>
+      >('SELECT default_agent_id FROM inbox_channels WHERE id=$1', [channelId]);
+      return row.default_agent_id;
+    };
+    // The runtime reads only the data source.
+    const runtime = InboxAgentRuntimeService.prototype as unknown as {
+      resolveAgent(
+        this: { dataSource: typeof AgencyDataSource },
+        batch: unknown,
+        conversation: unknown,
+      ): Promise<{ id: string } | null>;
+    };
+    const resolveAgent = (
+      channelId: string,
+      scope: Partial<Company>,
+    ): Promise<{ id: string } | null> =>
+      runtime.resolveAgent.call(
+        { dataSource: AgencyDataSource },
+        { tenantId, workspaceId, channelId },
+        { ...scope, assignedAgentId: null },
+      ) as Promise<{ id: string } | null>;
+    const activation = new AgentActivationPolicyService(AgencyDataSource);
+    const exclusions = async (channelId: string) =>
+      (await activation.evaluate({ tenantId, workspaceId, channelId }))
+        .exclusions;
+
+    const agentA = await insertAgent();
+    await scopeAgent(agentA, a);
+    const channelA = await insertChannel();
+    await scopeChannel(channelA, a);
+    const channelB = await insertChannel();
+    await scopeChannel(channelB, b);
+    const agencyChannel = await insertChannel();
+
+    // A is the only eligible agent of the workspace: it still takes only A.
+    await service.reconcile(ctx, { trigger: 'agent_published' });
+    expect(await defaultOf(channelA)).toBe(agentA);
+    expect(await defaultOf(channelB)).toBeNull();
+    expect(await defaultOf(agencyChannel)).toBeNull();
+    expect((await resolveAgent(channelA, a))?.id).toBe(agentA);
+    await expect(
+      service.reconcile(ctx, {
+        channelId: channelB,
+        preferredAgentId: agentA,
+        trigger: 'default_changed',
+      }),
+    ).rejects.toThrow('not active, published and eligible');
+
+    // A crossed binding written before this rule is neither served nor kept.
+    await AgencyDataSource.query(
+      `UPDATE inbox_channels SET default_agent_id=$1, ai_enabled=true
+        WHERE id=$2`,
+      [agentA, channelB],
+    );
+    await AgencyDataSource.query(
+      `INSERT INTO leadflow_agent_channel_bindings
+        (tenant_id,workspace_id,agent_id,channel_key,provider,external_ref,
+         status,config)
+       VALUES ($1,$2,$3,'whatsapp-legacy','meta',$4,'active',
+               '{"isDefault":true}')`,
+      [tenantId, workspaceId, agentA, channelB],
+    );
+    expect(await resolveAgent(channelB, b)).toBeNull();
+    expect(await exclusions(channelB)).toEqual(
+      expect.arrayContaining(['agent_unpublished', 'binding_ineligible']),
+    );
+    const [cleared] = await service.reconcile(ctx, {
+      channelId: channelB,
+      trigger: 'admin_check',
+    });
+    expect(cleared).toMatchObject({ status: 'unbound', aiEnabled: false });
+
+    // Each side gets its own agent.
+    const agentB = await insertAgent();
+    await scopeAgent(agentB, b);
+    const agencyAgent = await insertAgent();
+    await service.reconcile(ctx, { trigger: 'agent_published' });
+    expect(await defaultOf(channelA)).toBe(agentA);
+    expect(await defaultOf(channelB)).toBe(agentB);
+    expect(await defaultOf(agencyChannel)).toBe(agencyAgent);
+    expect((await resolveAgent(channelB, b))?.id).toBe(agentB);
+    expect((await resolveAgent(agencyChannel, {}))?.id).toBe(agencyAgent);
   });
 
   it('clears the default after the only agent becomes inactive', async () => {

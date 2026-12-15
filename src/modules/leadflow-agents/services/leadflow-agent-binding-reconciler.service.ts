@@ -6,6 +6,7 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import type { RequestContext } from '../../../common/context/request-context.interface';
+import { agentServesCompany } from '../../inbox/inbox-company-scope';
 import { InboxChannelEntity } from '../../inbox/entities/inbox-channel.entity';
 import {
   LeadFlowAgentChannelBindingEntity,
@@ -100,6 +101,7 @@ export class LeadFlowAgentBindingReconcilerService {
     const eligible = agents.filter(
       (agent) =>
         Boolean(agent.publishedVersionId) &&
+        agentServesCompany(agent, channel) &&
         this.supportsChannel(agent, channel.type),
     );
     let selected: LeadFlowAgentEntity | null = null;

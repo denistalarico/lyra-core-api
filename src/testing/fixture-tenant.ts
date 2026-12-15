@@ -78,6 +78,8 @@ export const FIXTURE_DELETE_ORDER: readonly string[] = [
   // After the settings that reference it: `leadflow_client_settings.
   // agency_client_id` carries a foreign key to `agency_clients`, so a fixture
   // that creates managed-client contexts has to unwind in this order.
+  // Company contexts reference both `agency_clients` and `contacts`.
+  'agency_client_company_contexts',
   'agency_clients',
   // Telemetry consent and audit. Both are tenant-scoped, so the delete below
   // reaches them normally.

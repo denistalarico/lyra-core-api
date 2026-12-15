@@ -67,6 +67,7 @@ import { resolveInboundFilterSettings } from '../../../leadflow-agents/catalog/a
 import { LeadFlowAgentVersionEntity } from '../../../leadflow-agents/entities/leadflow-agent-version.entity';
 import { LeadFlowAgentEntity } from '../../../leadflow-agents/entities/leadflow-agent.entity';
 import { agentPromptProfileFrom } from '../../runtime/agent-prompt-profile';
+import { agentServesCompany } from '../../inbox-company-scope';
 import {
   hasAdReferral,
   isInboundScreeningCandidate,
@@ -782,16 +783,10 @@ export class InboundMessageIngestionService {
           },
         })
       : null;
-    // The channel binding does not check the company: without this, one
+    // A stored default can predate the company check: without this, one
     // company's expressions would silence another's contacts.
     const agent =
-      candidate &&
-      (candidate.agencyClientId ?? null) === (channel.agencyClientId ?? null) &&
-      (!candidate.companyContextId ||
-        !channel.companyContextId ||
-        candidate.companyContextId === channel.companyContextId)
-        ? candidate
-        : null;
+      candidate && agentServesCompany(candidate, channel) ? candidate : null;
     const version = agent?.publishedVersionId
       ? await manager.getRepository(LeadFlowAgentVersionEntity).findOne({
           where: { id: agent.publishedVersionId, tenantId: input.tenantId },

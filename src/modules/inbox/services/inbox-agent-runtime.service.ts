@@ -11,6 +11,7 @@ import { createHash, randomUUID } from 'crypto';
 import { Readable } from 'stream';
 import { DataSource, EntityManager, IsNull } from 'typeorm';
 import { FilesService } from '../../../common/files/files.service';
+import { agentServesCompany } from '../inbox-company-scope';
 import type { RequestContext } from '../../../common/context/request-context.interface';
 import { AgencyWorkspaceUserEntity } from '../../agency/entities/agency-settings.entities';
 import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
@@ -3198,7 +3199,11 @@ export class InboxAgentRuntimeService {
         assignedAgentId: conversation.assignedAgentId,
       });
     }
-    return qb.orderBy('agent.updated_at', 'DESC').getOne();
+    // A binding alone is not enough: the conversation's company must match.
+    const agents = await qb.orderBy('agent.updated_at', 'DESC').getMany();
+    return (
+      agents.find((agent) => agentServesCompany(agent, conversation)) ?? null
+    );
   }
 }
 
