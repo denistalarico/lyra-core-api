@@ -522,10 +522,11 @@ export class LeadFlowAgentService {
         input.flow !== undefined ||
         input.mode !== undefined ||
         input.scope !== undefined ||
+        input.inboundFilter !== undefined ||
         (this.isRecord(previous) && previous.mode === 'flow'))
     ) {
       throw new ForbiddenException(
-        'Somente o proprietário da empresa pode editar o fluxo e o escopo do atendimento.',
+        'Somente o proprietário da empresa pode editar o fluxo, o escopo e o filtro de mensagens.',
       );
     }
   }
@@ -538,9 +539,18 @@ export class LeadFlowAgentService {
     if (!this.isRecord(previous) || !this.isRecord(input)) return;
     const mode = input.mode === undefined ? previous.mode : undefined;
     const flow = input.flow === undefined ? previous.flow : undefined;
-    // A screen that does not know the scope must not erase it by omission.
+    // A screen that does not know the scope or the message filter must not
+    // erase them by omission.
     const scope = input.scope === undefined ? previous.scope : undefined;
-    if (mode === undefined && flow === undefined && scope === undefined) return;
+    const inboundFilter =
+      input.inboundFilter === undefined ? previous.inboundFilter : undefined;
+    if (
+      mode === undefined &&
+      flow === undefined &&
+      scope === undefined &&
+      inboundFilter === undefined
+    )
+      return;
     if (mode === 'flow' && input.flow === null) {
       throw new BadRequestException(
         'Escolha Instruções antes de remover o fluxo.',
@@ -553,6 +563,7 @@ export class LeadFlowAgentService {
       ...(mode === undefined ? {} : { mode }),
       ...(flow === undefined ? {} : { flow }),
       ...(scope === undefined ? {} : { scope }),
+      ...(inboundFilter === undefined ? {} : { inboundFilter }),
     };
   }
 

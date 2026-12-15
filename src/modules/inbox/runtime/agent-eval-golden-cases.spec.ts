@@ -10,6 +10,7 @@ import {
   dispositionStopsOutreach,
   resolveAgentDisposition,
 } from './agent-disposition';
+import { resolveInboundClassification } from './inbound-classification';
 import { resolveDecisionActions } from './agent-decision-inputs';
 import {
   readScopeRedirects,
@@ -20,9 +21,9 @@ import {
 
 describe('Inbox Agent synthetic golden cases', () => {
   it('versions the required PII-free activation scenarios', () => {
-    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(45);
+    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(53);
     expect(new Set(INBOX_AGENT_GOLDEN_CASES.map((item) => item.id)).size).toBe(
-      45,
+      53,
     );
     expect(
       INBOX_AGENT_GOLDEN_CASES.every(
@@ -162,6 +163,33 @@ describe('Inbox Agent synthetic golden cases', () => {
         ).toBe(followUp);
       // A live close never leaves a farewell or a follow-up behind.
       if (outcome.kind === 'close') expect(outcome.live).toBe(true);
+    },
+  );
+
+  it.each(
+    INBOX_AGENT_GOLDEN_CASES.filter((item) => item.inbound).map(
+      (item) => [item.id, item] as const,
+    ),
+  )(
+    'runs the message filter scenario %s against the server rules',
+    (_id, scenario) => {
+      const spec = scenario.inbound!;
+      const outcome = resolveInboundClassification(
+        {
+          inbound_kind: spec.value,
+          confidence: spec.confidence ?? 0.9,
+          evidence_refs: ['message:last'],
+        },
+        {
+          mode: 'live',
+          enabled: true,
+          sensitivity: spec.sensitivity ?? 'balanced',
+          screening: spec.screening ?? true,
+          inboundRefs: ['message:last'],
+          refusalReviewPending: false,
+        },
+      );
+      expect(outcome.kind).toBe(spec.outcome);
     },
   );
 

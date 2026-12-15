@@ -26,6 +26,11 @@ import {
   isAgentDisposition,
 } from '../../leadflow-agents/catalog/agent-disposition.catalog';
 import { DISPOSITION_MIN_CONFIDENCE } from './agent-disposition';
+import {
+  INBOUND_KINDS,
+  INBOUND_KIND_SPEC,
+  isInboundKind,
+} from '../../leadflow-agents/catalog/agent-inbound-filter.catalog';
 import type { AttendanceFlowState } from '../../leadflow-agents/catalog/attendance-flow.catalog';
 import type { KnownFlowFields } from '../../leadflow-agents/catalog/attendance-flow.graph';
 
@@ -177,6 +182,12 @@ export class AgentDecisionV1Service {
       !isAgentDisposition(item.disposition)
     )
       throw new Error('decision_schema_invalid_disposition');
+    if (
+      item.inbound_kind !== undefined &&
+      item.inbound_kind !== null &&
+      !isInboundKind(item.inbound_kind)
+    )
+      throw new Error('decision_schema_invalid_inbound_kind');
   }
 
   assertEvidenceRefs(decision: AgentDecisionV1, allowedRefs: string[]): void {
@@ -194,7 +205,7 @@ export class AgentDecisionV1Service {
 
 @Injectable()
 export class AgentDecisionPromptBuilder {
-  readonly version = 'leadflow-prompt-compiler-v10';
+  readonly version = 'leadflow-prompt-compiler-v11';
   readonly budgetCharacters = 24_000;
 
   build(input: {
@@ -265,6 +276,7 @@ export class AgentDecisionPromptBuilder {
       `Só use acknowledgement, done_success, declined ou out_of_scope_topic com confidence de pelo menos ${DISPOSITION_MIN_CONFIDENCE}; abaixo disso use continue. Para declined e out_of_scope_topic, cite a última mensagem do contato em evidence_refs. Recusar uma opção, item, horário ou oferta (por exemplo "não quero a bebida") é continue, nunca declined. Recusar só um canal ou uma forma de contato ("dispenso a ligação, pode mandar por aqui") também é continue. Se o contato parece querer encerrar mas você não tem certeza, use continue e pergunte numa frase curta se pode encerrar por aqui.`,
       'Com acknowledgement ou declined, reply deve ser null (o servidor não envia despedida), handoff=false e todos os follow-ups nulos. Com done_success, reply é a resposta final ao contato e os follow-ups são nulos. Com declined, close_reason pode ser "mistake" para engano ou número errado; nos demais casos deixe-o null. Exceção: na revisão de uma recusa suspensa (mensagem em julgamento acima), close_reason é o seu veredito e deve continuar "lost" ou "mistake" junto com disposition="declined".',
       'Com out_of_scope_topic, responda com educação o que a empresa faz e pergunte se pode ajudar; follow-ups nulos. Se o contato insistir no mesmo assunto fora do que a empresa oferece, use out_of_scope_topic de novo: o servidor encerra na segunda vez seguida.',
+      `Preencha sempre inbound_kind com quem está escrevendo, usando exatamente um destes valores: ${INBOUND_KINDS.map((key) => `${key} (${INBOUND_KIND_SPEC[key]})`).join('; ')}. Na dúvida entre cliente e outra coisa, use customer ou unclear. Para marketing, spam ou automated, cite a mensagem do contato em evidence_refs. Preencha reply e os demais campos normalmente: o efeito da classificação é decidido pelo servidor. Com unclear, faça uma única pergunta curta e neutra ("Em que posso ajudar?"), sem oferecer nada.`,
       ...(input.appointmentHandoffMode
         ? [
             'Este Business Mode atende agendamentos de diagnóstico, orçamento ou reunião, e o papel deste agente encaminha agendamentos. Quando o lead confirmar interesse em agendar, proponha handoff=true imediatamente, com handoff_reason curto e não vazio.',
@@ -281,7 +293,7 @@ export class AgentDecisionPromptBuilder {
     ].join('\n');
     const platformLayer = this.layer(
       'platform_policy',
-      'platform-system-policy-v15',
+      'platform-system-policy-v16',
       'trusted',
       platformPolicy,
     );

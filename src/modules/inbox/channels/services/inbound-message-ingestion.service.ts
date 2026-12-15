@@ -58,8 +58,19 @@ import { LEADFLOW_SOLICITATION_CATALOG_VERSION } from '../../services/inbound-so
 import {
   isInboundFiltered,
   recordInboundFlag,
+  closeInboundScreening,
+  isInboundScreeningOpen,
+  openInboundScreening,
 } from '../../services/inbound-solicitation.state';
-import { screenInboundSolicitation } from './inbound-solicitation.screen';
+import { resolveInboundFilterSettings } from '../../../leadflow-agents/catalog/agent-inbound-filter.catalog';
+import { LeadFlowAgentVersionEntity } from '../../../leadflow-agents/entities/leadflow-agent-version.entity';
+import { LeadFlowAgentEntity } from '../../../leadflow-agents/entities/leadflow-agent.entity';
+import { agentPromptProfileFrom } from '../../runtime/agent-prompt-profile';
+import {
+  hasAdReferral,
+  isInboundScreeningCandidate,
+  screenInboundSolicitation,
+} from './inbound-solicitation.screen';
 
 @Injectable()
 export class InboundMessageIngestionService {
@@ -133,9 +144,16 @@ export class InboundMessageIngestionService {
       // conversation for the agent to answer.
       const smsKeyword: SmsKeyword | null =
         input.channelType === 'sms' ? classifySmsKeyword(input.content) : null;
-      const sender = identifyIgnoredInboxContact(input.channelType, input.externalThreadId);
+      const sender = identifyIgnoredInboxContact(
+        input.channelType,
+        input.externalThreadId,
+      );
       const ignoredContact = Boolean(
-        sender && Object.hasOwn(await readIgnoredInboxContacts(manager, channel), sender.key),
+        sender &&
+        Object.hasOwn(
+          await readIgnoredInboxContacts(manager, channel),
+          sender.key,
+        ),
       );
       if (ignoredContact && smsKeyword === null) {
         throw new IgnoredInboxContactError();
@@ -187,10 +205,9 @@ export class InboundMessageIngestionService {
       // stays closed when the lead repeats it.
       const commercialRefusal = Boolean(
         refusalText &&
-          (conversation?.status === 'closed' ||
-            conversation?.status === 'archived') &&
-          conversation.qualificationReason ===
-            LEADFLOW_COMMERCIAL_REFUSAL_REASON,
+        (conversation?.status === 'closed' ||
+          conversation?.status === 'archived') &&
+        conversation.qualificationReason === LEADFLOW_COMMERCIAL_REFUSAL_REASON,
       );
       // Repeating a refusal already confirmed, in any wording and whatever
       // the role did with it, neither reopens the conversation nor calls the
@@ -222,8 +239,28 @@ export class InboundMessageIngestionService {
       // §8B.3: obvious marketing, spam and automatic messages are kept and
       // flagged, never answered. A flagged thread stays so until a person says
       // otherwise.
-      const alreadyFiltered =
-        !internalContact && isInboundFiltered(conversation);
+      let alreadyFiltered = !internalContact && isInboundFiltered(conversation);
+      // An ad click is never filtered, even on a thread flagged earlier.
+      const releasedByReferral =
+        alreadyFiltered &&
+        hasAdReferral(input) &&
+        channelQualification.status === 'qualified';
+      if (releasedByReferral) {
+        alreadyFiltered = false;
+        conversation!.metadata = closeInboundScreening(conversation!.metadata);
+      } else if (isInboundScreeningOpen(conversation) && hasAdReferral(input)) {
+        conversation!.metadata = closeInboundScreening(conversation!.metadata);
+      }
+      const screenable =
+        channelQualification.status === 'qualified' &&
+        smsKeyword === null &&
+        !explicitOptOut &&
+        !ignoredContact;
+      // Only a new thread meets the text rules, so only it needs the settings.
+      const messageFilter =
+        screenable && !conversation
+          ? await this.messageFilter(manager, input, channel)
+          : undefined;
       const solicitation =
         !alreadyFiltered &&
         !ignoredContact &&
@@ -236,8 +273,21 @@ export class InboundMessageIngestionService {
               conversation,
               occurredAt,
               contactRelationshipResolver: this.contactRelationshipResolver,
+              filter: messageFilter,
             })
           : null;
+      // Layer 2 (§8B.3): a first contact nothing vouches for is classified by
+      // the model in the same call that answers it.
+      const opensScreening =
+        !conversation &&
+        !solicitation &&
+        screenable &&
+        (await isInboundScreeningCandidate(manager, {
+          input,
+          channel,
+          conversation,
+          occurredAt,
+        }));
       const qualification = commercialRefusal
         ? {
             status: 'disqualified' as const,
@@ -278,36 +328,37 @@ export class InboundMessageIngestionService {
             exclusions: ['ignored_contact'],
           }
         : this.activationPolicy
-        ? await this.activationPolicy.evaluate({
-            tenantId: input.tenantId,
-            workspaceId: input.workspaceId,
-            channelId: input.channelId,
-            messageText: input.content,
-            // A terminal conversation starts a fresh service cycle. Its prior
-            // human/paused/closed ownership must not block the current message;
-            // all other safety and channel policy exclusions still apply.
-            conversationState: terminalConversationStatus
-              ? undefined
-              : conversation?.ownershipState,
-            internalContact: Boolean(internalContact),
-            duplicate: false,
-            qualificationStatus: qualification.status,
-            referralTrusted: input.metadata?.referralTrusted === true,
-            referral:
-              input.metadata?.referral &&
-              typeof input.metadata.referral === 'object'
-                ? (input.metadata.referral as Record<string, unknown>)
-                : {},
-            contactRelationship,
-            contactOptOut: explicitOptOut,
-          })
-        : {
-            wouldActivate:
-              qualification.status === 'qualified' && channel.aiEnabled,
-            policyVersion: 0,
-            reasonCode: 'legacy_test_fallback',
-            exclusions: [] as string[],
-          };
+          ? await this.activationPolicy.evaluate({
+              tenantId: input.tenantId,
+              workspaceId: input.workspaceId,
+              channelId: input.channelId,
+              messageText: input.content,
+              // A terminal conversation starts a fresh service cycle. Its prior
+              // human/paused/closed ownership must not block the current message;
+              // all other safety and channel policy exclusions still apply.
+              conversationState:
+                terminalConversationStatus || releasedByReferral
+                  ? undefined
+                  : conversation?.ownershipState,
+              internalContact: Boolean(internalContact),
+              duplicate: false,
+              qualificationStatus: qualification.status,
+              referralTrusted: input.metadata?.referralTrusted === true,
+              referral:
+                input.metadata?.referral &&
+                typeof input.metadata.referral === 'object'
+                  ? (input.metadata.referral as Record<string, unknown>)
+                  : {},
+              contactRelationship,
+              contactOptOut: explicitOptOut,
+            })
+          : {
+              wouldActivate:
+                qualification.status === 'qualified' && channel.aiEnabled,
+              policyVersion: 0,
+              reasonCode: 'legacy_test_fallback',
+              exclusions: [] as string[],
+            };
 
       if (!conversation) {
         const aiActive =
@@ -345,6 +396,7 @@ export class InboundMessageIngestionService {
             provider: input.provider ?? null,
             channelType: input.channelType,
             ...this.createConversationIdentityMetadata(input),
+            ...(opensScreening ? openInboundScreening({}, occurredAt) : {}),
           },
         });
         conversation = await manager
@@ -705,6 +757,31 @@ export class InboundMessageIngestionService {
       void this.notificationPublisher.publishInboundMessage(result);
     }
     return result;
+  }
+
+  /**
+   * The message filter of the channel's agent, read from the published version
+   * as the runtime does. Without an agent the defaults apply.
+   */
+  private async messageFilter(
+    manager: EntityManager,
+    input: NormalizedInboundMessage,
+    channel: InboxChannelEntity,
+  ) {
+    const agent = channel.defaultAgentId
+      ? await manager.getRepository(LeadFlowAgentEntity).findOne({
+          where: { id: channel.defaultAgentId, tenantId: input.tenantId },
+        })
+      : null;
+    const version = agent?.publishedVersionId
+      ? await manager.getRepository(LeadFlowAgentVersionEntity).findOne({
+          where: { id: agent.publishedVersionId, tenantId: input.tenantId },
+        })
+      : null;
+    return resolveInboundFilterSettings(
+      agentPromptProfileFrom({ snapshot: version?.snapshot, agent }).attendance
+        ?.inboundFilter,
+    );
   }
 
   /**

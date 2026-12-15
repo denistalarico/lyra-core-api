@@ -3,6 +3,10 @@ import {
   resolveDispositionCloseMode,
   type DispositionCloseMode,
 } from './agent-disposition';
+import {
+  resolveInboundClassifyMode,
+  type InboundClassifyMode,
+} from './inbound-classification';
 
 export type InboxProviderMode = 'disabled' | 'mock' | 'live';
 
@@ -33,6 +37,13 @@ export class InboxRuntimeConfigService implements OnModuleInit {
    */
   readonly dispositionCloseMode: DispositionCloseMode =
     resolveDispositionCloseMode(process.env.LEADFLOW_DISPOSITION_CLOSE_MODE);
+  /**
+   * The model's marketing/spam classification (§8B.3, layer 2): `shadow`
+   * (default) records "would have flagged" without effect, `live` flags and
+   * silences, `off` ignores it. The deterministic rules are not gated by this.
+   */
+  readonly inboundClassifyMode: InboundClassifyMode =
+    resolveInboundClassifyMode(process.env.LEADFLOW_INBOUND_CLASSIFY_MODE);
   readonly endpoint = (
     process.env.INBOX_PROVIDER_BASE_URL ?? 'https://api.openai.com/v1'
   ).replace(/\/$/, '');

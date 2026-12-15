@@ -114,6 +114,20 @@ export class SimulateAgentDecisionDto {
   @IsIn(['off', 'shadow', 'live'])
   dispositionMode?: 'off' | 'shadow' | 'live';
 
+  /**
+   * Whether the sender is still a first contact the message filter screens (the
+   * previous response's `inboundClassification.screeningOpen`). Without it,
+   * a conversation with no agent reply yet is screened.
+   */
+  @IsOptional()
+  @IsBoolean()
+  inboundScreening?: boolean;
+
+  /** Previews the message filter under another mode (§8B.3). */
+  @IsOptional()
+  @IsIn(['off', 'shadow', 'live'])
+  inboundMode?: 'off' | 'shadow' | 'live';
+
   /** Compile and return the prompt without calling the model (no cost). */
   @IsOptional()
   @IsBoolean()

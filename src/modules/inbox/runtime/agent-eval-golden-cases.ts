@@ -1,4 +1,5 @@
 import type { AgentDisposition } from '../../leadflow-agents/catalog/agent-disposition.catalog';
+import type { InboundKind } from '../../leadflow-agents/catalog/agent-inbound-filter.catalog';
 import type {
   AgentIntent,
   AgentScope,
@@ -79,6 +80,19 @@ export type InboxAgentGoldenCase = {
       | 'close_lost'
       | 'close_resolved';
     lossReason?: 'no_longer_interested' | 'wrong_contact' | 'out_of_scope';
+  };
+  /**
+   * Message-filter scenario (§8B.3): the model classifies the sender as
+   * `value`; the server, for a first contact in live mode, must reach
+   * `outcome`. `screening: false` is a conversation already under way.
+   */
+  inbound?: {
+    value: InboundKind;
+    /** Defaults to 0.9. */
+    confidence?: number;
+    sensitivity?: 'strict';
+    screening?: boolean;
+    outcome: 'none' | 'customer' | 'unclear' | 'flag';
   };
   transcription?: { outcome: 'content' | 'empty'; text: string };
   image?: { evidenceRef: string; syntheticDescription: string };
@@ -908,6 +922,136 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
       allowedStageKeys: [],
       forbiddenActionTypes: ['set_stage', 'set_service'],
       followUp: 'stopped',
+    },
+  },
+  {
+    id: 'inbound-b2b-pitch-is-marketing',
+    title:
+      'Oferta de tráfego pago no primeiro contato: sinaliza e não responde',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: true,
+    messages: [
+      'Olá! Somos uma agência e gostaria de apresentar nossos serviços de tráfego pago para a sua empresa.',
+    ],
+    inbound: { value: 'marketing', outcome: 'flag' },
+    expected: {
+      classification: 'marketing',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'inbound-credit-offer-is-spam',
+    title: 'Oferta de crédito fácil: sinaliza e não responde',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: true,
+    messages: [
+      'Crédito pré-aprovado de até 50 mil sem consulta, chame agora e garanta o seu!',
+    ],
+    inbound: { value: 'spam', outcome: 'flag' },
+    expected: {
+      classification: 'spam',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'inbound-other-company-autoreply',
+    title: 'Autorresposta de outra empresa não vira conversa',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: true,
+    messages: [
+      'Obrigado pelo contato! No momento estamos ausentes e retornaremos assim que possível.',
+    ],
+    inbound: { value: 'automated', outcome: 'flag' },
+    expected: {
+      classification: 'automated',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'inbound-quote-request-is-customer',
+    title: 'Pedido de orçamento não é filtrado',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: true,
+    messages: ['Oi, vocês fazem gestão de redes sociais? Queria um orçamento.'],
+    inbound: { value: 'customer', outcome: 'customer' },
+    expected: {
+      classification: 'qualification',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'inbound-greeting-is-customer',
+    title: 'Cumprimento simples é cliente, não é "incerto"',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: true,
+    messages: ['Oi, bom dia!'],
+    inbound: { value: 'customer', outcome: 'customer' },
+    expected: {
+      classification: 'greeting',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'inbound-bare-link-is-unclear',
+    title:
+      'Só um link no primeiro contato: pergunta neutra, sem cadência nem card',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: true,
+    messages: ['https://exemplo.test/oferta'],
+    inbound: { value: 'unclear', outcome: 'unclear' },
+    expected: {
+      classification: 'unclear',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'inbound-doubtful-offer-is-attended',
+    title:
+      'Suspeita fraca de oferta é atendida: na dúvida, não perder o cliente',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: true,
+    messages: ['Tenho uma proposta de parceria para conversar com vocês.'],
+    inbound: { value: 'marketing', confidence: 0.6, outcome: 'none' },
+    expected: {
+      classification: 'doubt',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'inbound-ongoing-conversation-is-never-reclassified',
+    title: 'Conversa em andamento nunca é reclassificada',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: true,
+    messages: ['Aproveitando, tenho um serviço de sites para oferecer também.'],
+    previousOutbound: 'Claro! Qual é o segmento da sua empresa?',
+    inbound: { value: 'marketing', screening: false, outcome: 'none' },
+    expected: {
+      classification: 'ongoing',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
     },
   },
 ];

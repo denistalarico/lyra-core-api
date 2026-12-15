@@ -8,7 +8,10 @@ import { InboxMessageEntity } from '../../inbox/entities/inbox-message.entity';
 import { LeadFlowAgentEntity } from '../../leadflow-agents/entities/leadflow-agent.entity';
 import { isInboxContactBlocked } from '../../inbox/services/inbox-contact-block';
 import { hasLeadFlowOutreachStopped } from '../../inbox/services/leadflow-outreach-stop';
-import { isAutomatedContactSuppressed } from '../../inbox/services/inbound-solicitation.state';
+import {
+  isAutomatedContactSuppressed,
+  isAwaitingRelevantContent,
+} from '../../inbox/services/inbound-solicitation.state';
 import { LEADFLOW_COMMERCIAL_REFUSAL_REASON } from '../../inbox/services/leadflow-contact-opt-out';
 import type { LeadFlowEventDeliveryEntity } from '../../leadflow-events/entities';
 import { enabledFollowupSteps } from '../catalog/followup-plan.catalog';
@@ -122,6 +125,7 @@ export class LeadFlowFollowupIdleDetectorService {
     if (
       hasLeadFlowOutreachStopped(conversation) ||
       isAutomatedContactSuppressed(conversation) ||
+      isAwaitingRelevantContent(conversation) ||
       conversation.qualificationReason === LEADFLOW_COMMERCIAL_REFUSAL_REASON ||
       conversation.ownershipState === 'closed' ||
       ['resolved', 'closed', 'archived'].includes(conversation.status) ||
@@ -160,7 +164,8 @@ export class LeadFlowFollowupIdleDetectorService {
     if (candidates.length === 0) return Boolean(opportunityId);
     return !candidates.some(
       (item) =>
-        item.status === 'open' && readOpportunityFollowUp(item).mode !== 'disabled',
+        item.status === 'open' &&
+        readOpportunityFollowUp(item).mode !== 'disabled',
     );
   }
 }

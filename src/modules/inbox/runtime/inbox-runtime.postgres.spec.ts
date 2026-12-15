@@ -341,6 +341,153 @@ run('Inbox Runtime PostgreSQL concurrency', () => {
     expect(outbox.count).toBe('1');
   });
 
+  describe('model message filter on a first contact (F8A)', () => {
+    async function screen(mode: 'shadow' | 'live', inboundKind: string) {
+      const conversationId = await insertConversation(
+        tenantId,
+        workspaceId,
+        'ai_active',
+      );
+      const channelId = await channelIdForConversation(conversationId);
+      const messageId = randomUUID();
+      const batchId = randomUUID();
+      await AgencyDataSource.query(
+        `UPDATE inbox_conversations SET metadata=$2::jsonb WHERE id=$1`,
+        [
+          conversationId,
+          JSON.stringify({
+            inboundFilter: { screeningAt: new Date().toISOString() },
+          }),
+        ],
+      );
+      await AgencyDataSource.query(
+        `INSERT INTO inbox_messages (id,tenant_id,workspace_id,conversation_id,direction,sender_type,content,status,occurred_at) VALUES ($1,$2,$3,$4,'inbound','contact','fixture','received',now())`,
+        [messageId, tenantId, workspaceId, conversationId],
+      );
+      await AgencyDataSource.query(
+        `INSERT INTO inbox_processing_batches (id,tenant_id,workspace_id,conversation_id,channel_id,status,due_at) VALUES ($1,$2,$3,$4,$5,'pending',now()-interval '1 second')`,
+        [batchId, tenantId, workspaceId, conversationId, channelId],
+      );
+      const runtime = new InboxAgentRuntimeService(
+        AgencyDataSource,
+        {} as never,
+        {
+          supportsMultimodal: () => true,
+          decide: jest.fn().mockResolvedValue({
+            decision: {
+              ...validDecision,
+              inbound_kind: inboundKind,
+              evidence_refs: [`message:${messageId}`],
+            },
+            provider: 'fake',
+            model: 'fake',
+            usage: {},
+            latencyMs: 1,
+          }),
+        } as never,
+        {
+          maxImagesPerRun: 3,
+          autoReplyEnabled: false,
+          autoCrmEnabled: false,
+          inboundClassifyMode: mode,
+        } as never,
+        new AgentDecisionPromptBuilder(),
+        new AgentDecisionV1Service(),
+        new BusinessModeActionPlanner(AgencyDataSource),
+      );
+      await runtime.claimAndProcess('filter-worker');
+      const [conversation] = await AgencyDataSource.query<
+        Array<{
+          qualification_status: string;
+          ownership_state: string;
+          ai_enabled: boolean;
+          metadata: Record<string, unknown>;
+        }>
+      >(
+        `SELECT qualification_status,ownership_state,ai_enabled,metadata FROM inbox_conversations WHERE id=$1`,
+        [conversationId],
+      );
+      const [decision] = await AgencyDataSource.query<
+        Array<{
+          proposal: { reply: string | null };
+          policy_result: {
+            inboundClassification: Record<string, unknown>;
+            actions: Array<{ actionType: string }>;
+          };
+        }>
+      >(
+        `SELECT proposal,policy_result FROM inbox_agent_decisions WHERE batch_id=$1`,
+        [batchId],
+      );
+      const actions = decision.policy_result.actions.map(
+        (action) => action.actionType,
+      );
+      return { conversation, decision, actions, messageId };
+    }
+
+    it('live: flags the conversation and drops the whole decision', async () => {
+      const { conversation, decision, actions, messageId } = await screen(
+        'live',
+        'marketing',
+      );
+      expect(conversation).toMatchObject({
+        qualification_status: 'non_lead',
+        ownership_state: 'paused',
+        ai_enabled: false,
+        metadata: {
+          inboundFilter: {
+            kind: 'marketing',
+            signal: 'model_classification',
+            sourceMessageId: messageId,
+          },
+        },
+      });
+      expect(decision.proposal.reply).toBeNull();
+      expect(actions).toEqual([]);
+      expect(decision.policy_result.inboundClassification).toMatchObject({
+        outcome: 'flag',
+        shadow: false,
+      });
+    });
+
+    it('shadow: records what would have been flagged and changes nothing', async () => {
+      const { conversation, decision, actions } = await screen(
+        'shadow',
+        'marketing',
+      );
+      expect(conversation).toMatchObject({
+        qualification_status: 'qualified',
+        ownership_state: 'ai_active',
+        ai_enabled: true,
+      });
+      expect(conversation.metadata).not.toHaveProperty('inboundFilter');
+      expect(decision.proposal.reply).toBe('Revisar');
+      expect(actions).toEqual(
+        expect.arrayContaining(['ensure_opportunity', 'reply']),
+      );
+      expect(decision.policy_result.inboundClassification).toMatchObject({
+        outcome: 'flag',
+        shadow: true,
+      });
+    });
+
+    it('live unclear: asks, opens no card and holds the follow-up', async () => {
+      const { conversation, actions } = await screen('live', 'unclear');
+      expect(conversation).toMatchObject({
+        qualification_status: 'qualified',
+        ownership_state: 'ai_active',
+        metadata: {
+          inboundFilter: {
+            screeningAt: expect.any(String),
+            unclearAt: expect.any(String),
+          },
+        },
+      });
+      expect(actions).toContain('reply');
+      expect(actions).not.toContain('ensure_opportunity');
+    });
+  });
+
   it('recovers an abandoned runtime batch and lets two workers create only one decision', async () => {
     const conversationId = await insertConversation(
       tenantId,

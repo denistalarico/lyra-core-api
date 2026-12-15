@@ -8,8 +8,9 @@
  * `service.handoffRules`), which still reaches the model as company data.
  *
  * Version 2 adds `mode` and `flow` (the visual "Fluxo de atendimento", see
- * `attendance-flow.catalog.ts`) and `scope` ("Fora do meu assunto", see
- * `agent-scope.catalog.ts`). It reads as v1 everywhere else: an agent without
+ * `attendance-flow.catalog.ts`), `scope` ("Fora do meu assunto", see
+ * `agent-scope.catalog.ts`) and `inboundFilter` ("Filtro de mensagens", see
+ * `agent-inbound-filter.catalog.ts`). It reads as v1 everywhere else: an agent without
  * them is `mode: 'text'`, and both modes persist so switching never erases the
  * other.
  */
@@ -21,6 +22,12 @@ import {
   type AgentScope,
   type AgentScopeRedirect,
 } from './agent-scope.catalog';
+import {
+  INBOUND_FILTER_LIMITS,
+  INBOUND_FILTER_SENSITIVITIES,
+  type AgentInboundFilter,
+  type InboundFilterSensitivity,
+} from './agent-inbound-filter.catalog';
 import {
   ATTENDANCE_FLOW_LIMITS,
   ATTENDANCE_STEP_TYPES,
@@ -50,6 +57,8 @@ export type AgentAttendance = {
   flow?: AttendanceFlow;
   /** How the subjects outside the agent's role are redirected. */
   scope?: AgentScope;
+  /** Marketing/spam filter; absent = on, balanced, no company expressions. */
+  inboundFilter?: AgentInboundFilter;
   successDefinition?: string;
   cta?: string;
   essentialInfo?: AgentAttendanceEssentialInfo[];
@@ -200,7 +209,12 @@ export function normalizeAgentAttendance(
     const scope = normalizeAgentScope(input.scope);
     if (scope) result.scope = scope;
   }
-  if (result.flow || result.mode || result.scope) result.version = 2;
+  if (input.inboundFilter !== undefined && input.inboundFilter !== null) {
+    const inboundFilter = normalizeAgentInboundFilter(input.inboundFilter);
+    if (inboundFilter) result.inboundFilter = inboundFilter;
+  }
+  if (result.flow || result.mode || result.scope || result.inboundFilter)
+    result.version = 2;
 
   return Object.keys(result).length > 1 ? result : undefined;
 }
@@ -267,6 +281,67 @@ export function normalizeAgentScope(value: unknown): AgentScope | undefined {
 }
 
 /**
+ * Validates the "Filtro de mensagens" settings. Only what differs from the
+ * default is stored, so an untouched filter is absent.
+ */
+export function normalizeAgentInboundFilter(
+  value: unknown,
+): AgentInboundFilter | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new AgentAttendanceInvalidError('inboundFilter must be an object.');
+  const input = value as Record<string, unknown>;
+  const filter: AgentInboundFilter = {};
+  if (input.enabled !== undefined && input.enabled !== null) {
+    if (typeof input.enabled !== 'boolean')
+      throw new AgentAttendanceInvalidError(
+        'inboundFilter.enabled must be a boolean.',
+      );
+    if (!input.enabled) filter.enabled = false;
+  }
+  if (input.sensitivity !== undefined && input.sensitivity !== null) {
+    const sensitivity = input.sensitivity as InboundFilterSensitivity;
+    if (!INBOUND_FILTER_SENSITIVITIES.includes(sensitivity))
+      throw new AgentAttendanceInvalidError(
+        'inboundFilter.sensitivity is invalid.',
+      );
+    if (sensitivity !== 'balanced') filter.sensitivity = sensitivity;
+  }
+  if (input.expressions !== undefined && input.expressions !== null) {
+    if (!Array.isArray(input.expressions))
+      throw new AgentAttendanceInvalidError(
+        'inboundFilter.expressions must be a list.',
+      );
+    const expressions = [
+      ...new Set(
+        input.expressions
+          .map((item) =>
+            boundedText(
+              item,
+              INBOUND_FILTER_LIMITS.expressionText,
+              'inboundFilter.expressions',
+            ),
+          )
+          .filter((item): item is string => Boolean(item)),
+      ),
+    ];
+    if (expressions.length > INBOUND_FILTER_LIMITS.expressions)
+      throw new AgentAttendanceInvalidError(
+        `inboundFilter.expressions accepts at most ${INBOUND_FILTER_LIMITS.expressions} items.`,
+      );
+    if (
+      expressions.some(
+        (item) => item.length < INBOUND_FILTER_LIMITS.expressionMinText,
+      )
+    )
+      throw new AgentAttendanceInvalidError(
+        `inboundFilter.expressions needs at least ${INBOUND_FILTER_LIMITS.expressionMinText} characters each.`,
+      );
+    if (expressions.length) filter.expressions = expressions;
+  }
+  return Object.keys(filter).length ? filter : undefined;
+}
+
+/**
  * Lenient read for the runtime: invalid stored data is ignored, never thrown.
  * A broken flow costs only the flow: the agent keeps its text configuration.
  */
@@ -280,6 +355,7 @@ export function readAgentAttendance(value: unknown): AgentAttendance | null {
     delete rest.flow;
     delete rest.mode;
     delete rest.scope;
+    delete rest.inboundFilter;
     try {
       return normalizeAgentAttendance(rest) ?? null;
     } catch {

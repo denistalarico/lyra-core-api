@@ -1,7 +1,10 @@
 import { ConflictException } from '@nestjs/common';
 import type { DataSource } from 'typeorm';
 import { InboxConversationEntity } from '../entities/inbox-conversation.entity';
-import { isAutomatedContactSuppressed } from './inbound-solicitation.state';
+import {
+  isAutomatedContactSuppressed,
+  isAwaitingRelevantContent,
+} from './inbound-solicitation.state';
 import { isInboxContactBlocked } from './inbox-contact-block';
 import {
   hasLeadFlowOutboundOptOut,
@@ -26,6 +29,7 @@ export function isLeadFlowOutreachBlocked(
     hasLeadFlowOutreachStopped(conversation) ||
     hasLeadFlowOutboundOptOut(conversation) ||
     isAutomatedContactSuppressed(conversation) ||
+    isAwaitingRelevantContent(conversation) ||
     conversation.qualificationReason === LEADFLOW_COMMERCIAL_REFUSAL_REASON ||
     conversation.ownershipState === 'closed' ||
     ['resolved', 'closed', 'archived'].includes(conversation.status)

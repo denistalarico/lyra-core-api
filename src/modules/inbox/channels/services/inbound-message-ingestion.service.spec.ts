@@ -1,5 +1,6 @@
 import { CrmOpportunityEntity } from '../../../crm/entities/crm-opportunity.entity';
 import { ContactEntity } from '../../../contacts/entities/contact.entity';
+import { LeadFlowAgentEntity } from '../../../leadflow-agents/entities/leadflow-agent.entity';
 import { LeadFlowAutomationStatus } from '../../../leadflow-automations/enums/leadflow-automation-status.enum';
 import { LeadFlowFollowupIdleDetectorService } from '../../../leadflow-automations/services/leadflow-followup-idle-detector.service';
 import { LeadFlowEventDeliveryEntity } from '../../../leadflow-events/entities';
@@ -21,6 +22,7 @@ function createHarness(
   activationPolicy?: { evaluate: jest.Mock },
 ) {
   const settingsRepository = { findOne: jest.fn().mockResolvedValue(null) };
+  const agentRepository = { findOne: jest.fn().mockResolvedValue(null) };
   const state: {
     conversation: Record<string, any> | null;
     messages: Array<Record<string, any>>;
@@ -38,9 +40,11 @@ function createHarness(
     ...baseRepository,
     findOne: jest.fn(
       async ({ where }) =>
-        state.messages.find((item) => where.direction
-          ? item.direction === where.direction && item.occurredAt > where.occurredAt.value
-          : item.externalMessageId === where.externalMessageId,
+        state.messages.find((item) =>
+          where.direction
+            ? item.direction === where.direction &&
+              item.occurredAt > where.occurredAt.value
+            : item.externalMessageId === where.externalMessageId,
         ) ?? null,
     ),
     save: jest.fn(async (value) => {
@@ -140,8 +144,8 @@ function createHarness(
             scopeKind: 'agency',
           }),
         };
-      if (entity === InboxSettingsEntity)
-        return settingsRepository;
+      if (entity === InboxSettingsEntity) return settingsRepository;
+      if (entity === LeadFlowAgentEntity) return agentRepository;
       if (entity === ContactEntity) return { createQueryBuilder: () => chain };
       if (entity === InboxMediaAssetEntity) return baseRepository;
       if (
@@ -162,6 +166,7 @@ function createHarness(
     state,
     manager,
     settingsRepository,
+    agentRepository,
     service: new InboundMessageIngestionService(
       dataSource as never,
       notification as never,
@@ -232,11 +237,7 @@ describe('InboundMessageIngestionService hide and block (§8B.4)', () => {
 });
 
 describe('InboundMessageIngestionService durable invariants', () => {
-  it.each([
-    'Não quero nada, obrigado!',
-    'Não tenho interesse.',
-    'Não quero',
-  ])(
+  it.each(['Não quero nada, obrigado!', 'Não tenho interesse.', 'Não quero'])(
     'only suspends the follow-up on %j and leaves the verdict to the agent',
     async (content) => {
       const harness = createHarness();
@@ -277,7 +278,9 @@ describe('InboundMessageIngestionService durable invariants', () => {
         content: 'Não quero',
       });
 
-      expect(result.conversation.metadata.leadflowOutreachStopped).toEqual(stop);
+      expect(result.conversation.metadata.leadflowOutreachStopped).toEqual(
+        stop,
+      );
       expect(harness.opportunityRepository.update).not.toHaveBeenCalled();
     },
   );
@@ -336,53 +339,67 @@ describe('InboundMessageIngestionService durable invariants', () => {
   it.each([
     ['Não, obrigado, não preciso.', 'no_longer_interested'],
     ['Cliquei sem querer, valeu.', 'wrong_contact'],
-  ])('stops card outreach on %j before the agent decides', async (content, refusalKind) => {
-    const harness = createHarness();
-    await harness.service.ingest(message('previous'));
-    harness.opportunityRepository.getMany.mockResolvedValue([{
-      id: 'card',
-      followMode: 'automatic',
-      followMessage: 'Tudo bem?',
-      metadata: { followUp: { texts: { d1: 'Passando de novo' } }, keep: 1 },
-    }]);
-    const input = { ...message('refusal'), content };
-    const result = await harness.service.ingest(input);
-    const retry = await harness.service.ingest(input);
-
-    expect(result.conversation).toMatchObject({
-      status: 'new',
-      qualificationStatus: 'qualified',
-      metadata: {
-        leadflowOutreachStopped: {
-          at: input.occurredAt!.toISOString(),
-          source: 'refusal_recognized',
-          decisionId: null,
-          awaitingAgent: true,
-          refusalKind,
-          sourceMessageId: result.message.id,
+  ])(
+    'stops card outreach on %j before the agent decides',
+    async (content, refusalKind) => {
+      const harness = createHarness();
+      await harness.service.ingest(message('previous'));
+      harness.opportunityRepository.getMany.mockResolvedValue([
+        {
+          id: 'card',
+          followMode: 'automatic',
+          followMessage: 'Tudo bem?',
+          metadata: {
+            followUp: { texts: { d1: 'Passando de novo' } },
+            keep: 1,
+          },
         },
-      },
-    });
-    expect(retry.deduplicated).toBe(true);
-    expect(harness.opportunityRepository.update).toHaveBeenCalledTimes(1);
-    expect(harness.opportunityRepository.update).toHaveBeenCalledWith('card', {
-      followMode: 'disabled',
-      // Provisional until the agent judges: the drafts stay for a release.
-      followMessage: 'Tudo bem?',
-      nextFollowUpAt: null,
-      rowVersion: expect.any(Function),
-      metadata: {
-        keep: 1,
-        followUp: expect.objectContaining({
-          texts: expect.objectContaining({
-            d0: 'Tudo bem?',
-            d1: 'Passando de novo',
-          }),
-          stopped: expect.objectContaining({ reason: 'refusal_recognized', refusalKind }),
-        }),
-      },
-    });
-  });
+      ]);
+      const input = { ...message('refusal'), content };
+      const result = await harness.service.ingest(input);
+      const retry = await harness.service.ingest(input);
+
+      expect(result.conversation).toMatchObject({
+        status: 'new',
+        qualificationStatus: 'qualified',
+        metadata: {
+          leadflowOutreachStopped: {
+            at: input.occurredAt!.toISOString(),
+            source: 'refusal_recognized',
+            decisionId: null,
+            awaitingAgent: true,
+            refusalKind,
+            sourceMessageId: result.message.id,
+          },
+        },
+      });
+      expect(retry.deduplicated).toBe(true);
+      expect(harness.opportunityRepository.update).toHaveBeenCalledTimes(1);
+      expect(harness.opportunityRepository.update).toHaveBeenCalledWith(
+        'card',
+        {
+          followMode: 'disabled',
+          // Provisional until the agent judges: the drafts stay for a release.
+          followMessage: 'Tudo bem?',
+          nextFollowUpAt: null,
+          rowVersion: expect.any(Function),
+          metadata: {
+            keep: 1,
+            followUp: expect.objectContaining({
+              texts: expect.objectContaining({
+                d0: 'Tudo bem?',
+                d1: 'Passando de novo',
+              }),
+              stopped: expect.objectContaining({
+                reason: 'refusal_recognized',
+                refusalKind,
+              }),
+            }),
+          },
+        },
+      );
+    },
+  );
 
   it('keeps a confirmed refusal closed when the lead repeats it', async () => {
     const harness = createHarness();
@@ -456,68 +473,97 @@ describe('InboundMessageIngestionService durable invariants', () => {
     'Não tenho interesse?',
   ])('keeps a conversation eligible after %s', async (content) => {
     const harness = createHarness();
-    const result = await harness.service.ingest({ ...message('reply'), content });
+    const result = await harness.service.ingest({
+      ...message('reply'),
+      content,
+    });
     expect(result.conversation.qualificationStatus).toBe('qualified');
-    expect(result.conversation.metadata).not.toHaveProperty('leadflowOutreachStopped');
+    expect(result.conversation.metadata).not.toHaveProperty(
+      'leadflowOutreachStopped',
+    );
     expect(harness.opportunityRepository.update).not.toHaveBeenCalled();
     expect(harness.state.batches).toHaveLength(1);
   });
 
-  it.each(['Não tenho interesse.', 'Não quero mais.'])('preserves the newer inbound intent when %j arrives out of order', async (content) => {
-    const harness = createHarness();
-    await harness.service.ingest({
-      ...message('interest'),
-      content: 'Quero contratar.',
-      occurredAt: new Date('2026-11-30T15:00:00Z'),
-    });
-    const result = await harness.service.ingest({
-      ...message('delayed-refusal'),
-      content,
-      occurredAt: new Date('2026-11-30T14:59:00Z'),
-    });
+  it.each(['Não tenho interesse.', 'Não quero mais.'])(
+    'preserves the newer inbound intent when %j arrives out of order',
+    async (content) => {
+      const harness = createHarness();
+      await harness.service.ingest({
+        ...message('interest'),
+        content: 'Quero contratar.',
+        occurredAt: new Date('2026-11-30T15:00:00Z'),
+      });
+      const result = await harness.service.ingest({
+        ...message('delayed-refusal'),
+        content,
+        occurredAt: new Date('2026-11-30T14:59:00Z'),
+      });
 
-    expect(result.conversation.qualificationStatus).toBe('qualified');
-    expect(result.conversation.metadata).not.toHaveProperty('leadflowOutreachStopped');
-    expect(harness.opportunityRepository.update).not.toHaveBeenCalled();
-  });
+      expect(result.conversation.qualificationStatus).toBe('qualified');
+      expect(result.conversation.metadata).not.toHaveProperty(
+        'leadflowOutreachStopped',
+      );
+      expect(harness.opportunityRepository.update).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ['whatsapp', '+55 (11) 99999-9999', 'whatsapp:5511999999999'],
     ['sms', '+15550001111', 'sms:15550001111'],
-    ['instagram', 'instagram:profile-1:sender-1', 'instagram:profile-1:sender-1'],
-    ['facebook_messenger', 'facebook_messenger:page-1:sender-1', 'facebook_messenger:page-1:sender-1'],
-  ] as const)('discards ignored %s contacts in the channel scope before side effects', async (channelType, externalThreadId, key) => {
-    const activation = { evaluate: jest.fn() };
-    const harness = createHarness(false, activation);
-    harness.settingsRepository.findOne.mockResolvedValue({
-      ignoredContacts: { [key]: { key, channel: channelType, label: '@old-name' } },
-    });
+    [
+      'instagram',
+      'instagram:profile-1:sender-1',
+      'instagram:profile-1:sender-1',
+    ],
+    [
+      'facebook_messenger',
+      'facebook_messenger:page-1:sender-1',
+      'facebook_messenger:page-1:sender-1',
+    ],
+  ] as const)(
+    'discards ignored %s contacts in the channel scope before side effects',
+    async (channelType, externalThreadId, key) => {
+      const activation = { evaluate: jest.fn() };
+      const harness = createHarness(false, activation);
+      harness.settingsRepository.findOne.mockResolvedValue({
+        ignoredContacts: {
+          [key]: { key, channel: channelType, label: '@old-name' },
+        },
+      });
 
-    const input = { ...message('ignored'), channelType, externalThreadId };
-    input.sender.username = 'new-name';
-    await expect(harness.service.ingest(input)).rejects.toBeInstanceOf(
-      IgnoredInboxContactError,
-    );
-    expect(harness.settingsRepository.findOne).toHaveBeenCalledWith({
-      select: { ignoredContacts: true },
-      where: {
-        tenantId: 'tenant',
-        workspaceId: 'workspace',
-        agencyClientId: expect.objectContaining({ _type: 'isNull' }),
-        companyContextId: expect.objectContaining({ _type: 'isNull' }),
-        scopeKind: 'agency',
-      },
-    });
-    expect(harness.state).toEqual({ conversation: null, messages: [], batches: [] });
-    expect(activation.evaluate).not.toHaveBeenCalled();
-    expect(harness.notification.publishInboundMessage).not.toHaveBeenCalled();
-  });
+      const input = { ...message('ignored'), channelType, externalThreadId };
+      input.sender.username = 'new-name';
+      await expect(harness.service.ingest(input)).rejects.toBeInstanceOf(
+        IgnoredInboxContactError,
+      );
+      expect(harness.settingsRepository.findOne).toHaveBeenCalledWith({
+        select: { ignoredContacts: true },
+        where: {
+          tenantId: 'tenant',
+          workspaceId: 'workspace',
+          agencyClientId: expect.objectContaining({ _type: 'isNull' }),
+          companyContextId: expect.objectContaining({ _type: 'isNull' }),
+          scopeKind: 'agency',
+        },
+      });
+      expect(harness.state).toEqual({
+        conversation: null,
+        messages: [],
+        batches: [],
+      });
+      expect(activation.evaluate).not.toHaveBeenCalled();
+      expect(harness.notification.publishInboundMessage).not.toHaveBeenCalled();
+    },
+  );
 
   it('keeps social sender IDs isolated by the receiving account', async () => {
     const harness = createHarness();
     const key = 'instagram:profile-1:sender-1';
     harness.settingsRepository.findOne.mockResolvedValue({
-      ignoredContacts: { [key]: { key, channel: 'instagram', label: '@contato' } },
+      ignoredContacts: {
+        [key]: { key, channel: 'instagram', label: '@contato' },
+      },
     });
     await harness.service.ingest({
       ...message('ig.accepted'),
@@ -532,7 +578,9 @@ describe('InboundMessageIngestionService durable invariants', () => {
     const harness = createHarness(false, activation);
     const key = 'sms:15550001111';
     harness.settingsRepository.findOne.mockResolvedValue({
-      ignoredContacts: { [key]: { key, channel: 'sms', label: '+15550001111' } },
+      ignoredContacts: {
+        [key]: { key, channel: 'sms', label: '+15550001111' },
+      },
     });
     const result = await harness.service.ingest({
       ...message('sms.stop'),
@@ -652,7 +700,9 @@ describe('InboundMessageIngestionService durable invariants', () => {
       ...message('wamid.stop'),
       content: 'Não tenho interesse, obrigado.',
     });
-    expect(refusal.conversation.metadata).toHaveProperty('leadflowOutreachStopped');
+    expect(refusal.conversation.metadata).toHaveProperty(
+      'leadflowOutreachStopped',
+    );
     // The agent confirms the refusal and the runtime closes the conversation.
     Object.assign(refusal.conversation, {
       status: 'closed',
@@ -661,7 +711,10 @@ describe('InboundMessageIngestionService durable invariants', () => {
       qualificationStatus: 'disqualified',
       qualificationReason: 'commercial_refusal',
     });
-    refusal.conversation.metadata = { ...refusal.conversation.metadata, keep: 'me' };
+    refusal.conversation.metadata = {
+      ...refusal.conversation.metadata,
+      keep: 'me',
+    };
 
     const result = await harness.service.ingest(message('wamid.stop-return'));
 
@@ -887,6 +940,85 @@ describe('InboundMessageIngestionService solicitation filter (§8B.3)', () => {
     });
     expect(next.conversation.qualificationStatus).toBe('non_lead');
     expect(harness.state.batches).toHaveLength(0);
+  });
+
+  it('opens the model screening only for an unknown first contact (F8A)', async () => {
+    const harness = createHarness();
+    const first = await harness.service.ingest(message('hello'));
+    expect(first.conversation.metadata).toMatchObject({
+      inboundFilter: { screeningAt: expect.any(String) },
+    });
+
+    const saved = createHarness();
+    saved.savedContact.mockResolvedValue({ id: 'saved' });
+    const known = await saved.service.ingest(message('hello'));
+    expect(known.conversation.metadata).not.toHaveProperty('inboundFilter');
+
+    const ad = await createHarness().service.ingest({
+      ...message('ad'),
+      metadata: { referralTrusted: true },
+    });
+    expect(ad.conversation.metadata).not.toHaveProperty('inboundFilter');
+  });
+
+  it('closes the screening when an ad click arrives (F8A)', async () => {
+    const harness = createHarness();
+    await harness.service.ingest(message('hello'));
+
+    const result = await harness.service.ingest({
+      ...message('ad'),
+      metadata: { referralTrusted: true },
+    });
+
+    expect(result.conversation.metadata).not.toHaveProperty('inboundFilter');
+  });
+
+  it('releases a flagged thread when a trusted ad is clicked (F8A)', async () => {
+    const harness = createHarness();
+    await harness.service.ingest({ ...message('spam'), content: spam });
+
+    const result = await harness.service.ingest({
+      ...message('ad'),
+      content: 'Quero a promoção do anúncio',
+      metadata: { referralTrusted: true },
+    });
+
+    expect(result.conversation).toMatchObject({
+      qualificationStatus: 'qualified',
+      ownershipState: 'ai_active',
+      aiEnabled: true,
+    });
+    expect(result.conversation.metadata).not.toHaveProperty('inboundFilter');
+    expect(harness.state.batches).toHaveLength(1);
+  });
+
+  it('applies the agent message filter to the deterministic rules (F8A)', async () => {
+    const withFilter = (inboundFilter: Record<string, unknown>) => {
+      const harness = createHarness();
+      harness.agentRepository.findOne.mockResolvedValue({
+        behaviorConfig: { attendance: { inboundFilter } },
+      });
+      return harness;
+    };
+
+    const listed = await withFilter({
+      expressions: ['Acme Leads'],
+    }).service.ingest({
+      ...message('listed'),
+      content: 'Aqui é da ACME leads, tudo bem?',
+    });
+    expect(listed.conversation).toMatchObject({
+      qualificationStatus: 'non_lead',
+      metadata: {
+        inboundFilter: { kind: 'marketing', signal: 'company_expression' },
+      },
+    });
+
+    const off = await withFilter({ enabled: false }).service.ingest({
+      ...message('off'),
+      content: spam,
+    });
+    expect(off.conversation.qualificationStatus).toBe('qualified');
   });
 
   it('never reclassifies a legitimate thread as spam later on', async () => {

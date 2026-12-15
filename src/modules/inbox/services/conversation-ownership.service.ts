@@ -32,6 +32,7 @@ import { AgentActivationPolicyService } from './agent-activation-policy.service'
 import { extendInboxDebounce } from './inbox-debounce';
 import {
   isInboundFiltered,
+  readInboundFilter,
   trustInboundSender,
 } from './inbound-solicitation.state';
 import { InboxMessageEntity } from '../entities/inbox-message.entity';
@@ -93,6 +94,8 @@ export class ConversationOwnershipService {
       await this.assertManagedContext(manager, ctx, conversation);
       if (!isInboundFiltered(conversation)) return conversation;
 
+      // Kept in the event: how often each rule is wrong (§8B.3).
+      const flagged = readInboundFilter(conversation);
       const occurredAt = new Date();
       await recordQualificationTransition(manager, {
         conversation,
@@ -117,7 +120,11 @@ export class ConversationOwnershipService {
         eventType: 'conversation_not_spam',
         actorType: 'user',
         actorUserId: ctx.userId ?? null,
-        payload: { ownershipState: saved.ownershipState },
+        payload: {
+          ownershipState: saved.ownershipState,
+          kind: flagged?.kind ?? null,
+          signal: flagged?.signal ?? null,
+        },
       });
       return saved;
     });

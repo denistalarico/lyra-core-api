@@ -1,4 +1,5 @@
 import type { AgentDisposition } from '../../leadflow-agents/catalog/agent-disposition.catalog';
+import type { InboundKind } from '../../leadflow-agents/catalog/agent-inbound-filter.catalog';
 import type { AgentIntent } from '../../leadflow-agents/catalog/agent-scope.catalog';
 
 export type InboxProviderUsage = {
@@ -146,6 +147,12 @@ export type AgentDecisionV1 = {
    * supervised mock: nothing ends on what was not classified.
    */
   disposition?: AgentDisposition | null;
+  /**
+   * Who is writing (§8B.3), classified from a closed list. The server only acts
+   * on it for a first contact (`inbound-classification.ts`). Absent on
+   * decisions stored before it existed and on the supervised mock.
+   */
+  inbound_kind?: InboundKind | null;
   proposed_actions: Array<{
     type:
       | 'set_stage'

@@ -42,6 +42,16 @@ import {
   type DispositionOutcome,
 } from '../runtime/agent-disposition';
 import {
+  applyInboundClassification,
+  inboundHoldsBack,
+  inboundSuppresses,
+  resolveInboundClassification,
+  resolveInboundClassifyMode,
+  type InboundClassification,
+  type InboundClassificationContext,
+} from '../runtime/inbound-classification';
+import { resolveInboundFilterSettings } from '../../leadflow-agents/catalog/agent-inbound-filter.catalog';
+import {
   ConversationPlaybookDecisionError,
   ConversationPlaybookStateService,
   knownFlowFieldsFrom,
@@ -278,6 +288,23 @@ export class InboxAgentSimulationService {
     };
     if (dto.promptOnly) return summary;
 
+    // The simulation has no sender to look up: it is screened as an unknown one.
+    const inboundFilterSettings = resolveInboundFilterSettings(
+      configuredProfile.attendance?.inboundFilter,
+    );
+    const inboundContext: InboundClassificationContext = {
+      mode:
+        dto.inboundMode ??
+        resolveInboundClassifyMode(process.env.LEADFLOW_INBOUND_CLASSIFY_MODE),
+      enabled: inboundFilterSettings.enabled,
+      sensitivity: inboundFilterSettings.sensitivity,
+      screening: dto.inboundScreening ?? priorAgentReplies === 0,
+      inboundRefs: messages
+        .filter((message) => message.direction === 'inbound')
+        .map((message) => message.evidenceRef),
+      refusalReviewPending: false,
+    };
+
     const allowedEvidenceRefs = messages.map((message) => message.evidenceRef);
     const correlationId = randomUUID();
     const attempts: Array<{
@@ -329,6 +356,16 @@ export class InboxAgentSimulationService {
         try {
           this.schema.assert(result.decision);
           this.schema.assertEvidenceRefs(result.decision, allowedEvidenceRefs);
+          // Same as the live runtime: nothing of a flagged decision is kept.
+          if (
+            inboundSuppresses(
+              resolveInboundClassification(result.decision, inboundContext),
+            )
+          ) {
+            decision = result.decision;
+            attempts.push({ attempt, outcome: 'valid' });
+            break;
+          }
           if (playbook)
             this.playbookState.assertDecision({
               previous,
@@ -392,6 +429,14 @@ export class InboxAgentSimulationService {
       throw error;
     }
 
+    const inboundOutcome: InboundClassification =
+      decision && !scopeForced
+        ? resolveInboundClassification(decision, inboundContext)
+        : { kind: 'none', inboundKind: null, reason: 'not_screening' };
+    const inboundKind = decision?.inbound_kind ?? null;
+    const inboundModelReply = decision?.reply ?? null;
+    if (decision)
+      decision = applyInboundClassification(decision, inboundOutcome);
     const modelReply = decision?.reply ?? null;
     const scopeOutcome = resolveAgentScope({
       agentType: agent.type,
@@ -440,26 +485,30 @@ export class InboxAgentSimulationService {
     const dispositionModelReply = decision?.reply ?? null;
     if (decision)
       decision = applyDispositionOutcome(decision, dispositionOutcome);
-    const actionPlan = decision
-      ? await this.actionPlanner.plan({
-          tenantId: ctx.tenantId,
-          workspaceId,
-          businessMode,
-          opportunity: null,
-          decision,
-          playbook,
-          transitionCatalog: null,
-          opportunityWillBeEnsured: true,
-          allowedServices: canonicalStringList(
-            settings?.companyContextPublished?.offers,
-          ),
-          allowedDecisionActions: roleAllows,
-        })
-      : [];
+    const actionPlan =
+      decision && !inboundSuppresses(inboundOutcome)
+        ? await this.actionPlanner.plan({
+            tenantId: ctx.tenantId,
+            workspaceId,
+            businessMode,
+            opportunity: null,
+            decision,
+            playbook,
+            transitionCatalog: null,
+            opportunityWillBeEnsured: !inboundHoldsBack(inboundOutcome),
+            allowedServices: canonicalStringList(
+              settings?.companyContextPublished?.offers,
+            ),
+            allowedDecisionActions: roleAllows,
+          })
+        : [];
 
     // Where the conversation would stand after this reply, for the next turn.
     const nextProgress =
-      decision && attendanceFlow && playbook
+      decision &&
+      attendanceFlow &&
+      playbook &&
+      !inboundSuppresses(inboundOutcome)
         ? this.playbookState.apply({
             previous,
             playbook,
@@ -507,6 +556,28 @@ export class InboxAgentSimulationService {
                   scopeOutcome.intent,
                 ]),
               ],
+      },
+      inboundClassification: {
+        value: inboundKind,
+        mode: inboundContext.mode,
+        outcome: inboundOutcome.kind,
+        ...(inboundOutcome.kind === 'none'
+          ? { ignored: inboundOutcome.reason }
+          : {}),
+        // In shadow nothing is applied; the verdict is only recorded.
+        ...(inboundOutcome.kind === 'flag' || inboundOutcome.kind === 'unclear'
+          ? { applied: inboundOutcome.live }
+          : {}),
+        // The reply the model wrote, when the server dropped it.
+        ...(decision && inboundModelReply !== modelReply
+          ? { modelReply: inboundModelReply }
+          : {}),
+        // Send this back as `inboundScreening` to continue the conversation.
+        screeningOpen:
+          inboundContext.screening &&
+          (inboundOutcome.kind === 'unclear' ||
+            (inboundOutcome.kind === 'none' &&
+              inboundOutcome.reason !== 'low_confidence')),
       },
       disposition: {
         value: decision?.disposition ?? null,

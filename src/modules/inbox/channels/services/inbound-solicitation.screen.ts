@@ -32,6 +32,16 @@ interface ScreenInput {
   conversation: InboxConversationEntity | null;
   occurredAt: Date;
   contactRelationshipResolver?: ContactRelationshipResolver;
+  /** The agent's message filter; absent = on, with no company expressions. */
+  filter?: { enabled: boolean; expressions: string[] };
+}
+
+/** An ad or referral click: "I want the offer from the ad" is a lead. */
+export function hasAdReferral(input: NormalizedInboundMessage): boolean {
+  return (
+    input.metadata?.referralTrusted === true ||
+    Boolean(readAttributionObservation(input.metadata))
+  );
 }
 
 /**
@@ -50,14 +60,18 @@ export async function screenInboundSolicitation(
   if (!SCREENED_CHANNELS.includes(input.channelType)) return null;
   if (readInboundFilter(conversation)?.trustedAt) return null;
 
+  // The loop guard stays on with the filter off: it stops two bots talking.
   const match = conversation
     ? (matchAutoAttendant(input.content) ??
       (await matchLoop(manager, screen, conversation)))
-    : matchFirstInbound({
-        channelType: input.channelType,
-        senderId: input.externalThreadId,
-        content: input.content,
-      });
+    : screen.filter?.enabled === false
+      ? null
+      : matchFirstInbound({
+          channelType: input.channelType,
+          senderId: input.externalThreadId,
+          content: input.content,
+          expressions: screen.filter?.expressions,
+        });
   if (!match) return null;
   return (await hasKnownRelationship(manager, screen)) ? null : match;
 }
@@ -96,19 +110,28 @@ async function matchLoop(
     : null;
 }
 
+/**
+ * A first contact nothing vouches for: the model classifies it (layer 2). Only
+ * asked for a new thread.
+ */
+export async function isInboundScreeningCandidate(
+  manager: EntityManager,
+  screen: ScreenInput,
+): Promise<boolean> {
+  return (
+    !screen.conversation &&
+    SCREENED_CHANNELS.includes(screen.input.channelType) &&
+    !(await hasKnownRelationship(manager, screen))
+  );
+}
+
 /** §8B.3 bypass: any sign that this is a relationship, not a blast. */
 async function hasKnownRelationship(
   manager: EntityManager,
   screen: ScreenInput,
 ): Promise<boolean> {
   const { input, conversation } = screen;
-  // "I want the offer from the ad" is a lead, whatever it looks like.
-  if (
-    input.metadata?.referralTrusted === true ||
-    readAttributionObservation(input.metadata)
-  ) {
-    return true;
-  }
+  if (hasAdReferral(input)) return true;
   if (conversation) {
     if (
       ['human_active', 'handoff_requested'].includes(

@@ -5,12 +5,13 @@
  * Only strong evidence belongs here. A match silences the agent, so a lead
  * written off by mistake gets no answer until a person says "not spam": when in
  * doubt, leave it out. Offers that need judgement (services, credit, promotion
- * with a link) are for the model to classify (F8A), not for these rules.
+ * with a link) are for the model to classify (F8A, `inbound-classification.ts`),
+ * not for these rules.
  *
  * Bump the version when a rule changes so a flag can be traced to the rules
  * that were in force.
  */
-export const LEADFLOW_SOLICITATION_CATALOG_VERSION = 1;
+export const LEADFLOW_SOLICITATION_CATALOG_VERSION = 2;
 
 export type InboundSolicitationKind = 'marketing' | 'spam' | 'automated';
 
@@ -21,7 +22,11 @@ export type InboundSolicitationSignal =
   | 'automatic_notice'
   | 'bulk_sender_id'
   | 'auto_attendant'
-  | 'repeated_loop';
+  | 'repeated_loop'
+  /** An expression the company listed in the agent's message filter. */
+  | 'company_expression'
+  /** Layer 2: the model's `inbound_kind`, applied by the runtime. */
+  | 'model_classification';
 
 export interface InboundSolicitationMatch {
   kind: InboundSolicitationKind;
@@ -78,6 +83,17 @@ function normalize(value: string): string {
     .trim();
 }
 
+/** Whole words only: "sol" must not match "solicito". */
+function containsExpression(text: string, expression: string): boolean {
+  const needle = normalize(expression).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return Boolean(
+    needle &&
+    new RegExp(`(?<![\\p{L}\\p{N}])${needle}(?![\\p{L}\\p{N}])`, 'u').test(
+      text,
+    ),
+  );
+}
+
 /** Automatic answering systems, recognizable at any point of a conversation. */
 export function matchAutoAttendant(
   content: string,
@@ -93,6 +109,8 @@ export function matchFirstInbound(input: {
   channelType: string;
   senderId: string;
   content: string;
+  /** The company's own expressions from the agent's message filter. */
+  expressions?: string[];
 }): InboundSolicitationMatch | null {
   // Alphanumeric senders and short codes are machines; people have numbers.
   if (input.channelType === 'sms') {
@@ -103,6 +121,9 @@ export function matchFirstInbound(input: {
   }
   const text = normalize(input.content);
   if (!text) return null;
+  if (input.expressions?.some((item) => containsExpression(text, item))) {
+    return { kind: 'marketing', signal: 'company_expression' };
+  }
   if (UNSUBSCRIBE_FOOTERS.some((rule) => rule.test(text))) {
     return { kind: 'marketing', signal: 'unsubscribe_footer' };
   }

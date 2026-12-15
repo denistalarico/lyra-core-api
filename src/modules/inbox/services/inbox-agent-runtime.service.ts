@@ -75,6 +75,25 @@ import {
   type DispositionLossReason,
   type DispositionOutcome,
 } from '../runtime/agent-disposition';
+import { cancelPendingInboxBatches } from './inbox-debounce';
+import {
+  applyInboundClassification,
+  inboundClassificationAudit,
+  inboundHoldsBack,
+  inboundSuppresses,
+  resolveInboundClassification,
+  resolveInboundClassifyMode,
+  type InboundClassification,
+  type InboundClassificationContext,
+} from '../runtime/inbound-classification';
+import { resolveInboundFilterSettings } from '../../leadflow-agents/catalog/agent-inbound-filter.catalog';
+import { LEADFLOW_SOLICITATION_CATALOG_VERSION } from './inbound-solicitation.catalog';
+import {
+  closeInboundScreening,
+  isInboundScreeningOpen,
+  recordInboundFlag,
+  recordInboundUnclear,
+} from './inbound-solicitation.state';
 import {
   applyScopeOutcome,
   forceScopeHandoff,
@@ -811,6 +830,30 @@ export class InboxAgentRuntimeService {
       let repairReason: string | null = null;
       let repairPlaybookDetails: ConversationPlaybookDecisionErrorDetails = {};
       let scopeForced = false;
+      // The model's marketing/spam filter (§8B.3): only a first contact the
+      // ingestion left open, never a thread a person wrote in or with a card.
+      const inboundFilterSettings = resolveInboundFilterSettings(
+        configuredProfile.attendance?.inboundFilter,
+      );
+      const inboundContext: InboundClassificationContext = {
+        mode: resolveInboundClassifyMode(this.config.inboundClassifyMode),
+        enabled: inboundFilterSettings.enabled,
+        sensitivity: inboundFilterSettings.sensitivity,
+        screening:
+          isInboundScreeningOpen(conversation) &&
+          conversation.qualificationStatus === 'qualified' &&
+          !activeOpportunityCandidate &&
+          !messageProjection.some(
+            (message) =>
+              message.direction === 'outbound' &&
+              (message.senderType === 'user' ||
+                message.senderType === 'external'),
+          ),
+        inboundRefs: messageProjection
+          .filter((message) => message.direction === 'inbound')
+          .map((message) => message.evidenceRef),
+        refusalReviewPending: Boolean(pendingStop?.awaitingAgent),
+      };
       const allowedEvidenceRefs = [
         ...messageProjection.map((item) => item.evidenceRef),
         ...transcriptionProjection
@@ -877,6 +920,19 @@ export class InboxAgentRuntimeService {
               providerResult.decision,
               allowedEvidenceRefs,
             );
+            // Nothing of a decision about spam is kept, so the conversation
+            // rules below do not apply to it (a repair could force a handoff).
+            if (
+              inboundSuppresses(
+                resolveInboundClassification(
+                  providerResult.decision,
+                  inboundContext,
+                ),
+              )
+            ) {
+              proposal = providerResult.decision;
+              break;
+            }
             if (conversationPlaybook) {
               progressReader.assertDecision({
                 previous: currentProgress,
@@ -949,6 +1005,11 @@ export class InboxAgentRuntimeService {
         return null;
       }
       if (!providerResult || !proposal) return null;
+      const inboundOutcome: InboundClassification = scopeForced
+        ? { kind: 'none', inboundKind: null, reason: 'not_screening' }
+        : resolveInboundClassification(proposal, inboundContext);
+      proposal = applyInboundClassification(proposal, inboundOutcome);
+      const suppressed = inboundSuppresses(inboundOutcome);
       // The scope is applied to the validated decision: the channel text comes
       // from the registry, the commercial moves are dropped, and the flow stays
       // where it was. A forced handoff is already final.
@@ -1008,20 +1069,24 @@ export class InboxAgentRuntimeService {
               reason: 'scope',
             };
       proposal = applyDispositionOutcome(proposal, dispositionOutcome);
-      const actionPlan = await this.actionPlanner.plan({
-        tenantId: batch.tenantId,
-        workspaceId: batch.workspaceId,
-        businessMode: effectiveBusinessMode,
-        opportunity,
-        decision: proposal,
-        playbook: conversationPlaybook,
-        opportunityWillBeEnsured:
-          conversation.qualificationStatus === 'qualified' &&
-          !incompatibleActiveOpportunity,
-        allowedServices,
-        transitionCatalog: stageTransitionCatalog,
-        allowedDecisionActions: roleAllows,
-      });
+      const holdsBack = inboundHoldsBack(inboundOutcome);
+      const actionPlan = suppressed
+        ? []
+        : await this.actionPlanner.plan({
+            tenantId: batch.tenantId,
+            workspaceId: batch.workspaceId,
+            businessMode: effectiveBusinessMode,
+            opportunity,
+            decision: proposal,
+            playbook: conversationPlaybook,
+            opportunityWillBeEnsured:
+              !holdsBack &&
+              conversation.qualificationStatus === 'qualified' &&
+              !incompatibleActiveOpportunity,
+            allowedServices,
+            transitionCatalog: stageTransitionCatalog,
+            allowedDecisionActions: roleAllows,
+          });
       return await this.dataSource.transaction(async (manager) => {
         const lockedConversation = await manager
           .getRepository(InboxConversationEntity)
@@ -1137,7 +1202,32 @@ export class InboxAgentRuntimeService {
         if (lockedConversation.businessMode !== effectiveBusinessMode) {
           lockedConversation.businessMode = effectiveBusinessMode;
         }
-        if (conversationPlaybook) {
+        const latestContext = Boolean(
+          latestInbound &&
+          contextInbound &&
+          latestInbound.id === contextInbound.id,
+        );
+        // Stale: a newer message may show a customer, so the next turn judges.
+        const classification: InboundClassification =
+          inboundOutcome.kind !== 'none' && !latestContext
+            ? {
+                kind: 'none',
+                inboundKind: proposal.inbound_kind ?? null,
+                reason: 'stale_context',
+              }
+            : inboundOutcome;
+        if (
+          latestContext &&
+          inboundContext.screening &&
+          isInboundScreeningOpen(lockedConversation)
+        ) {
+          await this.recordInboundClassification(
+            manager,
+            lockedConversation,
+            classification,
+          );
+        }
+        if (conversationPlaybook && !suppressed) {
           const nextProgress = progressReader.apply({
             previous: progressReader.read(lockedConversation.metadata),
             playbook: conversationPlaybook,
@@ -1154,11 +1244,6 @@ export class InboxAgentRuntimeService {
             [PLAYBOOK_PROGRESS_METADATA_KEY]: nextProgress,
           };
         }
-        const latestContext = Boolean(
-          latestInbound &&
-          contextInbound &&
-          latestInbound.id === contextInbound.id,
-        );
         if (latestContext && scopeRedirectedIntent) {
           lockedConversation.metadata = recordScopeRedirect(
             lockedConversation.metadata,
@@ -1185,7 +1270,7 @@ export class InboxAgentRuntimeService {
             inboundRef,
           ) !== outOfScopeStreakBefore(dispositionStateBefore, inboundRef);
         const closeAllowed = latestContext && !dispositionStateChanged;
-        if (latestContext) {
+        if (latestContext && !suppressed) {
           refusalReview = await this.persistDecisionFollowUp(
             manager,
             lockedConversation,
@@ -1244,7 +1329,7 @@ export class InboxAgentRuntimeService {
         // The server has just closed the conversation: there is nothing left to
         // send, create or queue for review.
         const policyActions =
-          refusalConfirmed || dispositionApplied
+          refusalConfirmed || dispositionApplied || suppressed
             ? []
             : this.evaluateGovernedActions({
                 decisionId,
@@ -1268,6 +1353,8 @@ export class InboxAgentRuntimeService {
                   settings?.companyContextPublishedHash ?? null,
                 latestContext,
                 latestInbound,
+                // No card until an unclear contact says what it wants.
+                holdOpportunity: holdsBack,
                 // The E.164 recipient check only applies to WhatsApp — Instagram and
                 // Messenger thread ids (`instagram:...`, `facebook_messenger:...`)
                 // are never phone numbers, so isAuthorized() would reject them by
@@ -1324,6 +1411,10 @@ export class InboxAgentRuntimeService {
               ? { closure: dispositionWould.closure }
               : undefined),
         );
+        const inboundAudit = inboundClassificationAudit(
+          proposal,
+          classification,
+        );
         const decision = await manager
           .getRepository(InboxAgentDecisionEntity)
           .save({
@@ -1352,6 +1443,7 @@ export class InboxAgentRuntimeService {
               automaticHandoffAllowed: this.config.autoHandoffEnabled,
               actions: policyActions,
               ...(refusalReview ? { refusalReview } : {}),
+              ...(inboundAudit ? { inboundClassification: inboundAudit } : {}),
               ...(dispositionAuditRecord
                 ? { disposition: dispositionAuditRecord }
                 : {}),
@@ -1493,6 +1585,57 @@ export class InboxAgentRuntimeService {
         'processing_finished',
       );
     }
+  }
+
+  /**
+   * What the screening concluded, on the locked conversation. A live flag has
+   * the same effect as the deterministic rules (§8B.3): kept and visible,
+   * never answered, until a person says "not spam".
+   */
+  private async recordInboundClassification(
+    manager: EntityManager,
+    conversation: InboxConversationEntity,
+    outcome: InboundClassification,
+  ): Promise<void> {
+    const occurredAt = new Date();
+    if (outcome.kind === 'unclear') {
+      if (outcome.live)
+        conversation.metadata = recordInboundUnclear(
+          conversation.metadata,
+          occurredAt,
+        );
+      return;
+    }
+    // Only "no verdict yet" keeps the first contact open.
+    if (outcome.kind === 'none' && outcome.reason !== 'low_confidence') return;
+    if (outcome.kind !== 'flag' || !outcome.live) {
+      conversation.metadata = closeInboundScreening(conversation.metadata);
+      return;
+    }
+    const reason = `inbound_${outcome.inboundKind}`;
+    await recordQualificationTransition(manager, {
+      conversation,
+      previousStatus: conversation.qualificationStatus,
+      newStatus: 'non_lead',
+      reason,
+      actor: { type: 'system' },
+      occurredAt,
+    });
+    conversation.qualificationStatus = 'non_lead';
+    conversation.qualificationReason = reason;
+    conversation.ownershipState = 'paused';
+    conversation.ownershipVersion += 1;
+    conversation.ownershipChangedAt = occurredAt;
+    conversation.ownershipReason = reason;
+    conversation.aiEnabled = false;
+    conversation.metadata = recordInboundFlag(conversation.metadata, {
+      flaggedAt: occurredAt.toISOString(),
+      kind: outcome.inboundKind,
+      signal: 'model_classification',
+      catalogVersion: LEADFLOW_SOLICITATION_CATALOG_VERSION,
+      sourceMessageId: outcome.evidenceRef.replace(/^message:/, ''),
+    });
+    await cancelPendingInboxBatches(manager, conversation, 'inbound_filtered');
   }
 
   private async persistDecisionFollowUp(
@@ -1794,6 +1937,7 @@ export class InboxAgentRuntimeService {
     initialStageId: string | null;
     canonicalIdentityResolved: boolean;
     activeOpportunityResolved: boolean;
+    holdOpportunity?: boolean;
   }) {
     const actions: Array<{
       type: InboxGovernedActionType;
@@ -1813,7 +1957,8 @@ export class InboxAgentRuntimeService {
     });
     if (
       input.conversation.qualificationStatus === 'qualified' &&
-      !input.activeOpportunityResolved
+      !input.activeOpportunityResolved &&
+      !input.holdOpportunity
     ) {
       actions.push({
         type: 'ensure_opportunity',

@@ -322,7 +322,7 @@ describe('InboxAgentSimulationService scope by role', () => {
       promptOnly: true,
     })) as unknown as { prompt: { systemPolicy: string } };
     const policy = turn.prompt.systemPolicy;
-    expect(policy).toContain('platform-system-policy-v15');
+    expect(policy).toContain('platform-system-policy-v16');
     expect(policy).toContain('Preencha sempre intent');
     expect(policy).toContain('Escopo: você atende support_request');
     expect(policy).toContain('- sales_interest (');
