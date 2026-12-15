@@ -397,6 +397,58 @@ describe('InboxProviderService', () => {
     },
   );
 
+  it('closes the flow field to the ids of the agent flow, and to null without one', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { content: JSON.stringify(validDecision()) },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+      ),
+    );
+    const provider = liveDecisionProvider();
+    const flowSchemaOf = (callIndex: number) => {
+      const init = fetchMock.mock.calls[callIndex][1] as RequestInit;
+      const body = JSON.parse(init.body as string) as {
+        response_format: {
+          json_schema: {
+            schema: {
+              required: string[];
+              properties: { flow: Record<string, unknown> };
+            };
+          };
+        };
+      };
+      const schema = body.response_format.json_schema.schema;
+      expect(schema.required).toContain('flow');
+      return schema.properties.flow;
+    };
+    await provider.decide({
+      ...decisionInput(),
+      flow: { nodeIds: ['b', 'a', 'a'], branchIds: ['x'] },
+    });
+    expect(flowSchemaOf(0)).toMatchObject({
+      anyOf: [
+        { type: 'null' },
+        {
+          additionalProperties: false,
+          required: ['node_id', 'transition', 'branch_id'],
+          properties: {
+            node_id: { enum: ['a', 'b'] },
+            branch_id: { anyOf: [{ type: 'null' }, { enum: ['x'] }] },
+          },
+        },
+      ],
+    });
+    await provider.decide(decisionInput());
+    expect(flowSchemaOf(1)).toEqual({ type: 'null' });
+  });
+
   it('categorizes a Structured Outputs refusal without attempting schema repair', async () => {
     jest.spyOn(global, 'fetch').mockResolvedValue(
       Response.json({

@@ -13,11 +13,13 @@ import { projectLeadFlowOperationalRules } from '../../leadflow-agents/services/
 import { LeadFlowBusinessModeTemplateEntity } from '../../leadflow-settings/entities/leadflow-business-mode-template.entity';
 import type { SimulateAgentDecisionDto } from '../dto/simulate-agent-decision.dto';
 import {
+  attendanceFlowFor,
   businessModeInstructionFor,
   resolveDecisionActions,
   playbookWithAddons,
   selectConversationPlaybook,
 } from '../runtime/agent-decision-inputs';
+import { resolveFlowState } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { readFormsAddonEnabled } from '../../forms/forms-addon.state';
 import {
   AgentDecisionPromptBuilder,
@@ -28,7 +30,9 @@ import { agentPromptProfileFrom } from '../runtime/agent-prompt-profile';
 import {
   ConversationPlaybookDecisionError,
   ConversationPlaybookStateService,
+  knownFlowFieldsFrom,
   type ConversationPlaybookDecisionErrorDetails,
+  type ConversationPlaybookProgress,
 } from '../runtime/conversation-playbook-state.service';
 import { InboxProviderService } from '../runtime/inbox-provider.service';
 import {
@@ -92,19 +96,51 @@ export class InboxAgentSimulationService {
           .getOne()
       : null;
     const businessMode = settings?.businessModeKey ?? agent.businessModeKey;
-    const agentProfile = agentPromptProfileFrom({ snapshot: contract, agent });
+    const configuredProfile = agentPromptProfileFrom({
+      snapshot: contract,
+      agent,
+    });
+    const configuredFlow = configuredProfile.attendance?.flow;
+    const sentState = configuredFlow
+      ? resolveFlowState(configuredFlow, dto.flowState)
+      : null;
+    // The simulation keeps no conversation: the flow state and the fields
+    // already collected travel in the request, as the live runtime reads them
+    // from the conversation.
+    const previous = sentState
+      ? ({
+          flow: sentState,
+          facts: Object.fromEntries(
+            (dto.flowState?.knownFields ?? []).map((key) => [
+              key,
+              {
+                value: '',
+                evidenceRefs: [],
+                confidence: 1,
+                requiresConfirmation: false,
+                decisionId: 'simulation',
+              },
+            ]),
+          ),
+        } as unknown as ConversationPlaybookProgress)
+      : null;
     const playbook = await playbookWithAddons(
       selectConversationPlaybook(
         template,
         businessMode,
         agent.type,
-        agentProfile.attendance,
+        configuredProfile.attendance,
+        sentState,
       ),
       () =>
         readFormsAddonEnabled(this.dataSource, {
           tenantId: ctx.tenantId,
           workspaceId,
         }),
+    );
+    const { flow: attendanceFlow, profile: agentProfile } = attendanceFlowFor(
+      configuredProfile,
+      playbook,
     );
     const operationalRules = settings
       ? projectLeadFlowOperationalRules(
@@ -177,6 +213,8 @@ export class InboxAgentSimulationService {
       appointmentHandoffMode:
         rolePolicy.appointmentHandoff && isAppointmentHandoffMode(template),
       conversationProgress: { canonicalFacts },
+      flowState: attendanceFlow ? sentState : null,
+      knownFields: knownFlowFieldsFrom(previous, canonicalFacts),
       agent: agentProfile,
       agentProfileVersion: 0,
       companyContext: settings?.companyContextPublished ?? {},
@@ -240,6 +278,14 @@ export class InboxAgentSimulationService {
           ownership,
           allowedActions,
           allowedEvidenceRefs,
+          flow: attendanceFlow
+            ? {
+                nodeIds: attendanceFlow.nodes.map((node) => node.id),
+                branchIds: attendanceFlow.nodes.flatMap((node) =>
+                  (node.branches ?? []).map((branch) => branch.id),
+                ),
+              }
+            : null,
           systemPolicy: repairReason
             ? `${prompt.systemPolicy}\n${decisionRepairInstruction(
                 repairReason,
@@ -258,10 +304,18 @@ export class InboxAgentSimulationService {
           this.schema.assertEvidenceRefs(result.decision, allowedEvidenceRefs);
           if (playbook)
             this.playbookState.assertDecision({
-              previous: null,
+              previous,
               playbook,
               decision: result.decision,
               priorAgentReplies,
+              canonicalFacts,
+            });
+          if (attendanceFlow)
+            this.playbookState.assertFlowDecision({
+              flow: attendanceFlow,
+              previous,
+              decision: result.decision,
+              playbook,
               canonicalFacts,
             });
           decision = result.decision;
@@ -306,8 +360,38 @@ export class InboxAgentSimulationService {
         })
       : [];
 
+    // Where the conversation would stand after this reply, for the next turn.
+    const nextProgress =
+      decision && attendanceFlow && playbook
+        ? this.playbookState.apply({
+            previous,
+            playbook,
+            decision,
+            decisionId: 'simulation',
+            conversionKey: 'simulation',
+            contactId: null,
+            opportunityId: null,
+            canonicalFacts,
+            flow: attendanceFlow,
+          })
+        : null;
+
     return {
       ...summary,
+      ...(attendanceFlow
+        ? {
+            flow: {
+              state: nextProgress?.flow
+                ? {
+                    ...nextProgress.flow,
+                    knownFields: Object.entries(nextProgress.facts)
+                      .filter(([, fact]) => !fact.requiresConfirmation)
+                      .map(([key]) => key),
+                  }
+                : null,
+            },
+          }
+        : {}),
       provider: result?.provider ?? null,
       model: result?.model ?? null,
       usage: result?.usage ?? null,

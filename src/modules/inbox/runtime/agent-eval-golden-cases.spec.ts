@@ -3,13 +3,15 @@ import {
   resolveLeadFlowOutreachStop,
   resolveLeadFlowRefusalReview,
 } from '../services/leadflow-outreach-stop';
+import { ATTENDANCE_FLOW_MODELS } from '../../leadflow-agents/catalog/attendance-flow.catalog';
+import { validateFlowDecision } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { INBOX_AGENT_GOLDEN_CASES } from './agent-eval-golden-cases';
 
 describe('Inbox Agent synthetic golden cases', () => {
   it('versions the required PII-free activation scenarios', () => {
-    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(23);
+    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(29);
     expect(new Set(INBOX_AGENT_GOLDEN_CASES.map((item) => item.id)).size).toBe(
-      23,
+      29,
     );
     expect(
       INBOX_AGENT_GOLDEN_CASES.every(
@@ -76,5 +78,39 @@ describe('Inbox Agent synthetic golden cases', () => {
     if (id === 'reopen-after-refusal') {
       expect(recognizeLeadFlowRefusal(scenario.messages[0])).toBe('no_longer_interested');
     }
+  });
+
+  it.each(
+    INBOX_AGENT_GOLDEN_CASES.filter((item) => item.flow).map(
+      (item) => [item.id, item] as const,
+    ),
+  )('runs the flow scenario %s against the server rules', (_id, scenario) => {
+    const { modelKey, from, known = [], move } = scenario.flow!;
+    const flow = ATTENDANCE_FLOW_MODELS.find(
+      (model) => model.key === modelKey,
+    )!.flow;
+    const state = from
+      ? { nodeId: from, branchId: null, visited: [], turnsInNode: 1 }
+      : null;
+    const attempt = move.accepted
+      ? move
+      : { ...move.attempted, turnsInNode: move.turnsInNode };
+    const stateWithTurns =
+      state && 'turnsInNode' in attempt && attempt.turnsInNode
+        ? { ...state, turnsInNode: attempt.turnsInNode }
+        : state;
+    const violation = validateFlowDecision(
+      flow,
+      stateWithTurns,
+      {
+        node_id: attempt.nodeId,
+        transition: attempt.transition,
+        branch_id: attempt.branchId ?? null,
+      },
+      attempt.transition === 'handoff',
+      new Set(known),
+    );
+    if (move.accepted) expect(violation).toBeNull();
+    else expect(violation?.code).toBe(move.code);
   });
 });

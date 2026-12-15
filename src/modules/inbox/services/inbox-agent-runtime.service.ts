@@ -53,11 +53,13 @@ import { LeadFlowClientSettingsEntity } from '../../leadflow-settings/entities/l
 import { LeadFlowBusinessModeTemplateEntity } from '../../leadflow-settings/entities/leadflow-business-mode-template.entity';
 import { LeadFlowSettingsContextType } from '../../leadflow-settings/enums/leadflow-settings-context-type.enum';
 import {
+  attendanceFlowFor,
   businessModeInstructionFor,
   resolveDecisionActions,
   playbookWithAddons,
   selectConversationPlaybook,
 } from '../runtime/agent-decision-inputs';
+import { resolveFlowState } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { readFormsAddonEnabled } from '../../forms/forms-addon.state';
 import { agentPromptProfileFrom } from '../runtime/agent-prompt-profile';
 import { InboxAgentDecisionEntity } from '../entities/inbox-agent-decision.entity';
@@ -100,6 +102,7 @@ import {
   ConversationPlaybookDecisionError,
   type ConversationPlaybookDecisionErrorDetails,
   ConversationPlaybookStateService,
+  knownFlowFieldsFrom,
   PLAYBOOK_PROGRESS_METADATA_KEY,
 } from '../runtime/conversation-playbook-state.service';
 
@@ -203,6 +206,26 @@ export function decisionRepairInstruction(
     case 'decision_playbook_cta_required':
       instruction.push(
         `REPAIR_RULE: o contexto já está pronto e o limite de respostas foi atingido (${playbookDetails.priorAgentReplies ?? 0}/${playbookDetails.maxAgentRepliesWithoutCta ?? 0}). Inclua recommended_cta com status diferente de pending e uma chave de ALLOWED_CTAS: ${JSON.stringify(playbookDetails.allowedCtas ?? [])}.`,
+      );
+      break;
+    case 'decision_flow_invalid_node':
+      instruction.push(
+        `REPAIR_RULE: flow.node_id deve ser uma das etapas permitidas a partir de ${JSON.stringify(playbookDetails.currentNodeId ?? 'início do fluxo')}: ${JSON.stringify(playbookDetails.allowedNodeIds ?? [])}, na transição escolhida. Use um movimento da lista "Movimentos permitidos" e conduza a reply para essa etapa.`,
+      );
+      break;
+    case 'decision_flow_invalid_transition':
+      instruction.push(
+        `REPAIR_RULE: flow.transition deve ser uma de ${JSON.stringify(playbookDetails.allowedTransitions ?? [])}. handoff=true só com transition "handoff", e transition "handoff" exige handoff=true com handoff_reason.`,
+      );
+      break;
+    case 'decision_flow_invalid_branch':
+      instruction.push(
+        `REPAIR_RULE: com transition "branch", flow.branch_id deve ser um de ${JSON.stringify(playbookDetails.allowedBranchIds ?? [])} e flow.node_id o destino desse ramo.`,
+      );
+      break;
+    case 'decision_flow_stuck':
+      instruction.push(
+        `REPAIR_RULE: a etapa atual já teve ${playbookDetails.turnsInNode ?? 0} respostas (limite ${playbookDetails.maxTurnsInNode ?? 4}) sem avançar. Não fique nela: avance se o contato já deu o que ela pede, ou chame uma pessoa (handoff=true, handoff_reason="flow_stuck", flow.transition "handoff").`,
       );
       break;
     default:
@@ -562,19 +585,33 @@ export class InboxAgentRuntimeService {
       const opportunity = incompatibleActiveOpportunity
         ? null
         : activeOpportunityCandidate;
-      const agentProfile = agentPromptProfileFrom({
+      const configuredProfile = agentPromptProfileFrom({
         snapshot: version?.snapshot,
         agent,
       });
+      const progressReader =
+        this.playbookState ?? new ConversationPlaybookStateService();
+      const currentProgress = progressReader.read(conversation.metadata);
+      const configuredFlow = configuredProfile.attendance?.flow;
       const conversationPlaybook = await playbookWithAddons(
         selectConversationPlaybook(
           businessModeTemplate,
           effectiveBusinessMode,
           agent.type,
-          agentProfile.attendance,
+          configuredProfile.attendance,
+          configuredFlow
+            ? resolveFlowState(configuredFlow, currentProgress?.flow)
+            : null,
         ),
         () => readFormsAddonEnabled(this.dataSource, batch),
       );
+      const { flow: attendanceFlow, profile: agentProfile } = attendanceFlowFor(
+        configuredProfile,
+        conversationPlaybook,
+      );
+      const flowState = attendanceFlow
+        ? resolveFlowState(attendanceFlow, currentProgress?.flow)
+        : null;
       const canonicalFacts = canonicalConversationFacts({
         conversationTitle: conversation.title,
         opportunityContactName: opportunity?.contactName,
@@ -602,9 +639,6 @@ export class InboxAgentRuntimeService {
               }),
           )
         : [];
-      const progressReader =
-        this.playbookState ?? new ConversationPlaybookStateService();
-      const currentProgress = progressReader.read(conversation.metadata);
       const stageTransitionCatalog =
         opportunity && this.transitionPolicies
           ? await this.transitionPolicies.getAiTransitionCatalog(
@@ -699,6 +733,8 @@ export class InboxAgentRuntimeService {
           ...(currentProgress ?? {}),
           canonicalFacts,
         },
+        flowState,
+        knownFields: knownFlowFieldsFrom(currentProgress, canonicalFacts),
         agent: agentProfile,
         agentProfileVersion: version?.version ?? 0,
         companyContext: settings?.companyContextPublished ?? {},
@@ -753,6 +789,14 @@ export class InboxAgentRuntimeService {
             },
             allowedActions,
             allowedEvidenceRefs,
+            flow: attendanceFlow
+              ? {
+                  nodeIds: attendanceFlow.nodes.map((node) => node.id),
+                  branchIds: attendanceFlow.nodes.flatMap((node) =>
+                    (node.branches ?? []).map((branch) => branch.id),
+                  ),
+                }
+              : null,
             systemPolicy: repairReason
               ? `${prompt.systemPolicy}\n${decisionRepairInstruction(
                   repairReason,
@@ -784,6 +828,14 @@ export class InboxAgentRuntimeService {
                 ).length,
                 canonicalFacts,
               });
+              if (attendanceFlow)
+                progressReader.assertFlowDecision({
+                  flow: attendanceFlow,
+                  previous: currentProgress,
+                  decision: providerResult.decision,
+                  playbook: conversationPlaybook,
+                  canonicalFacts,
+                });
             }
             proposal = providerResult.decision;
             break;
@@ -954,6 +1006,7 @@ export class InboxAgentRuntimeService {
             contactId: lockedConversation.contactId,
             opportunityId: opportunity?.id ?? null,
             canonicalFacts,
+            flow: attendanceFlow,
           });
           lockedConversation.metadata = {
             ...lockedConversation.metadata,

@@ -44,6 +44,8 @@ import type {
   LeadFlowAgentsRuntimeConfigResponse,
 } from './dto/leadflow-agent-runtime-config-response.dto';
 import { LEADFLOW_AGENTS_PERMISSIONS } from './leadflow-agents.permissions';
+import { attendanceStepCatalog } from './catalog/attendance-flow.catalog';
+import { LeadFlowBusinessMode } from '../leadflow-settings/enums/leadflow-business-mode.enum';
 import {
   LeadFlowAgentService,
   type LeadFlowHandoffTargetResponse,
@@ -176,6 +178,25 @@ export class LeadFlowAgentsController {
     @RequestContextData() ctx: RequestContext,
   ): Promise<LeadFlowAgentPresetListResponse> {
     return this.agentService.listPresets(ctx);
+  }
+
+  /**
+   * The closed catalog of attendance step types (label, icon, color), the
+   * ready-made steps of the Business Mode and its one-click flows. Static
+   * product data: the UI renders from it instead of hardcoding the types.
+   */
+  @ClientAreaExposed('leadflow_agents')
+  @Get('attendance/step-catalog')
+  @RequirePermission(LEADFLOW_AGENTS_PERMISSIONS.view)
+  getAttendanceStepCatalog(@Query('businessMode') businessMode?: string) {
+    if (
+      businessMode !== undefined &&
+      !Object.values(LeadFlowBusinessMode).includes(
+        businessMode as LeadFlowBusinessMode,
+      )
+    )
+      throw new BadRequestException('Business Mode is invalid.');
+    return attendanceStepCatalog(businessMode ?? null);
   }
 
   @Get('handoff-targets')

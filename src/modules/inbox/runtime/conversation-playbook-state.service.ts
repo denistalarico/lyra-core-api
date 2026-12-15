@@ -1,5 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import { createHash } from 'crypto';
+import type {
+  AttendanceFlow,
+  AttendanceFlowState,
+} from '../../leadflow-agents/catalog/attendance-flow.catalog';
+import { ATTENDANCE_FLOW_LIMITS } from '../../leadflow-agents/catalog/attendance-flow.catalog';
+import {
+  nextFlowState,
+  resolveFlowState,
+  validateFlowDecision,
+  type KnownFlowFields,
+} from '../../leadflow-agents/catalog/attendance-flow.graph';
 import type { ConversationPlaybook } from '../../leadflow-settings/types/conversation-playbook.types';
 import type { AgentDecisionV1 } from './inbox-runtime.contracts';
 
@@ -34,6 +45,8 @@ export type ConversationPlaybookProgress = {
     evidenceRefs: string[];
   } | null;
   handoffNeeded: boolean;
+  /** Where the conversation stands in the agent's flow; absent in text mode. */
+  flow?: AttendanceFlowState;
   conversionKey: string;
   contactId: string | null;
   opportunityId: string | null;
@@ -47,7 +60,11 @@ export type ConversationPlaybookDecisionErrorCode =
   | 'decision_playbook_phase_invalid'
   | 'decision_playbook_cta_invalid'
   | 'decision_playbook_cta_context_missing'
-  | 'decision_playbook_cta_required';
+  | 'decision_playbook_cta_required'
+  | 'decision_flow_invalid_node'
+  | 'decision_flow_invalid_transition'
+  | 'decision_flow_invalid_branch'
+  | 'decision_flow_stuck';
 
 /**
  * Safe diagnostic context for repairing a rejected decision. It intentionally
@@ -66,6 +83,12 @@ export type ConversationPlaybookDecisionErrorDetails = {
   availableContextFieldCount?: number;
   priorAgentReplies?: number;
   maxAgentRepliesWithoutCta?: number | null;
+  currentNodeId?: string | null;
+  allowedNodeIds?: string[];
+  allowedTransitions?: string[];
+  allowedBranchIds?: string[];
+  turnsInNode?: number;
+  maxTurnsInNode?: number;
 };
 
 export class ConversationPlaybookDecisionError extends Error {
@@ -85,6 +108,20 @@ function rejectDecision(
   throw new ConversationPlaybookDecisionError(code, details);
 }
 
+/** Fields the stored state and the canonical facts already hold. */
+export function knownFlowFieldsFrom(
+  previous: ConversationPlaybookProgress | null,
+  canonicalFacts?: Record<string, CanonicalConversationFact>,
+): Set<string> {
+  const known = new Set<string>(
+    Object.entries(previous?.facts ?? {})
+      .filter(([, fact]) => !fact.requiresConfirmation)
+      .map(([key]) => key),
+  );
+  for (const key of Object.keys(canonicalFacts ?? {})) known.add(key);
+  return known;
+}
+
 @Injectable()
 export class ConversationPlaybookStateService {
   read(metadata: Record<string, unknown>): ConversationPlaybookProgress | null {
@@ -93,6 +130,86 @@ export class ConversationPlaybookStateService {
       return null;
     const progress = value as ConversationPlaybookProgress;
     return progress.schemaVersion === 1 ? progress : null;
+  }
+
+  /**
+   * Fields the conversation already has: stored facts, canonical ones and what
+   * this decision extracts with evidence. Steps those fields fill may be
+   * skipped, and `apply` uses the same set so the stored state matches.
+   */
+  private knownFlowFields(input: {
+    previous: ConversationPlaybookProgress | null;
+    decision: AgentDecisionV1;
+    allowedFields?: Set<string>;
+    canonicalFacts?: Record<string, CanonicalConversationFact>;
+  }): KnownFlowFields {
+    const known = knownFlowFieldsFrom(input.previous, input.canonicalFacts);
+    for (const fact of input.decision.extracted_facts) {
+      if (
+        (!input.allowedFields || input.allowedFields.has(fact.field_key)) &&
+        fact.value !== null &&
+        fact.evidence_refs.length > 0 &&
+        fact.confidence >= 0.65 &&
+        !fact.requires_confirmation
+      )
+        known.add(fact.field_key);
+    }
+    return known;
+  }
+
+  /**
+   * The flow rules for one decision: the step and transition must be a legal
+   * move from the stored state, `handoff` must agree with the transition, and a
+   * step that already took its turns cannot be kept (the agent hands off).
+   */
+  assertFlowDecision(input: {
+    flow: AttendanceFlow;
+    previous: ConversationPlaybookProgress | null;
+    decision: AgentDecisionV1;
+    playbook?: ConversationPlaybook | null;
+    canonicalFacts?: Record<string, CanonicalConversationFact>;
+  }) {
+    const state = resolveFlowState(input.flow, input.previous?.flow);
+    const known = this.knownFlowFields({
+      previous: input.previous,
+      decision: input.decision,
+      allowedFields: input.playbook
+        ? new Set(input.playbook.qualificationFields.map((rule) => rule.key))
+        : undefined,
+      canonicalFacts: input.canonicalFacts,
+    });
+    const violation = validateFlowDecision(
+      input.flow,
+      state,
+      input.decision.flow,
+      input.decision.handoff,
+      known,
+    );
+    if (!violation) return;
+    const base = { currentNodeId: state?.nodeId ?? null };
+    switch (violation.code) {
+      case 'decision_flow_invalid_node':
+        return rejectDecision(violation.code, {
+          ...base,
+          allowedNodeIds: violation.allowedNodeIds,
+        });
+      case 'decision_flow_invalid_transition':
+        return rejectDecision(violation.code, {
+          ...base,
+          allowedTransitions: violation.allowedTransitions,
+        });
+      case 'decision_flow_invalid_branch':
+        return rejectDecision(violation.code, {
+          ...base,
+          allowedBranchIds: violation.allowedBranchIds,
+        });
+      case 'decision_flow_stuck':
+        return rejectDecision(violation.code, {
+          ...base,
+          turnsInNode: violation.turnsInNode,
+          maxTurnsInNode: ATTENDANCE_FLOW_LIMITS.maxTurnsInNode,
+        });
+    }
   }
 
   assertDecision(input: {
@@ -203,6 +320,8 @@ export class ConversationPlaybookStateService {
     contactId: string | null;
     opportunityId: string | null;
     canonicalFacts?: Record<string, CanonicalConversationFact>;
+    /** The agent's flow when it works in flow mode. */
+    flow?: AttendanceFlow | null;
   }): ConversationPlaybookProgress {
     const phases = input.playbook.phases;
     const previousPhase = phases.find(
@@ -265,6 +384,26 @@ export class ConversationPlaybookStateService {
             evidenceRefs: [...new Set(proposedCta.evidence_refs)],
           }
         : (input.previous?.cta ?? null);
+    const flowState =
+      input.flow && input.decision.flow
+        ? nextFlowState(
+            input.flow,
+            resolveFlowState(input.flow, input.previous?.flow),
+            {
+              node_id: input.decision.flow.node_id,
+              transition: input.decision.flow.transition,
+              branch_id: input.decision.flow.branch_id ?? null,
+            },
+            this.knownFlowFields({
+              previous: input.previous,
+              decision: input.decision,
+              allowedFields,
+              canonicalFacts: input.canonicalFacts,
+            }),
+          )
+        : input.flow
+          ? resolveFlowState(input.flow, input.previous?.flow)
+          : null;
     const decisionHash = createHash('sha256')
       .update(JSON.stringify(input.decision))
       .digest('hex');
@@ -278,6 +417,7 @@ export class ConversationPlaybookStateService {
       missingEssentialFields,
       cta,
       handoffNeeded: input.decision.handoff,
+      ...(flowState ? { flow: flowState } : {}),
       conversionKey: input.conversionKey,
       contactId: input.contactId,
       opportunityId: input.opportunityId,

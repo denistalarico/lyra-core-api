@@ -1,9 +1,23 @@
 import {
   AGENT_HANDOFF_WHEN,
   AGENT_RESPONSE_LENGTH_CHARS,
+  activeAttendanceFlow,
   readAgentAttendance,
   type AgentAttendance,
 } from '../../leadflow-agents/catalog/agent-attendance.catalog';
+import {
+  ATTENDANCE_FLOW_LIMITS,
+  ATTENDANCE_STEP_TYPES,
+  type AttendanceFlow,
+  type AttendanceFlowNode,
+  type AttendanceFlowState,
+} from '../../leadflow-agents/catalog/attendance-flow.catalog';
+import {
+  flowBranchSource,
+  flowNodeById,
+  legalFlowMoves,
+  type KnownFlowFields,
+} from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { resolveAgentRolePolicy } from '../../leadflow-agents/catalog/agent-role-policy.catalog';
 
 /**
@@ -191,7 +205,11 @@ const OPERATOR_HEADER =
  * so it goes in the system message, but subordinate to the trusted layers and
  * normalized to single short lines so it cannot impersonate a layer header.
  */
-export function compileAgentOperatorLayer(profile: AgentPromptProfile): string {
+export function compileAgentOperatorLayer(
+  profile: AgentPromptProfile,
+  flowState: AttendanceFlowState | null = null,
+  knownFields?: KnownFlowFields,
+): string {
   const behavior = profile.behavior;
   const lines: string[] = [];
   const push = (label: string, value: string | null) => {
@@ -213,11 +231,16 @@ export function compileAgentOperatorLayer(profile: AgentPromptProfile): string {
   const attendance = profile.attendance;
   push('O que conta como sucesso', clean(attendance?.successDefinition, 200));
   push('Convite preferido', clean(attendance?.cta, 120));
-  const script = (attendance?.essentialInfo ?? []).map((item, index) => {
-    const label = clean(item.label, 80);
-    const onlyIf = clean(item.onlyIf, 120);
-    return `${index + 1}) ${label} [${item.key}]${onlyIf ? ` (só se ${onlyIf})` : ''}`;
-  });
+  const flow = activeAttendanceFlow(attendance);
+  // In flow mode the steps carry the script; the simple list stays stored for
+  // when the operator switches back, but it is not shown to the model.
+  const script = (flow ? [] : (attendance?.essentialInfo ?? [])).map(
+    (item, index) => {
+      const label = clean(item.label, 80);
+      const onlyIf = clean(item.onlyIf, 120);
+      return `${index + 1}) ${label} [${item.key}]${onlyIf ? ` (só se ${onlyIf})` : ''}`;
+    },
+  );
   if (script.length)
     push(
       'Roteiro de informações, nesta ordem e sem repetir o que já foi respondido; registre cada uma em extracted_facts com o field_key entre colchetes',
@@ -227,11 +250,110 @@ export function compileAgentOperatorLayer(profile: AgentPromptProfile): string {
     'Também chamar uma pessoa quando',
     clean(attendance?.handoffWhenText, 500),
   );
-  push('Instruções do negócio', clean(attendance?.instructions, 1500));
+  push(
+    flow
+      ? 'Regras gerais do negócio (valem em todas as etapas)'
+      : 'Instruções do negócio',
+    clean(attendance?.instructions, 1500),
+  );
   return [
     OPERATOR_HEADER,
     ...(lines.length ? lines : ['- Sem preferências adicionais.']),
+    ...(flow ? compileAttendanceFlowBlock(flow, flowState, knownFields) : []),
   ].join('\n');
+}
+
+function describeFlowNode(
+  node: AttendanceFlowNode,
+  withTypeRule: boolean,
+): string {
+  const spec = ATTENDANCE_STEP_TYPES[node.type];
+  const parts = [`[${node.id}] "${clean(node.title, 60)}" (${spec.label})`];
+  // What a step type means is said once per layer: the next step of the same
+  // type is read by the same rule.
+  if (withTypeRule) parts.push(spec.prompt);
+  const instruction = clean(
+    node.instruction,
+    ATTENDANCE_FLOW_LIMITS.instruction,
+  );
+  if (instruction) parts.push(`Instrução do negócio: ${instruction}`);
+  const collects = (node.collects ?? []).map((collect) => {
+    const onlyIf = clean(collect.onlyIf, ATTENDANCE_FLOW_LIMITS.onlyIf);
+    return `${clean(collect.label, 80)} [${collect.key}]${onlyIf ? ` (só se ${onlyIf})` : ''}`;
+  });
+  if (collects.length)
+    parts.push(
+      `Campos (registre cada um em extracted_facts com o field_key entre colchetes): ${collects.join('; ')}`,
+    );
+  if (node.type === 'handoff' && node.handoff?.reason)
+    parts.push(`Motivo: ${clean(node.handoff.reason, 120)}`);
+  if (node.type === 'handoff' && node.handoff?.summaryRequired)
+    parts.push('O agent_summary precisa resumir tudo o que foi coletado.');
+  const onlyIf = clean(node.onlyIf, ATTENDANCE_FLOW_LIMITS.onlyIf);
+  if (onlyIf)
+    parts.push(`Etapa condicional: só se ${onlyIf}; se não valer, pule-a.`);
+  return parts.join(' ');
+}
+
+/**
+ * The flow compiled for one turn: where the conversation stands and the moves
+ * the server will accept, built from the same function the server validates
+ * with. Titles, instructions and conditions are operator text (one short line
+ * each); what each step type means is ours.
+ */
+export function compileAttendanceFlowBlock(
+  flow: AttendanceFlow,
+  state: AttendanceFlowState | null,
+  known?: KnownFlowFields,
+): string[] {
+  const current = flowNodeById(flow, state?.nodeId);
+  const stuck =
+    Boolean(current) &&
+    !ATTENDANCE_STEP_TYPES[current!.type].terminal &&
+    (state?.turnsInNode ?? 0) >= ATTENDANCE_FLOW_LIMITS.maxTurnsInNode;
+  const moves = legalFlowMoves(flow, state, known).filter(
+    (move) => !(stuck && move.transition === 'stay'),
+  );
+  const typesExplained = new Set<string>(current ? [current.type] : []);
+  const lines = [
+    '- Fluxo de atendimento: conduza a conversa por etapas. O servidor valida cada movimento e rejeita etapa ou transição fora da lista abaixo. O campo flow da decisão diz em que etapa a conversa fica DEPOIS da sua resposta (flow.node_id) e a reply precisa conduzir essa etapa. branch_id só em transition=branch (nos demais, null).',
+    current
+      ? `  Etapa atual: ${describeFlowNode(current, true)}${state && state.turnsInNode > 1 ? ` (${state.turnsInNode} respostas nesta etapa)` : ''}`
+      : '  Início do fluxo: ainda não há etapa atual.',
+  ];
+  if (stuck)
+    lines.push(
+      `  Esta etapa já teve ${state?.turnsInNode} respostas sem avançar: ficar nela não é mais permitido. Avance, se o contato já deu o que a etapa pede, ou chame uma pessoa com handoff_reason="flow_stuck".`,
+    );
+  lines.push('  Movimentos permitidos nesta resposta:');
+  for (const move of moves) {
+    const node = flowNodeById(flow, move.nodeId) as AttendanceFlowNode;
+    const branch = flowBranchSource(flow, state?.nodeId, move.branchId)?.branch;
+    const decision = `flow={node_id:"${node.id}",transition:"${move.transition}",branch_id:${move.branchId ? `"${move.branchId}"` : 'null'}}`;
+    const label =
+      move.transition === 'stay'
+        ? 'Ficar nesta etapa'
+        : move.transition === 'branch' || branch
+          ? `Ramo [${branch?.id}] "${clean(branch?.label, 60)}", quando ${clean(branch?.when, 120)}`
+          : move.transition === 'handoff' && node.id === current?.id
+            ? 'Chamar uma pessoa a partir daqui (pedido do contato ou gatilho de handoff do agente; handoff=true e handoff_reason)'
+            : move.transition === 'advance'
+              ? 'Avançar'
+              : move.transition === 'handoff'
+                ? 'Passar para uma pessoa'
+                : 'Encerrar';
+    // Staying, or calling a person from here, is about the step just described.
+    const detail =
+      move.transition === 'stay' || node.id === current?.id
+        ? ''
+        : ` → ${describeFlowNode(node, !typesExplained.has(node.type))}`;
+    typesExplained.add(node.type);
+    lines.push(`  • ${label}: ${decision}${detail}`);
+  }
+  lines.push(
+    '  Se o contato já respondeu o que etapas seguintes pedem, registre tudo em extracted_facts: as etapas já preenchidas podem ser puladas quando aparecerem como movimento.',
+  );
+  return lines;
 }
 
 function joined(value: unknown, labels: Record<string, string>) {

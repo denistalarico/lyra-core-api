@@ -326,7 +326,7 @@ export class InboxProviderService
                 json_schema: {
                   name: 'agent_decision_v1',
                   strict: true,
-                  schema: decisionSchema(input.allowedEvidenceRefs),
+                  schema: decisionSchema(input.allowedEvidenceRefs, input.flow),
                 },
               },
             }),
@@ -679,7 +679,10 @@ function evidenceRefArraySchema(
   };
 }
 
-function decisionSchema(allowedEvidenceRefs: string[]) {
+function decisionSchema(
+  allowedEvidenceRefs: string[],
+  flow?: { nodeIds: string[]; branchIds: string[] } | null,
+) {
   const evidenceRefs = [...new Set(allowedEvidenceRefs)].sort();
   return {
     type: 'object',
@@ -704,6 +707,7 @@ function decisionSchema(allowedEvidenceRefs: string[]) {
       'recommended_cta',
       'proposed_phase',
       'stage_transition',
+      'flow',
       'proposed_actions',
     ],
     properties: {
@@ -799,6 +803,7 @@ function decisionSchema(allowedEvidenceRefs: string[]) {
             ],
           }
         : { type: 'null' },
+      flow: flowSchema(flow),
       proposed_actions: {
         type: 'array',
         maxItems: 30,
@@ -827,6 +832,38 @@ function decisionSchema(allowedEvidenceRefs: string[]) {
   };
 }
 
+/**
+ * Closed to the agent's own step and branch ids, so a step that is not in the
+ * flow cannot even be written. Null for an agent without a flow.
+ */
+function flowSchema(flow?: { nodeIds: string[]; branchIds: string[] } | null) {
+  if (!flow?.nodeIds.length) return { type: 'null' };
+  return {
+    anyOf: [
+      { type: 'null' },
+      {
+        type: 'object',
+        additionalProperties: false,
+        required: ['node_id', 'transition', 'branch_id'],
+        properties: {
+          node_id: { type: 'string', enum: [...new Set(flow.nodeIds)].sort() },
+          transition: {
+            enum: ['stay', 'advance', 'branch', 'handoff', 'end'],
+          },
+          branch_id: flow.branchIds.length
+            ? {
+                anyOf: [
+                  { type: 'null' },
+                  { type: 'string', enum: [...new Set(flow.branchIds)].sort() },
+                ],
+              }
+            : { type: 'null' },
+        },
+      },
+    ],
+  };
+}
+
 function mockDecision() {
   return {
     schema_version: 1,
@@ -848,6 +885,7 @@ function mockDecision() {
     recommended_cta: null,
     proposed_phase: null,
     stage_transition: null,
+    flow: null,
     proposed_actions: [],
   };
 }

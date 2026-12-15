@@ -6,7 +6,23 @@
  *
  * Absent fields fall back to the company context (`qualification.*`,
  * `service.handoffRules`), which still reaches the model as company data.
+ *
+ * Version 2 adds `mode` and `flow` (the visual "Fluxo de atendimento", see
+ * `attendance-flow.catalog.ts`). It reads as v1 everywhere else: an agent
+ * without them is `mode: 'text'`, and both modes persist so switching never
+ * erases the other.
  */
+import {
+  ATTENDANCE_FLOW_LIMITS,
+  ATTENDANCE_STEP_TYPES,
+  findAttendanceStepTemplate,
+  isAttendanceStepType,
+  type AttendanceFlow,
+  type AttendanceFlowBranch,
+  type AttendanceFlowCollect,
+  type AttendanceFlowNode,
+} from './attendance-flow.catalog';
+
 export type AgentAttendanceEssentialInfo = {
   key: string;
   label: string;
@@ -16,8 +32,13 @@ export type AgentAttendanceEssentialInfo = {
 
 export type AgentResponseLength = 'short' | 'balanced' | 'detailed';
 
+export type AgentAttendanceMode = 'text' | 'flow';
+
 export type AgentAttendance = {
-  version: 1;
+  version: 1 | 2;
+  /** Absent = `text`. Only `flow` makes the runtime walk `flow`. */
+  mode?: AgentAttendanceMode;
+  flow?: AttendanceFlow;
   successDefinition?: string;
   cta?: string;
   essentialInfo?: AgentAttendanceEssentialInfo[];
@@ -71,6 +92,7 @@ export class AgentAttendanceInvalidError extends Error {}
  */
 export function normalizeAgentAttendance(
   value: unknown,
+  options: AttendanceFlowOptions = {},
 ): AgentAttendance | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'object' || Array.isArray(value))
@@ -154,16 +176,313 @@ export function normalizeAgentAttendance(
   )
     result.responseLength = input.responseLength;
 
+  if (input.flow !== undefined && input.flow !== null)
+    result.flow = normalizeAttendanceFlow(input.flow, options);
+  if (input.mode !== undefined && input.mode !== null) {
+    if (input.mode !== 'text' && input.mode !== 'flow')
+      throw new AgentAttendanceInvalidError('mode must be text or flow.');
+    if (input.mode === 'flow' && !result.flow)
+      throw new AgentAttendanceInvalidError('mode flow needs a valid flow.');
+    result.mode = input.mode;
+  }
+  if (result.flow || result.mode) result.version = 2;
+
   return Object.keys(result).length > 1 ? result : undefined;
 }
 
-/** Lenient read for the runtime: invalid stored data is ignored, never thrown. */
+/**
+ * Lenient read for the runtime: invalid stored data is ignored, never thrown.
+ * A broken flow costs only the flow: the agent keeps its text configuration.
+ */
 export function readAgentAttendance(value: unknown): AgentAttendance | null {
   try {
     return normalizeAgentAttendance(value) ?? null;
   } catch {
-    return null;
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      return null;
+    const rest = { ...(value as Record<string, unknown>) };
+    delete rest.flow;
+    delete rest.mode;
+    try {
+      return normalizeAgentAttendance(rest) ?? null;
+    } catch {
+      return null;
+    }
   }
+}
+
+/** The flow the runtime walks, or null when the agent works from text. */
+export function activeAttendanceFlow(
+  attendance: AgentAttendance | null | undefined,
+): AttendanceFlow | null {
+  return attendance?.mode === 'flow' && attendance.flow
+    ? attendance.flow
+    : null;
+}
+
+export type AttendanceFlowOptions = {
+  /** When known, `templateKey` must belong to this Business Mode. */
+  businessMode?: string | null;
+};
+
+const FLOW_ID = /^[a-z][a-z0-9_]*$/;
+const FLOW_KEY = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+/**
+ * Validates a flow the way the API receives it: over-limit text is refused,
+ * unknown keys are dropped. The shape is a tree (each step has one parent,
+ * branches never merge) so the runtime can always say where a conversation is
+ * and which moves are legal. A leaf that is not `handoff` or `end` is accepted:
+ * the runtime treats it as a handoff and the UI warns.
+ */
+export function normalizeAttendanceFlow(
+  value: unknown,
+  options: AttendanceFlowOptions = {},
+): AttendanceFlow {
+  function fail(message: string): never {
+    throw new AgentAttendanceInvalidError(`flow: ${message}`);
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    return fail('must be an object.');
+  const input = value as Record<string, unknown>;
+  if (input.version !== undefined && input.version !== 1)
+    fail('version must be 1.');
+  if (!Array.isArray(input.nodes) || input.nodes.length === 0)
+    return fail('needs at least one step.');
+  if (input.nodes.length > ATTENDANCE_FLOW_LIMITS.nodes)
+    fail(`accepts at most ${ATTENDANCE_FLOW_LIMITS.nodes} steps.`);
+  const flowText = (v: unknown, max: number, field: string) =>
+    boundedText(v, max, `flow.${field}`);
+  const collectKeys = new Set<string>();
+  const nodes: AttendanceFlowNode[] = [];
+  for (const raw of input.nodes) {
+    const item =
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : fail('step must be an object.');
+    const id = item.id;
+    if (
+      typeof id !== 'string' ||
+      !FLOW_ID.test(id) ||
+      id.length > ATTENDANCE_FLOW_LIMITS.id
+    )
+      fail('step id is invalid.');
+    if (nodes.some((node) => node.id === id)) fail(`step id ${id} repeats.`);
+    if (!isAttendanceStepType(item.type))
+      return fail(`step ${id} has an unknown type.`);
+    const type = item.type;
+    const spec = ATTENDANCE_STEP_TYPES[type];
+    if (!spec.available) fail(`type ${type} is not available yet.`);
+    const title = flowText(item.title, ATTENDANCE_FLOW_LIMITS.title, 'title');
+    if (!title) fail(`step ${id} needs a title.`);
+    const node: AttendanceFlowNode = {
+      id: id,
+      type,
+      title: title,
+    };
+    if (item.templateKey !== undefined && item.templateKey !== null) {
+      const template =
+        typeof item.templateKey === 'string'
+          ? findAttendanceStepTemplate(item.templateKey)
+          : undefined;
+      if (!template || template.type !== type)
+        fail(`step ${id} has an unknown template.`);
+      if (
+        template &&
+        template.modes &&
+        options.businessMode != null &&
+        !template.modes.includes(options.businessMode)
+      )
+        fail(
+          `template ${template.templateKey} is not offered for this Business Mode.`,
+        );
+      node.templateKey = (template as { templateKey: string }).templateKey;
+    }
+    const instruction = flowText(
+      item.instruction,
+      ATTENDANCE_FLOW_LIMITS.instruction,
+      'instruction',
+    );
+    if (instruction) node.instruction = instruction;
+    const onlyIf = flowText(
+      item.onlyIf,
+      ATTENDANCE_FLOW_LIMITS.onlyIf,
+      'onlyIf',
+    );
+    if (onlyIf) node.onlyIf = onlyIf;
+
+    if (item.collects !== undefined && item.collects !== null) {
+      if (!Array.isArray(item.collects))
+        fail(`step ${id}: collects must be a list.`);
+      const list = item.collects as unknown[];
+      if (list.length > ATTENDANCE_FLOW_LIMITS.collects)
+        fail(
+          `step ${id} accepts at most ${ATTENDANCE_FLOW_LIMITS.collects} fields.`,
+        );
+      if (list.length && !spec.canCollect)
+        fail(`a ${type} step does not collect fields.`);
+      const collects: AttendanceFlowCollect[] = [];
+      for (const rawCollect of list) {
+        const collect =
+          rawCollect &&
+          typeof rawCollect === 'object' &&
+          !Array.isArray(rawCollect)
+            ? (rawCollect as Record<string, unknown>)
+            : {};
+        const label = flowText(
+          collect.label,
+          ATTENDANCE_FLOW_LIMITS.collectLabel,
+          'collects.label',
+        );
+        if (!label) continue;
+        const key =
+          typeof collect.key === 'string' && collect.key.trim()
+            ? collect.key.trim()
+            : attendanceFieldKey(label);
+        if (!FLOW_KEY.test(key) || key.length > 48)
+          fail(`field key ${key} is invalid.`);
+        if (collectKeys.has(key)) fail(`field key ${key} repeats in the flow.`);
+        collectKeys.add(key);
+        const collectOnlyIf = flowText(
+          collect.onlyIf,
+          ATTENDANCE_FLOW_LIMITS.onlyIf,
+          'collects.onlyIf',
+        );
+        collects.push(
+          collectOnlyIf
+            ? { key, label, onlyIf: collectOnlyIf }
+            : { key, label },
+        );
+      }
+      if (collects.length) node.collects = collects;
+    }
+
+    const next = item.next;
+    if (next !== undefined && next !== null && next !== '') {
+      if (typeof next !== 'string' || !FLOW_ID.test(next))
+        fail(`step ${id} has an invalid next.`);
+      if (spec.terminal || type === 'branch')
+        fail(`a ${type} step has no next.`);
+      node.next = next;
+    }
+
+    if (item.branches !== undefined && item.branches !== null) {
+      if (
+        type !== 'branch' &&
+        Array.isArray(item.branches) &&
+        item.branches.length
+      )
+        fail(`only a branch step has branches.`);
+    }
+    if (type === 'branch') {
+      const list = Array.isArray(item.branches)
+        ? (item.branches as unknown[])
+        : [];
+      if (
+        list.length < ATTENDANCE_FLOW_LIMITS.branchesMin ||
+        list.length > ATTENDANCE_FLOW_LIMITS.branchesMax
+      )
+        fail(
+          `branch step ${id} needs ${ATTENDANCE_FLOW_LIMITS.branchesMin} to ${ATTENDANCE_FLOW_LIMITS.branchesMax} branches.`,
+        );
+      const branches: AttendanceFlowBranch[] = [];
+      for (const rawBranch of list) {
+        const branch =
+          rawBranch &&
+          typeof rawBranch === 'object' &&
+          !Array.isArray(rawBranch)
+            ? (rawBranch as Record<string, unknown>)
+            : {};
+        const branchId = branch.id;
+        if (
+          typeof branchId !== 'string' ||
+          !FLOW_ID.test(branchId) ||
+          branchId.length > ATTENDANCE_FLOW_LIMITS.id ||
+          branches.some((candidate) => candidate.id === branchId)
+        )
+          fail(`branch id in step ${id} is invalid or repeats.`);
+        const label = flowText(
+          branch.label,
+          ATTENDANCE_FLOW_LIMITS.branchLabel,
+          'branches.label',
+        );
+        const when = flowText(
+          branch.when,
+          ATTENDANCE_FLOW_LIMITS.branchWhen,
+          'branches.when',
+        );
+        if (!label || !when) fail(`branch ${branchId} needs label and when.`);
+        if (typeof branch.to !== 'string' || !FLOW_ID.test(branch.to))
+          fail(`branch ${branchId} has an invalid target.`);
+        branches.push({
+          id: branchId,
+          label: label,
+          when: when,
+          to: branch.to,
+        });
+      }
+      node.branches = branches;
+    }
+
+    if (item.handoff !== undefined && item.handoff !== null) {
+      if (type !== 'handoff') fail(`only a handoff step has handoff settings.`);
+      const settings =
+        typeof item.handoff === 'object' && !Array.isArray(item.handoff)
+          ? (item.handoff as Record<string, unknown>)
+          : fail('handoff must be an object.');
+      const reason = flowText(
+        settings.reason,
+        ATTENDANCE_FLOW_LIMITS.handoffReason,
+        'handoff.reason',
+      );
+      node.handoff = {
+        ...(reason ? { reason } : {}),
+        ...(typeof settings.summaryRequired === 'boolean'
+          ? { summaryRequired: settings.summaryRequired }
+          : {}),
+      };
+    }
+    nodes.push(node);
+  }
+
+  const entryNodeId = input.entryNodeId;
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  if (typeof entryNodeId !== 'string' || !byId.has(entryNodeId))
+    fail('entryNodeId must be a step.');
+  // Tree: every step except the entry is the target of exactly one `next` or
+  // branch, and every step is reachable from the entry.
+  const references = new Map<string, number>();
+  for (const node of nodes) {
+    const targets = [
+      ...(node.next ? [node.next] : []),
+      ...(node.branches ?? []).map((branch) => branch.to),
+    ];
+    for (const target of targets) {
+      if (!byId.has(target)) fail(`step ${node.id} points to a missing step.`);
+      if (target === entryNodeId || target === node.id)
+        fail('the flow cannot loop back.');
+      references.set(target, (references.get(target) ?? 0) + 1);
+    }
+  }
+  for (const [target, count] of references)
+    if (count > 1)
+      fail(`step ${target} has more than one parent (branches do not merge).`);
+  const reached = new Set<string>();
+  const walk = (id: string, branchDepth: number) => {
+    reached.add(id);
+    const node = byId.get(id) as AttendanceFlowNode;
+    const depth = branchDepth + (node.type === 'branch' ? 1 : 0);
+    if (depth > ATTENDANCE_FLOW_LIMITS.branchDepth)
+      fail(
+        `branches nest at most ${ATTENDANCE_FLOW_LIMITS.branchDepth} levels.`,
+      );
+    if (node.next) walk(node.next, depth);
+    for (const branch of node.branches ?? []) walk(branch.to, depth);
+  };
+  walk(entryNodeId, 0);
+  if (reached.size !== nodes.length)
+    fail('every step must be reachable from the entry step.');
+  return { version: 1, entryNodeId: entryNodeId, nodes };
 }
 
 function boundedText(

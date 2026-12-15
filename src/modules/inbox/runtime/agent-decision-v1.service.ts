@@ -15,6 +15,8 @@ import {
   compileAgentRoleLayer,
   type AgentPromptProfile,
 } from './agent-prompt-profile';
+import type { AttendanceFlowState } from '../../leadflow-agents/catalog/attendance-flow.catalog';
+import type { KnownFlowFields } from '../../leadflow-agents/catalog/attendance-flow.graph';
 
 /**
  * Company-context sections dropped first when the payload is over budget, in
@@ -150,6 +152,8 @@ export class AgentDecisionV1Service {
       !validStageTransition(item.stage_transition)
     )
       throw new Error('decision_schema_invalid_stage_transition');
+    if (item.flow !== undefined && item.flow !== null && !validFlow(item.flow))
+      throw new Error('decision_schema_invalid_flow');
   }
 
   assertEvidenceRefs(decision: AgentDecisionV1, allowedRefs: string[]): void {
@@ -167,7 +171,7 @@ export class AgentDecisionV1Service {
 
 @Injectable()
 export class AgentDecisionPromptBuilder {
-  readonly version = 'leadflow-prompt-compiler-v7';
+  readonly version = 'leadflow-prompt-compiler-v8';
   readonly budgetCharacters = 24_000;
 
   build(input: {
@@ -191,6 +195,10 @@ export class AgentDecisionPromptBuilder {
     firstAgentReply?: boolean;
     appointmentHandoffMode?: boolean;
     conversationProgress?: unknown;
+    /** Where the conversation stands in the agent's flow, when it has one. */
+    flowState?: AttendanceFlowState | null;
+    /** Fields already known, so steps they fill can be offered as skips. */
+    knownFields?: KnownFlowFields;
     stageTransitionCatalog?: CrmAiStageTransitionCatalog | null;
     /** The server suspects a refusal and waits for this decision to judge it. */
     refusalReview?: boolean;
@@ -225,6 +233,8 @@ export class AgentDecisionPromptBuilder {
             `A mensagem em julgamento é message:${input.refusalMessageId}. A recusa só é confirmada se evidence_refs contiver essa referência e close_reason for "lost" ou "mistake". Um pedido de encerrar ou arquivar outra coisa (um orçamento antigo, um pedido anterior) enquanto o lead segue interessado não é recusa.`,
           ]
         : []),
+      'Quando agent_operator trouxer um fluxo de atendimento, preencha sempre o campo flow com um dos movimentos permitidos ali e conduza somente a etapa em flow.node_id. Nunca invente etapa, ramo ou transição; sem fluxo, flow deve ser null.',
+      'Com fluxo, handoff=true somente com flow.transition="handoff" (e o inverso). Não afirme na conversa que a etapa mudou nem cite o fluxo ao contato.',
       'Em handoff, informe apenas que uma pessoa da equipe continuará por este mesmo canal.',
       ...(input.appointmentHandoffMode
         ? [
@@ -242,7 +252,7 @@ export class AgentDecisionPromptBuilder {
     ].join('\n');
     const platformLayer = this.layer(
       'platform_policy',
-      'platform-system-policy-v12',
+      'platform-system-policy-v13',
       'trusted',
       platformPolicy,
     );
@@ -262,7 +272,11 @@ export class AgentDecisionPromptBuilder {
       'agent_operator',
       `agent-operator:v${input.agentProfileVersion ?? 0}`,
       'operator',
-      compileAgentOperatorLayer(agentProfile),
+      compileAgentOperatorLayer(
+        agentProfile,
+        input.flowState ?? null,
+        input.knownFields,
+      ),
     );
     const businessModeLayer = this.layer(
       'business_mode',
@@ -791,6 +805,22 @@ function validAction(value: unknown): boolean {
     (item.value === undefined ||
       item.value === null ||
       typeof item.value === 'string')
+  );
+}
+
+function validFlow(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  return (
+    typeof item.node_id === 'string' &&
+    item.node_id.length > 0 &&
+    item.node_id.length <= 80 &&
+    ['stay', 'advance', 'branch', 'handoff', 'end'].includes(
+      String(item.transition),
+    ) &&
+    (item.branch_id === undefined ||
+      item.branch_id === null ||
+      (typeof item.branch_id === 'string' && item.branch_id.length <= 80))
   );
 }
 

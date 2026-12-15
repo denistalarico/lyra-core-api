@@ -76,6 +76,12 @@ export type StageTransitionProposal = {
   transitionPolicyVersion: number;
 };
 
+export type AgentDecisionFlow = {
+  node_id: string;
+  transition: 'stay' | 'advance' | 'branch' | 'handoff' | 'end';
+  branch_id: string | null;
+};
+
 export type AgentDecisionV1 = {
   schema_version: 1;
   reply: string | null;
@@ -116,6 +122,12 @@ export type AgentDecisionV1 = {
   } | null;
   proposed_phase: string | null;
   stage_transition: StageTransitionProposal | null;
+  /**
+   * Where the conversation stands in the agent's attendance flow after this
+   * reply. Null (or absent) for agents that work from text. The server accepts
+   * only a legal move from the stored state (`attendance-flow.graph.ts`).
+   */
+  flow?: AgentDecisionFlow | null;
   proposed_actions: Array<{
     type:
       | 'set_stage'
@@ -147,6 +159,12 @@ export type AgentDecisionInput = {
    * still validates the returned identifiers independently before persisting.
    */
   allowedEvidenceRefs: string[];
+  /**
+   * Ids the attendance flow declares. They close the `flow` field of the
+   * structured output, so the model cannot name a step that does not exist.
+   * Absent for an agent without a flow.
+   */
+  flow?: { nodeIds: string[]; branchIds: string[] } | null;
   systemPolicy: string;
   untrustedData: string;
   promptVersion: string;

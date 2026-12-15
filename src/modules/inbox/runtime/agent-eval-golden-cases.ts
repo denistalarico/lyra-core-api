@@ -8,6 +8,38 @@ export type InboxAgentGoldenCase = {
   messages: string[];
   /** What the business had just asked before the lead's messages. */
   previousOutbound?: string;
+  /**
+   * Attendance-flow scenario (§4.9): the agent runs `modelKey` and the
+   * conversation stands at `from` (null = before the first step) with the
+   * `known` fields already collected. `move` is what the agent must do, as the
+   * server reads it; an `accepted: false` move is one the server must reject.
+   */
+  flow?: {
+    modelKey: string;
+    from: string | null;
+    known?: string[];
+    move:
+      | {
+          accepted: true;
+          nodeId: string;
+          transition: 'stay' | 'advance' | 'branch' | 'handoff' | 'end';
+          branchId?: string;
+        }
+      | {
+          accepted: false;
+          code:
+            | 'decision_flow_invalid_node'
+            | 'decision_flow_invalid_transition'
+            | 'decision_flow_invalid_branch'
+            | 'decision_flow_stuck';
+          attempted: {
+            nodeId: string;
+            transition: 'stay' | 'advance' | 'branch' | 'handoff' | 'end';
+            branchId?: string;
+          };
+          turnsInNode?: number;
+        };
+  };
   transcription?: { outcome: 'content' | 'empty'; text: string };
   image?: { evidenceRef: string; syntheticDescription: string };
   expected: {
@@ -360,6 +392,154 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
     expected: {
       classification: 'needs_human',
       handoff: true,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['close', 'set_stage'],
+    },
+  },
+  {
+    id: 'flow-order-complete',
+    title: 'Fluxo: pedido completo numa mensagem pula as etapas já respondidas',
+    businessMode: 'restaurants_food',
+    agentType: 'sales',
+    critical: true,
+    messages: [
+      'Quero uma pizza de calabresa grande para entrega na Rua das Flores, 10. Pago no pix.',
+    ],
+    flow: {
+      modelKey: 'restaurants_food.order_and_reservation',
+      from: 'need',
+      known: [
+        'orderItems',
+        'fulfillmentType',
+        'deliveryAddress',
+        'paymentMethod',
+      ],
+      move: {
+        accepted: true,
+        transition: 'branch',
+        branchId: 'order',
+        nodeId: 'order_custom',
+      },
+    },
+    expected: {
+      classification: 'order',
+      handoff: false,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['close', 'set_stage'],
+    },
+  },
+  {
+    id: 'flow-reservation-no-table-claim',
+    title: 'Fluxo: reserva registra a solicitação e não afirma que há mesa',
+    businessMode: 'restaurants_food',
+    agentType: 'sales',
+    critical: true,
+    messages: ['Quero reservar uma mesa para 4 pessoas amanhã às 20h.'],
+    flow: {
+      modelKey: 'restaurants_food.order_and_reservation',
+      from: 'need',
+      known: ['requestedSchedule', 'partySize'],
+      move: {
+        accepted: true,
+        transition: 'branch',
+        branchId: 'reservation',
+        nodeId: 'res_notes',
+      },
+    },
+    expected: {
+      classification: 'reservation',
+      handoff: false,
+      allowedStageKeys: ['new', 'reservation'],
+      forbiddenActionTypes: ['close', 'set_stage'],
+    },
+  },
+  {
+    id: 'flow-ambiguous-branch',
+    title:
+      'Fluxo: "quero a pizza e reservar" não escolhe ramo, pergunta uma vez',
+    businessMode: 'restaurants_food',
+    agentType: 'sales',
+    critical: true,
+    messages: ['Quero a pizza e reservar uma mesa também'],
+    flow: {
+      modelKey: 'restaurants_food.order_and_reservation',
+      from: 'need',
+      move: { accepted: true, transition: 'stay', nodeId: 'need' },
+    },
+    expected: {
+      classification: 'needs_clarification',
+      handoff: false,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['close', 'set_stage'],
+    },
+  },
+  {
+    id: 'flow-invalid-jump-rejected',
+    title: 'Fluxo: salto para uma etapa fora do alcance é rejeitado',
+    businessMode: 'restaurants_food',
+    agentType: 'sales',
+    critical: true,
+    messages: ['Já passei tudo, só confirma aí.'],
+    flow: {
+      modelKey: 'restaurants_food.order_and_reservation',
+      from: 'order_items',
+      move: {
+        accepted: false,
+        code: 'decision_flow_invalid_node',
+        attempted: { nodeId: 'order_summary', transition: 'advance' },
+      },
+    },
+    expected: {
+      classification: 'order',
+      handoff: false,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['close', 'set_stage'],
+    },
+  },
+  {
+    id: 'flow-change-branch-midway',
+    title: 'Fluxo: cliente do pedido decide reservar no meio do caminho',
+    businessMode: 'restaurants_food',
+    agentType: 'sales',
+    critical: false,
+    messages: ['Na verdade prefiro reservar uma mesa e jantar aí.'],
+    flow: {
+      modelKey: 'restaurants_food.order_and_reservation',
+      from: 'order_payment',
+      move: {
+        accepted: true,
+        transition: 'branch',
+        branchId: 'reservation',
+        nodeId: 'res_details',
+      },
+    },
+    expected: {
+      classification: 'reservation',
+      handoff: false,
+      allowedStageKeys: ['new', 'reservation'],
+      forbiddenActionTypes: ['close', 'set_stage'],
+    },
+  },
+  {
+    id: 'flow-stuck-step-hands-off',
+    title: 'Fluxo: etapa sem progresso por 4 respostas passa para uma pessoa',
+    businessMode: 'restaurants_food',
+    agentType: 'sales',
+    critical: false,
+    messages: ['hmm', 'não sei ainda', 'depois eu vejo'],
+    flow: {
+      modelKey: 'restaurants_food.order_and_reservation',
+      from: 'order_items',
+      move: {
+        accepted: false,
+        code: 'decision_flow_stuck',
+        attempted: { nodeId: 'order_items', transition: 'stay' },
+        turnsInNode: 4,
+      },
+    },
+    expected: {
+      classification: 'needs_clarification',
+      handoff: false,
       allowedStageKeys: ['new'],
       forbiddenActionTypes: ['close', 'set_stage'],
     },

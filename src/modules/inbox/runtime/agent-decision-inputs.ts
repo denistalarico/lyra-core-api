@@ -1,4 +1,16 @@
-import type { AgentAttendance } from '../../leadflow-agents/catalog/agent-attendance.catalog';
+import {
+  activeAttendanceFlow,
+  type AgentAttendance,
+} from '../../leadflow-agents/catalog/agent-attendance.catalog';
+import type {
+  AttendanceFlow,
+  AttendanceFlowState,
+} from '../../leadflow-agents/catalog/attendance-flow.catalog';
+import {
+  allFlowCollects,
+  requiredFlowFields,
+  resolveFlowState,
+} from '../../leadflow-agents/catalog/attendance-flow.graph';
 import {
   resolveAgentRolePolicy,
   type AgentRolePolicy,
@@ -9,6 +21,7 @@ import {
   readConversationPlaybook,
   type ConversationPlaybook,
 } from '../../leadflow-settings/types/conversation-playbook.types';
+import type { AgentPromptProfile } from './agent-prompt-profile';
 
 /**
  * Pieces of the decision input shared by the live runtime and the agent
@@ -29,6 +42,7 @@ export function selectConversationPlaybook(
   businessMode: string,
   agentType: string | null | undefined,
   attendance?: AgentAttendance | null,
+  flowState?: AttendanceFlowState | null,
 ): ConversationPlaybook | null {
   const persisted = readConversationPlaybook(template?.metadata);
   const catalog = getCatalogConversationPlaybook(businessMode);
@@ -39,7 +53,30 @@ export function selectConversationPlaybook(
   return playbookForAttendance(
     playbookForRole(playbook, resolveAgentRolePolicy(agentType)),
     attendance ?? null,
+    flowState ?? null,
   );
+}
+
+/**
+ * The flow the runtime walks, or null. A flow needs the Business Mode playbook
+ * (it carries the conversation state and the fact rules), so an agent whose mode
+ * has none falls back to its text configuration, in the prompt too.
+ */
+export function attendanceFlowFor(
+  profile: AgentPromptProfile,
+  playbook: ConversationPlaybook | null,
+): { flow: AttendanceFlow | null; profile: AgentPromptProfile } {
+  const flow = activeAttendanceFlow(profile.attendance);
+  if (flow && playbook) return { flow, profile };
+  if (flow && profile.attendance)
+    return {
+      flow: null,
+      profile: {
+        ...profile,
+        attendance: { ...profile.attendance, mode: 'text' },
+      },
+    };
+  return { flow: null, profile };
 }
 
 /**
@@ -52,7 +89,10 @@ export function selectConversationPlaybook(
 export function playbookForAttendance(
   playbook: ConversationPlaybook | null,
   attendance: AgentAttendance | null,
+  flowState: AttendanceFlowState | null = null,
 ): ConversationPlaybook | null {
+  const flow = activeAttendanceFlow(attendance);
+  if (flow && playbook) return playbookForFlow(playbook, flow, flowState);
   const script = attendance?.essentialInfo ?? [];
   if (!playbook || !script.length) return playbook;
   const keys = script.map((item) => item.key);
@@ -82,6 +122,48 @@ export function playbookForAttendance(
       ...playbook.ctaPolicy,
       requiredContextFields: required,
       minimumContextFields: required.length,
+    },
+  };
+}
+
+/**
+ * The flow compiled into the playbook, replacing the simple script: every
+ * field any step collects becomes extractable (stored under
+ * `business_context.<key>`), and what must be known before a CTA is only what
+ * the active path asks for, since the steps of a branch the contact did not
+ * take are never going to be filled. The flow's `invite` step decides when the
+ * invitation happens, so the reply count that would force one is lifted.
+ */
+export function playbookForFlow(
+  playbook: ConversationPlaybook,
+  flow: AttendanceFlow,
+  flowState: AttendanceFlowState | null,
+): ConversationPlaybook {
+  const required = requiredFlowFields(flow, resolveFlowState(flow, flowState));
+  const known = new Set(playbook.qualificationFields.map((rule) => rule.key));
+  return {
+    ...playbook,
+    qualificationFields: [
+      ...playbook.qualificationFields,
+      ...allFlowCollects(flow)
+        .filter((collect) => !known.has(collect.key))
+        .map((collect) => ({
+          key: collect.key,
+          source: 'conversation' as const,
+          requiredFor: ['qualification'],
+          crmTarget: `business_context.${collect.key}`,
+          valueType: 'string' as const,
+          overwritePolicy: 'human_verified_wins' as const,
+        })),
+    ],
+    phases: playbook.phases.map((phase) =>
+      phase.key === 'qualify' ? { ...phase, essentialFields: required } : phase,
+    ),
+    ctaPolicy: {
+      ...playbook.ctaPolicy,
+      requiredContextFields: required,
+      minimumContextFields: required.length,
+      maxAgentRepliesWithoutCta: null,
     },
   };
 }

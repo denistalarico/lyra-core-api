@@ -344,7 +344,10 @@ export class LeadFlowAgentService {
     if (dto.type !== undefined) this.applyTypeChange(agent, dto.type);
     if (dto.description !== undefined) agent.description = dto.description;
     if (dto.behaviorConfig !== undefined) {
-      agent.behaviorConfig = this.validateBehaviorConfig(dto.behaviorConfig);
+      agent.behaviorConfig = this.validateBehaviorConfig(
+        dto.behaviorConfig,
+        active.businessModeKey,
+      );
     }
     if (dto.promptConfig !== undefined) {
       // Non-developer callers cannot introduce raw overrides (guarded above),
@@ -1391,7 +1394,10 @@ export class LeadFlowAgentService {
     };
   }
 
-  private validateBehaviorConfig(value: LeadFlowAgentBehaviorConfig) {
+  private validateBehaviorConfig(
+    value: LeadFlowAgentBehaviorConfig,
+    businessMode?: string | null,
+  ) {
     const introduction = value.introductionPolicy ?? 'when_asked';
     if (!['never', 'first_reply', 'when_asked'].includes(introduction)) {
       throw new BadRequestException('Agent introduction policy is invalid.');
@@ -1410,7 +1416,9 @@ export class LeadFlowAgentService {
       );
     let attendance: AgentAttendance | undefined;
     try {
-      attendance = normalizeAgentAttendance(value.attendance);
+      attendance = normalizeAgentAttendance(value.attendance, {
+        businessMode,
+      });
     } catch (error) {
       throw new BadRequestException(
         error instanceof AgentAttendanceInvalidError
