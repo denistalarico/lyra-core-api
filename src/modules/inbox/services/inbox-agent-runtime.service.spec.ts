@@ -142,9 +142,12 @@ describe('InboxAgentRuntimeService safety contracts', () => {
       {
         metadata = {},
         card = makeCard(),
+        // The refusal the prompt asked about.
+        reviewed = 'message-1',
       }: {
         metadata?: Record<string, unknown>;
         card?: ReturnType<typeof makeCard>;
+        reviewed?: string | null;
       } = {},
     ) => {
       const repository = {
@@ -179,6 +182,7 @@ describe('InboxAgentRuntimeService safety contracts', () => {
           ...proposal,
         },
         'decision-1',
+        reviewed ?? undefined,
       );
       return { review, conversation, card, update: repository.update };
     };
@@ -206,6 +210,19 @@ describe('InboxAgentRuntimeService safety contracts', () => {
         }),
       );
     });
+
+    it.each([null, 'message-0'])(
+      'keeps the suspension when the prompt did not ask about it (%s)',
+      async (reviewed) => {
+        const { review, conversation, update } = await run(
+          {},
+          { metadata: pendingMarker(), card: suspendedCard(), reviewed },
+        );
+        expect(review).toBe('suspended');
+        expect(conversation.metadata).toEqual(pendingMarker());
+        expect(update).not.toHaveBeenCalled();
+      },
+    );
 
     it('confirms a suspected refusal the agent proposes to close', async () => {
       const { review, conversation } = await run(

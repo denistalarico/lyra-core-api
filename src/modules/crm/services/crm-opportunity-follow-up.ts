@@ -61,6 +61,8 @@ export interface CrmOpportunityFollowUpAttempt {
   expiresAt?: string | null;
   /** `manual_pending` only: the recipe's own words, offered as a start. */
   proposedText?: string | null;
+  /** `manual_pending` only: idempotency key of the send that took the step. */
+  claimKey?: string | null;
 }
 
 /** Recorded when the server turns the follow-up off on its own. */

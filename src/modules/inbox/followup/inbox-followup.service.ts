@@ -100,10 +100,12 @@ export class InboxFollowupService {
       conversationId: conversation.id,
     });
     const opportunity = await this.findOpportunity(conversation);
-    const pending =
+    const step =
       opportunity && !(await this.cadenceBlocked(conversation, opportunity))
         ? pendingAttempt(opportunity)
         : null;
+    // Someone is sending it right now.
+    const pending = step?.claimKey ? null : step;
     return {
       channelType,
       standardExpiresAt: window.standardExpiresAt?.toISOString() ?? null,
@@ -148,9 +150,8 @@ export class InboxFollowupService {
     );
     if (!text) throw new BadRequestException('followup_text_required');
 
-    const pending = opportunity
-      ? pendingAttempt(opportunity, dto.stepKey)
-      : null;
+    let pending = opportunity ? pendingAttempt(opportunity, dto.stepKey) : null;
+    let claimed = false;
     // A retry of a send already recorded is replayed below without sending
     // again. A new one needs a pending step that the cadence still allows.
     const replay = await this.dataSource
@@ -171,16 +172,31 @@ export class InboxFollowupService {
       ) {
         throw new ConflictException(LEADFLOW_OUTREACH_BLOCKED);
       }
-      if (!pending) throw new ConflictException('followup_not_pending');
+      if (!opportunity || !pending) {
+        throw new ConflictException('followup_not_pending');
+      }
+      ({ pending, claimed } = await this.claimStep(
+        opportunity,
+        pending.stepKey,
+        dto.idempotencyKey,
+      ));
     }
-    const result = await service.sendFollowUpText({
-      ctx,
-      conversationId: conversation.id,
-      text,
-      idempotencyKey: dto.idempotencyKey,
-      stepKey: dto.stepKey,
-      automationId: pending?.automationId ?? null,
-    });
+    let result: Awaited<ReturnType<typeof service.sendFollowUpText>>;
+    try {
+      result = await service.sendFollowUpText({
+        ctx,
+        conversationId: conversation.id,
+        text,
+        idempotencyKey: dto.idempotencyKey,
+        stepKey: dto.stepKey,
+        automationId: pending?.automationId ?? null,
+      });
+    } catch (error) {
+      if (claimed) {
+        await this.releaseStep(conversation, opportunity!, dto.idempotencyKey);
+      }
+      throw error;
+    }
 
     // The card is the board's state. A retry with the same key replays the
     // message without sending it again and lands here once more, so a failure
@@ -192,8 +208,96 @@ export class InboxFollowupService {
       ['sent', 'delivered', 'read'].includes(result.message.status)
     ) {
       await this.markSent(opportunity, pending);
+    } else if (claimed && result.message.status === 'failed') {
+      await this.releaseStep(conversation, opportunity!, dto.idempotencyKey);
     }
     return { message: result.message };
+  }
+
+  /**
+   * Takes the pending step for one send, under the card's row lock, so a second
+   * tab or a second person cannot send it again with another key. The card's
+   * switches are read again here, right before the send.
+   *
+   * `claimed` is false for a concurrent request with the same key: only the one
+   * that took the step may give it back.
+   */
+  private claimStep(
+    opportunity: CrmOpportunityEntity,
+    stepKey: string,
+    claimKey: string,
+  ): Promise<{ pending: CrmOpportunityFollowUpAttempt; claimed: boolean }> {
+    return this.withLockedOpportunity(opportunity, async (card, save) => {
+      if (
+        card.status !== 'open' ||
+        card.autonomyMode === 'manual' ||
+        readOpportunityFollowUp(card).mode === 'disabled'
+      ) {
+        throw new ConflictException(LEADFLOW_OUTREACH_BLOCKED);
+      }
+      const pending = pendingAttempt(card, stepKey);
+      if (!pending || (pending.claimKey && pending.claimKey !== claimKey)) {
+        throw new ConflictException('followup_not_pending');
+      }
+      if (pending.claimKey) return { pending, claimed: false };
+      await save({ ...pending, claimKey });
+      return { pending, claimed: true };
+    });
+  }
+
+  /**
+   * Gives the step back after a send that did not happen. A message left in any
+   * state but `failed` may have reached the lead, so the step stays taken.
+   */
+  private async releaseStep(
+    conversation: InboxConversationEntity,
+    opportunity: CrmOpportunityEntity,
+    claimKey: string,
+  ): Promise<void> {
+    const message = await this.dataSource
+      .getRepository(InboxMessageEntity)
+      .findOne({
+        select: { id: true, status: true },
+        where: {
+          tenantId: conversation.tenantId,
+          workspaceId: conversation.workspaceId,
+          conversationId: conversation.id,
+          idempotencyKey: claimKey,
+        },
+      });
+    if (message && message.status !== 'failed') return;
+    await this.withLockedOpportunity(opportunity, async (card, save) => {
+      const taken = readOpportunityFollowUp(card).attempts.find(
+        (attempt) => attempt.claimKey === claimKey,
+      );
+      if (taken) await save({ ...taken, claimKey: null });
+    });
+  }
+
+  private withLockedOpportunity<T>(
+    opportunity: CrmOpportunityEntity,
+    work: (
+      card: CrmOpportunityEntity,
+      save: (attempt: CrmOpportunityFollowUpAttempt) => Promise<void>,
+    ) => Promise<T>,
+  ): Promise<T> {
+    const scope = {
+      id: opportunity.id,
+      tenantId: opportunity.tenantId,
+      workspaceId: opportunity.workspaceId,
+    };
+    return this.dataSource.transaction(async (manager) => {
+      const repository = manager.getRepository(CrmOpportunityEntity);
+      const card = await repository.findOne({
+        where: scope,
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!card) throw new ConflictException('followup_not_pending');
+      return work(card, async (attempt) => {
+        writeOpportunityFollowUp(card, { attempt });
+        await repository.update(scope, { metadata: card.metadata as never });
+      });
+    });
   }
 
   /** The cadence's own stops, applied to the step a person would send. */

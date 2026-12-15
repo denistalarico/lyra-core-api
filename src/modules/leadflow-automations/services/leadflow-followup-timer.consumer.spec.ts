@@ -150,6 +150,23 @@ describe('LeadFlowFollowupTimerConsumer', () => {
 
       expect(send).not.toHaveBeenCalled();
       expect(schedule).toHaveBeenCalledTimes(holds);
+      if (!holds) return;
+
+      // Held again and again, the key must stay distinct from the timer being
+      // processed and inside the column.
+      let timerKey = `followup:${'a'.repeat(36)}:${'b'.repeat(36)}:${envelope.firedAt}:d7`;
+      for (let minute = 15; minute <= 120; minute += 15) {
+        const firedAt = new Date(
+          Date.parse(envelope.firedAt) + minute * 60_000,
+        ).toISOString();
+        await consumer.handleTimer({ ...envelope, timerKey, firedAt });
+        const [{ timerKey: next }] = schedule.mock.calls.at(-1) as [
+          { timerKey: string },
+        ];
+        expect(next).not.toBe(timerKey);
+        expect(next.length).toBeLessThanOrEqual(180);
+        timerKey = next;
+      }
     },
   );
 

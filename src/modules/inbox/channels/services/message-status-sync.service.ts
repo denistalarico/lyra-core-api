@@ -1,6 +1,11 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Between, LessThanOrEqual, QueryFailedError, Repository } from 'typeorm';
+import {
+  Between,
+  LessThanOrEqual,
+  QueryFailedError,
+  Repository,
+} from 'typeorm';
 import { InboxConversationEventEntity } from '../../entities/inbox-conversation-event.entity';
 import { InboxConversationEntity } from '../../entities/inbox-conversation.entity';
 import { InboxDomainOutboxEntity } from '../../entities/inbox-domain-outbox.entity';
@@ -215,11 +220,26 @@ export class MessageStatusSyncService {
       await this.messagesRepository.save(updated);
     }
 
-    conversation.metadata = {
-      ...(conversation.metadata ?? {}),
-      [watermarkKey]: input.watermark.toISOString(),
-    };
-    await this.conversationsRepository.save(conversation);
+    // Merges the one key: saving the copy read above would undo an opt-out or a
+    // follow-up stop written in the meantime.
+    await this.conversationsRepository
+      .createQueryBuilder()
+      .update()
+      .set({
+        metadata: () => `COALESCE(metadata, '{}'::jsonb) || :patch::jsonb`,
+      })
+      .where(
+        'id = :id AND tenant_id = :tenantId AND workspace_id = :workspaceId',
+        {
+          id: conversation.id,
+          tenantId: input.tenantId,
+          workspaceId: input.workspaceId,
+          patch: JSON.stringify({
+            [watermarkKey]: input.watermark.toISOString(),
+          }),
+        },
+      )
+      .execute();
 
     const updatedMessageIds = updated.map((message) => message.id);
 

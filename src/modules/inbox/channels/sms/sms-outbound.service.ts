@@ -28,6 +28,7 @@ import { canonicalizeRecipient } from '../whatsapp/services/inbox-pilot-outbound
 import { SmsProviderError } from './sms-provider.adapter';
 import { SmsProviderRegistry } from './sms-provider.registry';
 import { assertLeadFlowOutreachDispatchable } from '../../services/leadflow-outreach-dispatch';
+import { recordOutboundOnConversation } from '../../services/record-outbound-on-conversation';
 
 /** Telnyx accepts up to 1600 characters (§3.5); longer is refused, not cut. */
 export const SMS_TEXT_MAX_LENGTH = 1600;
@@ -420,10 +421,12 @@ export class SmsOutboundService {
       message.status = 'sent';
       message.sentAt = sentAt;
       await manager.getRepository(InboxMessageEntity).save(message);
-      conversation.lastMessagePreview = content.slice(0, 260);
-      conversation.lastMessageAt = sentAt;
-      if (conversation.status === 'new') conversation.status = 'open';
-      await manager.getRepository(InboxConversationEntity).save(conversation);
+      await recordOutboundOnConversation(
+        manager,
+        conversation,
+        content,
+        sentAt,
+      );
       await manager.getRepository(InboxConversationEventEntity).save({
         tenantId: channel.tenantId,
         workspaceId: channel.workspaceId,

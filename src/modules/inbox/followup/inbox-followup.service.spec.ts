@@ -15,13 +15,19 @@ describe('InboxFollowupService assisted send', () => {
     runId: 'timer-d3',
     expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
   };
+  let attempts: Array<Record<string, unknown>> = [];
   const run = async ({
     conversation = {},
     card = {},
     agent = null as unknown,
     replay = null as unknown,
+    send = () => Promise.resolve({ message: { id: 'm', status: 'sent' } }),
+    idempotencyKey = 'followup-key-1',
+    keep = false,
   } = {}) => {
-    sendFollowUpText.mockReset().mockResolvedValue({ message: { id: 'm' } });
+    if (!keep) attempts = [pending];
+    sendFollowUpText.mockReset().mockImplementation(send);
+    let message = replay;
     const repositories = new Map<unknown, unknown>([
       [
         InboxConversationEntity,
@@ -54,19 +60,27 @@ describe('InboxFollowupService assisted send', () => {
             status: 'open',
             followMode: 'automatic',
             followMessage: null,
-            metadata: { followUp: { attempts: [pending] } },
+            metadata: { followUp: { attempts } },
             ...card,
           }),
-          update: jest.fn(),
+          update: (
+            _scope: unknown,
+            patch: { metadata: { followUp: { attempts: typeof attempts } } },
+          ) => {
+            attempts = patch.metadata.followUp.attempts;
+          },
         },
       ],
-      [InboxMessageEntity, { findOne: () => replay }],
+      [InboxMessageEntity, { findOne: () => message }],
       [LeadFlowAgentEntity, { findOne: () => agent }],
     ]);
+    const getRepository = (entity: unknown) =>
+      repositories.get(entity) ?? { findOne: () => Promise.resolve(null) };
     const service = new InboxFollowupService(
       {
-        getRepository: (entity: unknown) =>
-          repositories.get(entity) ?? { findOne: () => Promise.resolve(null) },
+        getRepository,
+        transaction: (work: (manager: unknown) => unknown) =>
+          work({ getRepository }),
       } as never,
       { sendFollowUpText } as never,
       {} as never,
@@ -75,8 +89,9 @@ describe('InboxFollowupService assisted send', () => {
     await service.send({ tenantId: 't', workspaceId: 'w' }, 'c-1', {
       text: 'Oi',
       stepKey: 'd3',
-      idempotencyKey: 'followup-key-1',
+      idempotencyKey,
     });
+    message = null;
   };
 
   it('sends a pending step the cadence still allows', async () => {
@@ -103,6 +118,36 @@ describe('InboxFollowupService assisted send', () => {
   ])('refuses when %s', async (_label, state) => {
     await expect(run(state)).rejects.toThrow();
     expect(sendFollowUpText).not.toHaveBeenCalled();
+  });
+
+  it('gives the step to one send only, whatever the other key', async () => {
+    let finish!: () => void;
+    const first = run({
+      send: () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ message: { id: 'm', status: 'sent' } });
+        }),
+    });
+    while (!finish) await new Promise((resolve) => setImmediate(resolve));
+    const inFlight = sendFollowUpText.mock.calls.length;
+    await expect(
+      run({ keep: true, idempotencyKey: 'followup-key-2' }),
+    ).rejects.toThrow('followup_not_pending');
+    expect(inFlight).toBe(1);
+    expect(sendFollowUpText).not.toHaveBeenCalled();
+    finish();
+    await first;
+    expect(attempts).toEqual([
+      expect.objectContaining({ stepKey: 'd3', result: 'sent' }),
+    ]);
+  });
+
+  it('gives the step back when the send fails', async () => {
+    await expect(
+      run({ send: () => Promise.reject(new Error('provider down')) }),
+    ).rejects.toThrow('provider down');
+    await run({ keep: true, idempotencyKey: 'followup-key-2' });
+    expect(sendFollowUpText).toHaveBeenCalledTimes(1);
   });
 
   it('lets a retry of a recorded send reach the channel replay', async () => {

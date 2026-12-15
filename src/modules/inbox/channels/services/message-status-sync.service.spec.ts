@@ -228,9 +228,12 @@ describe('MessageStatusSyncService.applyStatusWatermark', () => {
     }>;
     expect(saved).toHaveLength(2);
     expect(saved.every((message) => message.status === 'read')).toBe(true);
-    expect(harness.conversationsRepository.save).toHaveBeenCalledWith(
+    // Merged in the database: a whole-row save would undo a concurrent stop.
+    expect(harness.conversationsRepository.save).not.toHaveBeenCalled();
+    expect(harness.watermarkUpdate.where).toHaveBeenCalledWith(
+      expect.any(String),
       expect.objectContaining({
-        metadata: expect.objectContaining({
+        patch: JSON.stringify({
           lastReadWatermark: buildWatermarkInput({}).watermark.toISOString(),
         }),
       }),
@@ -402,7 +405,14 @@ function createHarness(
     find: jest.fn(() => Promise.resolve(outboundMessages)),
     save: jest.fn((entity: InboxMessageEntity) => Promise.resolve(entity)),
   };
+  const watermarkUpdate = {
+    update: jest.fn().mockReturnThis(),
+    set: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    execute: jest.fn(() => Promise.resolve({ affected: 1 })),
+  };
   const conversationsRepository = {
+    createQueryBuilder: jest.fn(() => watermarkUpdate),
     findOne: jest.fn(() => Promise.resolve(conversation)),
     save: jest.fn((entity: InboxConversationEntity) =>
       Promise.resolve(entity),
@@ -434,6 +444,7 @@ function createHarness(
     repository,
     conversation,
     conversationsRepository,
+    watermarkUpdate,
     eventsRepository,
     outboxRepository,
     metaLedger,

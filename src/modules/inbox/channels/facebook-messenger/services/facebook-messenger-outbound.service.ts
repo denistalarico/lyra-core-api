@@ -42,6 +42,7 @@ import {
   type SendMetaFollowUpTextInput,
 } from '../../meta/meta-outbound-commands';
 import { assertLeadFlowOutreachDispatchable } from '../../../services/leadflow-outreach-dispatch';
+import { recordOutboundOnConversation } from '../../../services/record-outbound-on-conversation';
 
 /**
  * Refusal for a send outside the Messenger window. A business may reply for
@@ -889,13 +890,12 @@ export class FacebookMessengerOutboundService {
       input.message.status = 'sent';
       input.message.sentAt = sentAt;
       await manager.getRepository(InboxMessageEntity).save(input.message);
-      input.conversation.lastMessagePreview = input.preview.slice(0, 260);
-      input.conversation.lastMessageAt = sentAt;
-      if (input.conversation.status === 'new')
-        input.conversation.status = 'open';
-      await manager
-        .getRepository(InboxConversationEntity)
-        .save(input.conversation);
+      await recordOutboundOnConversation(
+        manager,
+        input.conversation,
+        input.preview,
+        sentAt,
+      );
       await manager.getRepository(InboxConversationEventEntity).save({
         tenantId: input.channel.tenantId,
         workspaceId: input.channel.workspaceId,

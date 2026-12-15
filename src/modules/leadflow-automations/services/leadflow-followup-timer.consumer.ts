@@ -721,15 +721,16 @@ export class LeadFlowFollowupTimerConsumer
     envelope: TimerFireEnvelope,
     sendAt: Date,
   ): Promise<void> {
+    // The instant is part of the key, so a repeated deferral to the same moment
+    // is the same timer rather than a second one. It replaces the previous
+    // deferral's suffix: appending would outgrow the column, and a truncated key
+    // matches the timer being processed, which drops the next one.
+    const suffix = `:defer:${sendAt.toISOString()}`;
+    const attemptKey = envelope.timerKey.replace(/:defer:.*$/, '');
     await this.scheduler.schedule({
       tenantId: envelope.tenantId,
       workspaceId: envelope.workspaceId,
-      // The instant is part of the key, so a repeated deferral to the same
-      // moment is the same timer rather than a second one.
-      timerKey: `${envelope.timerKey}:defer:${sendAt.toISOString()}`.slice(
-        0,
-        180,
-      ),
+      timerKey: `${attemptKey.slice(0, 180 - suffix.length)}${suffix}`,
       dedupeScope:
         stringField(envelope.payload.automationId) ?? envelope.timerId,
       fireAt: sendAt.toISOString(),

@@ -889,6 +889,7 @@ function createHarness(
     query: jest.fn().mockResolvedValue([]),
     getRepository: jest.fn(() => ({
       save: jest.fn((value) => Promise.resolve(value)),
+      update: jest.fn(() => Promise.resolve({ affected: 1 })),
     })),
   };
   const dataSource = {

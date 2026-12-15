@@ -644,6 +644,12 @@ export class InboxAgentRuntimeService {
       const images = this.provider.supportsMultimodal()
         ? await this.loadImages(media)
         : [];
+      // The refusal this prompt asks the agent to judge. One recorded after the
+      // conversation was read is not in it, so this decision cannot lift it.
+      const pendingStop = readLeadFlowOutreachStopped(conversation);
+      const reviewedRefusalMessageId = pendingStop?.awaitingAgent
+        ? pendingStop.sourceMessageId
+        : undefined;
       const prompt = this.promptBuilder.build({
         businessMode: effectiveBusinessMode,
         ownership: {
@@ -700,11 +706,8 @@ export class InboxAgentRuntimeService {
         companyContextHash: settings?.companyContextPublishedHash ?? null,
         operationalRules,
         stageTransitionCatalog,
-        refusalReview: Boolean(
-          readLeadFlowOutreachStopped(conversation)?.awaitingAgent,
-        ),
-        refusalMessageId:
-          readLeadFlowOutreachStopped(conversation)?.sourceMessageId,
+        refusalReview: Boolean(pendingStop?.awaitingAgent),
+        refusalMessageId: pendingStop?.sourceMessageId,
       });
       const correlationId = randomUUID();
       let providerResult: AgentDecisionResult | null = null;
@@ -959,8 +962,8 @@ export class InboxAgentRuntimeService {
         }
         const latestContext = Boolean(
           latestInbound &&
-            contextInbound &&
-            latestInbound.id === contextInbound.id,
+          contextInbound &&
+          latestInbound.id === contextInbound.id,
         );
         let refusalReview: LeadFlowRefusalReview | null = null;
         if (latestContext) {
@@ -970,6 +973,7 @@ export class InboxAgentRuntimeService {
             opportunity,
             proposal,
             decisionId,
+            reviewedRefusalMessageId,
           );
         }
         const refusalConfirmed = refusalReview === 'confirmed';
@@ -987,57 +991,61 @@ export class InboxAgentRuntimeService {
           .save(lockedConversation);
         // The server has just closed the conversation: there is nothing left to
         // send, create or queue for review.
-        const policyActions = refusalConfirmed ? [] : this.evaluateGovernedActions({
-          decisionId,
-          batch,
-          conversation: lockedConversation,
-          channel,
-          agentId: agent.id,
-          agentVersionId: version.id,
-          proposal,
-          actionPlan,
-          promptVersion: prompt.promptVersion,
-          modelVersion: providerResult.model,
-          companyContextPublished:
-            Boolean(settings?.companyContextPublishedVersion) &&
-            Boolean(settings?.companyContextPublishedHash),
-          companyContext: {
-            ...(settings?.companyContextPublished ?? {}),
-            operationalRules,
-          },
-          companyContextHash: settings?.companyContextPublishedHash ?? null,
-          latestContext,
-          latestInbound,
-          // The E.164 recipient check only applies to WhatsApp — Instagram and
-          // Messenger thread ids (`instagram:...`, `facebook_messenger:...`)
-          // are never phone numbers, so isAuthorized() would reject them by
-          // format alone. There is no equivalent recipient restriction for
-          // those channels, so they are simply not subject to this check.
-          recipientAllowed:
-            channel.type === 'whatsapp'
-              ? (
-                  this.pilotOutboundPolicy ??
-                  new InboxPilotOutboundPolicyService()
-                ).isAuthorized(lockedConversation.externalThreadId)
-              : true,
-          humanRouteConfigured: Boolean(
-            channel.defaultAssignedUserId ||
-            (settings?.handoffOverrides &&
-              Object.keys(settings.handoffOverrides).length) ||
-            (activeOwners.length === 1 && activeOwners[0].userId),
-          ),
-          opportunityDefaultsResolved: Boolean(
-            defaultPipeline && initialStage && !incompatibleActiveOpportunity,
-          ),
-          defaultPipelineId: defaultPipeline?.id ?? null,
-          initialStageId: initialStage?.id ?? null,
-          canonicalIdentityResolved: Boolean(
-            identityDigits &&
-            identityMatches.length <= 1 &&
-            identityMatches[0]?.status !== 'archived',
-          ),
-          activeOpportunityResolved: Boolean(opportunity),
-        });
+        const policyActions = refusalConfirmed
+          ? []
+          : this.evaluateGovernedActions({
+              decisionId,
+              batch,
+              conversation: lockedConversation,
+              channel,
+              agentId: agent.id,
+              agentVersionId: version.id,
+              proposal,
+              actionPlan,
+              promptVersion: prompt.promptVersion,
+              modelVersion: providerResult.model,
+              companyContextPublished:
+                Boolean(settings?.companyContextPublishedVersion) &&
+                Boolean(settings?.companyContextPublishedHash),
+              companyContext: {
+                ...(settings?.companyContextPublished ?? {}),
+                operationalRules,
+              },
+              companyContextHash: settings?.companyContextPublishedHash ?? null,
+              latestContext,
+              latestInbound,
+              // The E.164 recipient check only applies to WhatsApp — Instagram and
+              // Messenger thread ids (`instagram:...`, `facebook_messenger:...`)
+              // are never phone numbers, so isAuthorized() would reject them by
+              // format alone. There is no equivalent recipient restriction for
+              // those channels, so they are simply not subject to this check.
+              recipientAllowed:
+                channel.type === 'whatsapp'
+                  ? (
+                      this.pilotOutboundPolicy ??
+                      new InboxPilotOutboundPolicyService()
+                    ).isAuthorized(lockedConversation.externalThreadId)
+                  : true,
+              humanRouteConfigured: Boolean(
+                channel.defaultAssignedUserId ||
+                (settings?.handoffOverrides &&
+                  Object.keys(settings.handoffOverrides).length) ||
+                (activeOwners.length === 1 && activeOwners[0].userId),
+              ),
+              opportunityDefaultsResolved: Boolean(
+                defaultPipeline &&
+                initialStage &&
+                !incompatibleActiveOpportunity,
+              ),
+              defaultPipelineId: defaultPipeline?.id ?? null,
+              initialStageId: initialStage?.id ?? null,
+              canonicalIdentityResolved: Boolean(
+                identityDigits &&
+                identityMatches.length <= 1 &&
+                identityMatches[0]?.status !== 'archived',
+              ),
+              activeOpportunityResolved: Boolean(opportunity),
+            });
         const decision = await manager
           .getRepository(InboxAgentDecisionEntity)
           .save({
@@ -1196,16 +1204,19 @@ export class InboxAgentRuntimeService {
     opportunity: CrmOpportunityEntity | null,
     proposal: AgentDecisionV1,
     decisionId: string,
+    reviewedRefusalMessageId: string | undefined,
   ): Promise<LeadFlowRefusalReview | null> {
     const pending = readLeadFlowOutreachStopped(conversation);
-    const review = pending?.awaitingAgent
-      ? resolveLeadFlowRefusalReview({
-          handoff: proposal.handoff,
-          closeReason: proposal.close_reason,
-          evidenceRefs: proposal.evidence_refs,
-          sourceMessageId: pending.sourceMessageId,
-        })
-      : null;
+    const review = !pending?.awaitingAgent
+      ? null
+      : pending.sourceMessageId !== reviewedRefusalMessageId
+        ? 'suspended'
+        : resolveLeadFlowRefusalReview({
+            handoff: proposal.handoff,
+            closeReason: proposal.close_reason,
+            evidenceRefs: proposal.evidence_refs,
+            sourceMessageId: pending.sourceMessageId,
+          });
     // No usable verdict: the suspension stays provisional for the next turn.
     if (review === 'suspended' && !proposal.handoff) return review;
     if (review === 'released') {

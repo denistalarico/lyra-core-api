@@ -68,6 +68,7 @@ describe('WhatsAppOutboundService idempotency', () => {
       const manager = {
         getRepository: jest.fn().mockReturnValue({
           save: jest.fn((value: unknown) => Promise.resolve(value)),
+          update: jest.fn(() => Promise.resolve({ affected: 1 })),
         }),
       };
       const dataSource = {

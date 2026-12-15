@@ -30,6 +30,7 @@ import { InboxDomainOutboxEntity } from '../../../entities/inbox-domain-outbox.e
 import { InboxPilotOutboundPolicyService } from './inbox-pilot-outbound-policy.service';
 import { InboxMetaOperationLedgerService } from './inbox-meta-operation-ledger.service';
 import { assertLeadFlowOutreachDispatchable } from '../../../services/leadflow-outreach-dispatch';
+import { recordOutboundOnConversation } from '../../../services/record-outbound-on-conversation';
 
 type SendWhatsAppTextInput = {
   ctx: RequestContext;
@@ -589,10 +590,12 @@ export class WhatsAppOutboundService {
       message.sentAt = new Date();
       await manager.getRepository(InboxMessageEntity).save(message);
 
-      conversation.lastMessagePreview = input.text.trim().slice(0, 260);
-      conversation.lastMessageAt = message.sentAt;
-      if (conversation.status === 'new') conversation.status = 'open';
-      await manager.getRepository(InboxConversationEntity).save(conversation);
+      await recordOutboundOnConversation(
+        manager,
+        conversation,
+        input.text.trim(),
+        message.sentAt,
+      );
 
       await manager.getRepository(InboxConversationEventEntity).save({
         tenantId: channel.tenantId,
@@ -907,10 +910,12 @@ export class WhatsAppOutboundService {
       message.sentAt = new Date();
       await manager.getRepository(InboxMessageEntity).save(message);
 
-      conversation.lastMessagePreview = preview.slice(0, 260);
-      conversation.lastMessageAt = message.sentAt;
-      if (conversation.status === 'new') conversation.status = 'open';
-      await manager.getRepository(InboxConversationEntity).save(conversation);
+      await recordOutboundOnConversation(
+        manager,
+        conversation,
+        preview,
+        message.sentAt,
+      );
 
       await manager.getRepository(InboxConversationEventEntity).save({
         tenantId: channel.tenantId,
@@ -1256,14 +1261,12 @@ export class WhatsAppOutboundService {
       persisted.message.sentAt = sentAt;
       await manager.getRepository(InboxMessageEntity).save(persisted.message);
 
-      input.conversation.lastMessagePreview = '[modelo de mensagem]';
-      input.conversation.lastMessageAt = sentAt;
-      if (input.conversation.status === 'new') {
-        input.conversation.status = 'open';
-      }
-      await manager
-        .getRepository(InboxConversationEntity)
-        .save(input.conversation);
+      await recordOutboundOnConversation(
+        manager,
+        input.conversation,
+        '[modelo de mensagem]',
+        sentAt,
+      );
 
       await manager.getRepository(InboxConversationEventEntity).save({
         tenantId: channel.tenantId,
