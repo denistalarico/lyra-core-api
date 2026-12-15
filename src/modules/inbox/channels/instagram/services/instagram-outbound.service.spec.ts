@@ -22,6 +22,31 @@ describe('InstagramOutboundService', () => {
     jest.restoreAllMocks();
   });
 
+  it('sends nothing to a blocked contact', async () => {
+    const harness = createHarness();
+    harness.conversation.source = 'instagram';
+    harness.blockList.mockResolvedValue({
+      ignoredContacts: { [harness.conversation.externalThreadId!]: {} },
+    });
+    global.fetch = jest.fn();
+
+    await expect(
+      harness.service.sendText({
+        ctx: {
+          tenantId: 'tenant-1',
+          workspaceId: 'workspace-1',
+          userId: 'user-1',
+        },
+        channelId: 'channel-1',
+        conversationId: 'conversation-1',
+        to: harness.conversation.externalThreadId!,
+        text: 'Oi',
+      }),
+    ).rejects.toThrow('inbox_contact_blocked');
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(harness.messagesRepository.save).not.toHaveBeenCalled();
+  });
+
   it('delivers text through the Instagram Messages API and persists the Meta id', async () => {
     const harness = createHarness();
     const loggerErrorSpy = jest
@@ -521,9 +546,11 @@ function createHarness(channelOverrides: Partial<InboxChannelEntity> = {}) {
       update: jest.fn(() => Promise.resolve({ affected: 1 })),
     })),
   };
+  const blockList = jest.fn().mockResolvedValue(null);
   const dataSource = {
     transaction: jest.fn((callback) => callback(manager)),
     query: jest.fn(),
+    manager: { getRepository: () => ({ findOne: blockList }) },
   };
   const metaLedger = {
     reserve: jest.fn().mockResolvedValue({ id: 'ledger-1' }),
@@ -569,6 +596,7 @@ function createHarness(channelOverrides: Partial<InboxChannelEntity> = {}) {
     service,
     channel,
     conversation,
+    blockList,
     messagesRepository,
     manager,
     metaLedger,

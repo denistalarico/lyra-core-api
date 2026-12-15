@@ -20,6 +20,7 @@ import {
 } from '../entities/inbox-comment.entity';
 import { InboxConversationEntity } from '../entities/inbox-conversation.entity';
 import { resolveInboxCompanyScope } from '../inbox-company-scope';
+import { assertInboxContactNotBlocked } from '../services/inbox-contact-block';
 import { hasLeadFlowOutboundOptOut } from '../services/leadflow-contact-opt-out';
 import {
   InboxCommentGraphClient,
@@ -465,6 +466,9 @@ export class InboxCommentService {
       const conversation = await this.findAuthorConversation(locked, manager);
       if (conversation && hasLeadFlowOutboundOptOut(conversation)) {
         throw new ConflictException('comment_author_opted_out');
+      }
+      if (conversation) {
+        await assertInboxContactNotBlocked(manager, conversation);
       }
 
       let sent: { messageId: string | null };

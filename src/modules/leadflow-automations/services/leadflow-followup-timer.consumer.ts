@@ -22,6 +22,7 @@ import {
   LEADFLOW_COMMERCIAL_REFUSAL_REASON,
 } from '../../inbox/services/leadflow-contact-opt-out';
 import { hasLeadFlowOutreachStopped } from '../../inbox/services/leadflow-outreach-stop';
+import { isInboxContactBlocked } from '../../inbox/services/inbox-contact-block';
 import { isAutomatedContactSuppressed } from '../../inbox/services/inbound-solicitation.state';
 import { ConversationOwnershipService } from '../../inbox/services/conversation-ownership.service';
 import { loadMetaMessagingWindow } from '../../inbox/channels/meta/meta-messaging-window';
@@ -151,7 +152,7 @@ export class LeadFlowFollowupTimerConsumer
         ...companyScopeWhere(automation),
       },
     });
-    if (!conversation || isConversationTerminal(conversation)) return;
+    if (!conversation || (await this.isSilenced(conversation))) return;
     if (isHandoff(conversation)) return;
 
     const latest = await this.messages.findOne({
@@ -280,7 +281,7 @@ export class LeadFlowFollowupTimerConsumer
     const conversation = await this.conversations.findOne({
       where: conversationScope,
     });
-    if (!conversation || isConversationTerminal(conversation)) return;
+    if (!conversation || (await this.isSilenced(conversation))) return;
     // Also covers timers armed before Support stopped having a cadence.
     if (
       await isAttendedBySupport(
@@ -460,7 +461,7 @@ export class LeadFlowFollowupTimerConsumer
       });
       return (
         !current ||
-        isConversationTerminal(current) ||
+        (await this.isSilenced(current)) ||
         (!optedOut && hasLeadFlowOutboundOptOut(current))
       );
     };
@@ -693,6 +694,16 @@ export class LeadFlowFollowupTimerConsumer
    * conversation (`metadata.originConversationId`). An answer there is an
    * answer to this cadence, even though it is not in this conversation.
    */
+  /** Ended, stopped, spam or blocked: the cadence sends nothing more. */
+  private async isSilenced(
+    conversation: InboxConversationEntity,
+  ): Promise<boolean> {
+    return (
+      isConversationTerminal(conversation) ||
+      (await isInboxContactBlocked(this.conversations.manager, conversation))
+    );
+  }
+
   private async repliedOnLinkedSms(
     envelope: TimerFireEnvelope,
     conversationId: string,

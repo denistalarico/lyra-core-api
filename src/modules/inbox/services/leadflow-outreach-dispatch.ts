@@ -1,6 +1,8 @@
 import { ConflictException } from '@nestjs/common';
 import type { DataSource } from 'typeorm';
 import { InboxConversationEntity } from '../entities/inbox-conversation.entity';
+import { isAutomatedContactSuppressed } from './inbound-solicitation.state';
+import { isInboxContactBlocked } from './inbox-contact-block';
 import {
   hasLeadFlowOutboundOptOut,
   LEADFLOW_COMMERCIAL_REFUSAL_REASON,
@@ -13,12 +15,17 @@ export const LEADFLOW_OUTREACH_BLOCKED = 'leadflow_outreach_blocked';
 export function isLeadFlowOutreachBlocked(
   conversation: Pick<
     InboxConversationEntity,
-    'metadata' | 'qualificationReason' | 'ownershipState' | 'status'
+    | 'metadata'
+    | 'qualificationStatus'
+    | 'qualificationReason'
+    | 'ownershipState'
+    | 'status'
   >,
 ): boolean {
   return (
     hasLeadFlowOutreachStopped(conversation) ||
     hasLeadFlowOutboundOptOut(conversation) ||
+    isAutomatedContactSuppressed(conversation) ||
     conversation.qualificationReason === LEADFLOW_COMMERCIAL_REFUSAL_REASON ||
     conversation.ownershipState === 'closed' ||
     ['resolved', 'closed', 'archived'].includes(conversation.status)
@@ -60,6 +67,7 @@ export async function assertLeadFlowOutreachDispatchable(
       if (
         !conversation ||
         isLeadFlowOutreachBlocked(conversation) ||
+        (await isInboxContactBlocked(manager, conversation)) ||
         (target.automated &&
           ['handoff_requested', 'human_active'].includes(
             conversation.ownershipState,

@@ -136,6 +136,7 @@ import { SmsProviderRegistry } from './channels/sms/sms-provider.registry';
 import { SmsWebhookController } from './channels/sms/sms-webhook.controller';
 import { SmsWebhookService } from './channels/sms/sms-webhook.service';
 import { TelnyxSmsProvider } from './channels/sms/telnyx/telnyx-sms.provider';
+import { InboxContactBlockService } from './services/inbox-contact-block.service';
 
 @Module({
   imports: [
@@ -210,6 +211,7 @@ import { TelnyxSmsProvider } from './channels/sms/telnyx/telnyx-sms.provider';
   providers: [
     InboxService,
     InboxSettingsService,
+    InboxContactBlockService,
     SettingsCryptoService,
     InboundMessageIngestionService,
     InboxNotificationPublisher,

@@ -10,6 +10,7 @@ import type { AuthenticatedRequest } from '../auth/types/authenticated-request.t
 import { PermissionsGuard } from '../permissions';
 import { InboxController } from './inbox.controller';
 import { InboxService } from './inbox.service';
+import { InboxContactBlockService } from './services/inbox-contact-block.service';
 import { ConversationOwnershipService } from './services/conversation-ownership.service';
 import { InboxAgentRuntimeService } from './services/inbox-agent-runtime.service';
 import { InboxChannelLifecycleService } from './services/inbox-channel-lifecycle.service';
@@ -40,6 +41,7 @@ describe('Inbox decision review HTTP contract', () => {
         { provide: ConversationOwnershipService, useValue: {} },
         { provide: InboxAgentRuntimeService, useValue: { review } },
         { provide: InboxChannelLifecycleService, useValue: {} },
+        { provide: InboxContactBlockService, useValue: {} },
       ],
     })
       .overrideGuard(JwtAuthGuard)

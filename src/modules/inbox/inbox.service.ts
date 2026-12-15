@@ -48,6 +48,12 @@ import {
   resolveInboxCompanyScope,
   type InboxScopeKind,
 } from './inbox-company-scope';
+import {
+  CONVERSATION_BLOCKED_SQL,
+  CONVERSATION_HIDDEN_SQL,
+  isInboxContactBlocked,
+  revealInboxConversation,
+} from './services/inbox-contact-block';
 
 export type InboxConversationFilters = {
   status?: string;
@@ -56,9 +62,11 @@ export type InboxConversationFilters = {
   contactId?: string;
   assignedUserId?: string;
   q?: string;
+  /** `blocked` lists only the blocked contacts; anything else hides them. */
+  view?: string;
 };
 
-type ConversationFlag = 'pinned' | 'favorite' | 'muted' | 'blocked';
+type ConversationFlag = 'pinned' | 'favorite' | 'muted';
 type MessageFlag = 'pinned' | 'favorite';
 
 @Injectable()
@@ -461,28 +469,20 @@ export class InboxService {
 
     this.applyContextualConversationScope(qb, ctx);
 
-    qb.andWhere(`NOT EXISTS (
-      SELECT 1 FROM inbox_settings AS settings
-      WHERE settings.tenant_id = conversation.tenant_id
-        AND settings.workspace_id = conversation.workspace_id
-        AND settings.scope_kind = conversation.scope_kind
-        AND settings.agency_client_id IS NOT DISTINCT FROM conversation.agency_client_id
-        AND settings.company_context_id IS NOT DISTINCT FROM conversation.company_context_id
-        AND jsonb_exists(settings.ignored_contacts, CASE
-          WHEN conversation.source IN ('whatsapp', 'sms')
-               AND btrim(conversation.external_thread_id) ~ '^[+]?[0-9(). -]+$'
-            THEN conversation.source || ':' || regexp_replace(conversation.external_thread_id, '[^0-9]', '', 'g')
-          WHEN conversation.source IN ('instagram', 'facebook_messenger')
-               AND btrim(conversation.external_thread_id) LIKE (conversation.source || ':%')
-            THEN btrim(conversation.external_thread_id)
-        END)
-    )`);
+    if (filters.view === 'blocked') {
+      qb.andWhere(CONVERSATION_BLOCKED_SQL);
+    } else {
+      qb.andWhere(`NOT ${CONVERSATION_BLOCKED_SQL}`).andWhere(
+        `NOT ${CONVERSATION_HIDDEN_SQL}`,
+      );
+    }
 
     if (filters.status && filters.status !== 'all') {
       qb.andWhere('conversation.status = :status', {
         status: filters.status,
       });
-    } else {
+    } else if (filters.view !== 'blocked') {
+      // Blocked lists archived ones too: it is the only way back to them.
       qb.andWhere('conversation.status != :archivedStatus', {
         archivedStatus: 'archived',
       });
@@ -1254,7 +1254,13 @@ export class InboxService {
     let reactionDelivery: 'sent' | 'local' | 'failed' = 'local';
 
     try {
-      const outbound = this.reactionOutboundForChannelType(conversation.source);
+      // A blocked contact receives nothing: the reaction stays internal.
+      const outbound = (await isInboxContactBlocked(
+        this.conversationsRepository.manager,
+        conversation,
+      ))
+        ? undefined
+        : this.reactionOutboundForChannelType(conversation.source);
       const delivered = await outbound?.deliverReaction({
         conversation,
         message,
@@ -1619,6 +1625,7 @@ export class InboxService {
     conversation.lastMessageAt = message.createdAt ?? new Date();
 
     if (input.direction === 'inbound') {
+      revealInboxConversation(conversation);
       conversation.unreadCount = (conversation.unreadCount ?? 0) + 1;
       conversation.status =
         conversation.status === 'new' ? 'open' : conversation.status;

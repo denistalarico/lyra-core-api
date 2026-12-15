@@ -27,6 +27,7 @@ import { assertAutomationSendConfirmed } from '../meta/meta-outbound-commands';
 import { canonicalizeRecipient } from '../whatsapp/services/inbox-pilot-outbound-policy.service';
 import { SmsProviderError } from './sms-provider.adapter';
 import { SmsProviderRegistry } from './sms-provider.registry';
+import { assertInboxContactNotBlocked } from '../../services/inbox-contact-block';
 import { assertLeadFlowOutreachDispatchable } from '../../services/leadflow-outreach-dispatch';
 import { recordOutboundOnConversation } from '../../services/record-outbound-on-conversation';
 
@@ -500,6 +501,7 @@ export class SmsOutboundService {
     if (!conversation) {
       throw new NotFoundException('Inbox conversation not found for channel.');
     }
+    await assertInboxContactNotBlocked(this.dataSource.manager, conversation);
     return { channel, conversation };
   }
 
@@ -564,6 +566,17 @@ export class SmsOutboundService {
         },
       });
       if (existing) return existing;
+      // A blocked number gets no new conversation either.
+      await assertInboxContactNotBlocked(manager, {
+        tenantId: channel.tenantId,
+        workspaceId: channel.workspaceId,
+        agencyClientId: channel.agencyClientId,
+        companyContextId: channel.companyContextId,
+        scopeKind: channel.scopeKind,
+        source: 'sms',
+        externalThreadId: phone,
+        metadata: {},
+      });
       // The lead never wrote here: the conversation is the cadence's, so it
       // starts with the agent that owns the cadence and the origin's standing.
       return repository.save(
@@ -608,6 +621,7 @@ export class SmsOutboundService {
         }),
       );
     });
+    await assertInboxContactNotBlocked(this.dataSource.manager, conversation);
     return { channel, conversation };
   }
 

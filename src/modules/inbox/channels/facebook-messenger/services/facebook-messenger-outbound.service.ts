@@ -41,6 +41,7 @@ import {
   type SendMetaAutomationMessageInput,
   type SendMetaFollowUpTextInput,
 } from '../../meta/meta-outbound-commands';
+import { assertInboxContactNotBlocked } from '../../../services/inbox-contact-block';
 import { assertLeadFlowOutreachDispatchable } from '../../../services/leadflow-outreach-dispatch';
 import { recordOutboundOnConversation } from '../../../services/record-outbound-on-conversation';
 
@@ -619,6 +620,7 @@ export class FacebookMessengerOutboundService {
       conversation.externalThreadId,
       conversation.metadata,
     );
+    await assertInboxContactNotBlocked(this.dataSource.manager, conversation);
     return { channel, conversation, accessToken, recipient };
   }
 

@@ -59,3 +59,26 @@ export async function extendInboxDebounce(
     }),
   );
 }
+
+/**
+ * Drops the agent turns still waiting for a conversation that must stay silent.
+ * One already running is stopped by the ownership version instead.
+ */
+export async function cancelPendingInboxBatches(
+  manager: EntityManager,
+  conversation: Pick<
+    InboxConversationEntity,
+    'id' | 'tenantId' | 'workspaceId'
+  >,
+  errorCode: string,
+) {
+  await manager.getRepository(InboxProcessingBatchEntity).update(
+    {
+      tenantId: conversation.tenantId,
+      workspaceId: conversation.workspaceId,
+      conversationId: conversation.id,
+      status: 'pending',
+    },
+    { status: 'cancelled', completedAt: new Date(), errorCode },
+  );
+}

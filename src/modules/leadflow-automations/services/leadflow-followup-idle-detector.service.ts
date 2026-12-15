@@ -6,6 +6,7 @@ import { readOpportunityFollowUp } from '../../crm/services/crm-opportunity-foll
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
 import { InboxMessageEntity } from '../../inbox/entities/inbox-message.entity';
 import { LeadFlowAgentEntity } from '../../leadflow-agents/entities/leadflow-agent.entity';
+import { isInboxContactBlocked } from '../../inbox/services/inbox-contact-block';
 import { hasLeadFlowOutreachStopped } from '../../inbox/services/leadflow-outreach-stop';
 import { isAutomatedContactSuppressed } from '../../inbox/services/inbound-solicitation.state';
 import { LEADFLOW_COMMERCIAL_REFUSAL_REASON } from '../../inbox/services/leadflow-contact-opt-out';
@@ -123,7 +124,8 @@ export class LeadFlowFollowupIdleDetectorService {
       isAutomatedContactSuppressed(conversation) ||
       conversation.qualificationReason === LEADFLOW_COMMERCIAL_REFUSAL_REASON ||
       conversation.ownershipState === 'closed' ||
-      ['resolved', 'closed', 'archived'].includes(conversation.status)
+      ['resolved', 'closed', 'archived'].includes(conversation.status) ||
+      (await isInboxContactBlocked(this.conversations.manager, conversation))
     ) {
       return true;
     }

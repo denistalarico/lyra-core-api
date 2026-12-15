@@ -16,6 +16,7 @@ import { RequestContext } from '../../common/context/request-context.interface';
 import { resolveCompanyAwareScope } from '../../common/context/company-aware-scope';
 import { ContactEntity } from '../contacts/entities/contact.entity';
 import { assertLeadFlowContactCompany } from '../contacts/leadflow-contact-company-scope';
+import { purgeBlockedContactOpportunity } from './services/crm-opportunity-purge';
 import { CreateCrmOpportunityDto } from './dto/create-crm-opportunity.dto';
 import { CreateCrmPipelineDto } from './dto/create-crm-pipeline.dto';
 import { CreateCrmStageDto } from './dto/create-crm-stage.dto';
@@ -895,6 +896,22 @@ export class CrmService {
     const opportunity = await this.getOpportunity(ctx, id);
     opportunity.deletedAt = new Date();
     await this.opportunityCommands.updateOpportunity(ctx, opportunity);
+    return { deleted: true };
+  }
+
+  /** Irreversible, and only for the card of a blocked contact (§8B.4). */
+  async purgeOpportunity(
+    ctx: RequestContext,
+    id: string,
+  ): Promise<{ deleted: true }> {
+    const { tenantId, workspaceId } = await this.getOpportunity(ctx, id);
+    await this.opportunitiesRepository.manager.transaction((manager) =>
+      purgeBlockedContactOpportunity(
+        manager,
+        { id, tenantId, workspaceId },
+        ctx.userId ?? null,
+      ),
+    );
     return { deleted: true };
   }
 

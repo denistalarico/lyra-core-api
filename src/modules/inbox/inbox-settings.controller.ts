@@ -15,6 +15,7 @@ import {
 import { PatchInboxSettingsDto } from './dto/patch-inbox-settings.dto';
 import { InboxSettingsService } from './inbox-settings.service';
 import { InboxService } from './inbox.service';
+import { InboxContactBlockService } from './services/inbox-contact-block.service';
 import { ignoredInboxPhoneChannels } from './services/ignored-inbox-contacts';
 
 class IgnoreInboxPhoneDto {
@@ -36,6 +37,7 @@ export class InboxSettingsController {
   constructor(
     private readonly inboxSettingsService: InboxSettingsService,
     private readonly inboxService: InboxService,
+    private readonly contactBlockService: InboxContactBlockService,
   ) {}
 
   @Get('ignored-contacts')
@@ -50,7 +52,7 @@ export class InboxSettingsController {
     @RequestContextData() ctx: RequestContext,
     @Body() dto: IgnoreInboxPhoneDto,
   ) {
-    return this.inboxSettingsService.ignoreContact(ctx, dto.channel, dto.number);
+    return this.contactBlockService.blockContact(ctx, dto.channel, dto.number);
   }
 
   @Post('ignored-contacts/conversation/:id')
@@ -66,7 +68,7 @@ export class InboxSettingsController {
   ) {
     const conversation = await this.inboxService.getConversation(ctx, id, { enrichProfile: false });
     const username = conversation.metadata?.username;
-    return this.inboxSettingsService.ignoreContact(
+    return this.contactBlockService.blockContact(
       ctx,
       conversation.source,
       conversation.externalThreadId,
@@ -82,7 +84,7 @@ export class InboxSettingsController {
     @RequestContextData() ctx: RequestContext,
     @Param('key') key: string,
   ) {
-    return this.inboxSettingsService.removeIgnoredContact(ctx, key);
+    return this.contactBlockService.unblockContact(ctx, key);
   }
 
   @ClientAreaExposed('leadflow_inbox')

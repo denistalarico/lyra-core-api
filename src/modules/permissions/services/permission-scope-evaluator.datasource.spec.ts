@@ -16,6 +16,7 @@ import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation
 import { InboxMediaAssetEntity } from '../../inbox/entities/inbox-media-asset.entity';
 import { InboxController } from '../../inbox/inbox.controller';
 import { InboxService } from '../../inbox/inbox.service';
+import { InboxContactBlockService } from '../../inbox/services/inbox-contact-block.service';
 import { InboxAgentRuntimeService } from '../../inbox/services/inbox-agent-runtime.service';
 import { InboxChannelLifecycleService } from '../../inbox/services/inbox-channel-lifecycle.service';
 import { AgentActivationPolicyService } from '../../inbox/services/agent-activation-policy.service';
@@ -188,6 +189,7 @@ describe('Inbox channel permission scope HTTP integration', () => {
         { provide: ConversationOwnershipService, useValue: {} },
         { provide: InboxAgentRuntimeService, useValue: {} },
         { provide: InboxChannelLifecycleService, useValue: {} },
+        { provide: InboxContactBlockService, useValue: {} },
         { provide: AgentActivationPolicyService, useValue: {} },
         { provide: LeadFlowAgentBindingReconcilerService, useValue: {} },
         {

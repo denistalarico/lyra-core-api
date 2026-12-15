@@ -45,6 +45,8 @@ describe('assertLeadFlowOutreachDispatchable', () => {
       'an opt-out',
       { metadata: { leadflowOutboundOptOut: { status: 'opted_out' } } },
     ],
+    ['a flag as spam', { qualificationStatus: 'non_lead' }],
+    ['the old block flag', { metadata: { blocked: true } }],
     ['a handoff', { ownershipState: 'handoff_requested' }],
     ['a close', { status: 'resolved' }],
   ])('blocks on %s', async (_label, change) => {
@@ -75,5 +77,15 @@ describe('assertLeadFlowOutreachDispatchable', () => {
         automated: false,
       }),
     ).resolves.toBeUndefined();
+  });
+
+  it('blocks a contact on the block list', async () => {
+    const { source } = dataSource(
+      { ...open, source: 'whatsapp', externalThreadId: '5511999999999' },
+      { ignoredContacts: { 'whatsapp:5511999999999': {} } },
+    );
+    await expect(
+      assertLeadFlowOutreachDispatchable(source, target),
+    ).rejects.toThrow(LEADFLOW_OUTREACH_BLOCKED);
   });
 });

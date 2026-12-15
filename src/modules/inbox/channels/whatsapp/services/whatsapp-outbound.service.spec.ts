@@ -406,3 +406,93 @@ describe('WhatsAppOutboundService template components', () => {
     });
   });
 });
+
+describe('WhatsAppOutboundService blocked contact (§8B.4)', () => {
+  const conversation = {
+    id: 'conversation',
+    tenantId: 'tenant',
+    workspaceId: 'workspace',
+    agencyClientId: null,
+    companyContextId: null,
+    scopeKind: 'agency',
+    channelId: 'channel',
+    source: 'whatsapp',
+    externalThreadId: '5511999999999',
+    ownershipState: 'ai_active',
+    aiEnabled: true,
+    metadata: {},
+  };
+  const channel = {
+    id: 'channel',
+    tenantId: 'tenant',
+    workspaceId: 'workspace',
+    agencyClientId: null,
+    companyContextId: null,
+    scopeKind: 'agency',
+    externalPhoneNumberId: 'phone',
+    accessTokenEncrypted: 'token',
+  };
+
+  function build(existing: typeof conversation | null) {
+    const conversations = {
+      findOne: jest.fn().mockResolvedValue(existing),
+      save: jest.fn(),
+    };
+    const messages = {
+      findOne: jest.fn().mockResolvedValue(null),
+      save: jest.fn(),
+    };
+    const service = new WhatsAppOutboundService(
+      {
+        manager: {
+          getRepository: () => ({
+            findOne: jest.fn().mockResolvedValue({
+              ignoredContacts: { 'whatsapp:5511999999999': {} },
+            }),
+          }),
+        },
+      } as never,
+      { findOne: jest.fn().mockResolvedValue(channel) } as never,
+      conversations as never,
+      messages as never,
+      { decrypt: jest.fn().mockReturnValue('token') } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    return { service, conversations, messages };
+  }
+
+  const send = (service: WhatsAppOutboundService) =>
+    service.sendText({
+      ctx: { tenantId: 'tenant', workspaceId: 'workspace', userId: 'user' },
+      channelId: 'channel',
+      to: '5511999999999',
+      text: 'Oi',
+    });
+
+  it('sends no template outside the window', async () => {
+    const { service, messages } = build(conversation);
+    await expect(
+      service.sendAutomationMessage({
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        conversationId: 'conversation',
+        automationId: 'automation',
+        idempotencyKey: 'reminder',
+        text: 'Lembrete',
+        templateRef: 'lembrete_v1',
+      }),
+    ).rejects.toThrow('inbox_contact_blocked');
+    expect(messages.save).not.toHaveBeenCalled();
+  });
+
+  it('sends no text to it, and opens no conversation for its number', async () => {
+    for (const existing of [conversation, null]) {
+      const { service, conversations, messages } = build(existing);
+      await expect(send(service)).rejects.toThrow('inbox_contact_blocked');
+      expect(conversations.save).not.toHaveBeenCalled();
+      expect(messages.save).not.toHaveBeenCalled();
+    }
+  });
+});

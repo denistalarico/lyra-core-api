@@ -5,6 +5,7 @@ import { LeadFlowCsatService } from '../../leadflow-analytics/services/leadflow-
 import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
 import { InboxChannelEntity } from '../../inbox/entities/inbox-channel.entity';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
+import { isInboxContactBlocked } from '../../inbox/services/inbox-contact-block';
 import { hasLeadFlowOutboundOptOut } from '../../inbox/services/leadflow-contact-opt-out';
 import { LeadFlowAutomationErrorClass } from '../enums/leadflow-automation-run.enums';
 import { SCHEDULER_RUNTIME, type SchedulerRuntime } from '../scheduler';
@@ -67,6 +68,9 @@ export class RequestCsatExecutor implements AutomationExecutor {
     if (!conversation) return refused('csat_conversation_unavailable');
     if (hasLeadFlowOutboundOptOut(conversation)) {
       return refused('csat_contact_opted_out');
+    }
+    if (await isInboxContactBlocked(this.conversations.manager, conversation)) {
+      return refused('csat_contact_blocked');
     }
 
     // The request goes out on the channel the lead already used. Asking the

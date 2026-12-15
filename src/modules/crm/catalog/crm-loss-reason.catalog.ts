@@ -31,6 +31,7 @@ export const CRM_SHARED_LOSS_REASONS: readonly CrmLossReason[] = [
   reason('bad_timing', 'Momento inadequado'),
   reason('no_longer_interested', 'Perdeu o interesse'),
   reason('duplicate_lead', 'Lead duplicado'),
+  reason('spam', 'Spam'),
 ];
 
 /** Reasons that only make sense inside one segment. */

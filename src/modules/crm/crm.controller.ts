@@ -677,6 +677,19 @@ export class CrmController {
     return this.crmService.listOpportunityEvents(ctx, id);
   }
 
+  @Delete('opportunities/:id/permanent')
+  @RequireAnyPermission(
+    'leadflow.crm.records.delete.owner_or_admin_explicit',
+    'leadflow.crm.records.delete.own',
+  )
+  @DangerousAction()
+  purgeOpportunity(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id') id: string,
+  ) {
+    return this.crmService.purgeOpportunity(ctx, id);
+  }
+
   @Delete('opportunities/:id')
   @RequireAnyPermission(
     'leadflow.crm.records.delete.owner_or_admin_explicit',

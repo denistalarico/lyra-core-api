@@ -6,6 +6,7 @@ import { AppointmentsService } from '../../appointments/appointments.service';
 import { ScheduledItemEntity } from '../../appointments/entities/scheduled-item.entity';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
 import { InboxDomainOutboxEntity } from '../../inbox/entities/inbox-domain-outbox.entity';
+import { isInboxContactBlocked } from '../../inbox/services/inbox-contact-block';
 import { hasLeadFlowOutboundOptOut } from '../../inbox/services/leadflow-contact-opt-out';
 import type { LeadFlowEventName } from '../../leadflow-events/types/leadflow-event.types';
 import { LeadFlowAutomationEntity } from '../entities';
@@ -158,6 +159,11 @@ export class LeadFlowAppointmentTimerConsumer
     // in the middle of that conversation contradicts them.
     if (HANDOFF_STATES.has(conversation.ownershipState)) return;
     if (hasLeadFlowOutboundOptOut(conversation)) return;
+    if (
+      await isInboxContactBlocked(this.conversations.manager, conversation)
+    ) {
+      return;
+    }
 
     await this.publishReminderDue(envelope, appointment, offsetMinutes);
 

@@ -87,6 +87,11 @@ function createHarness(
       if (!state.batches.includes(value)) state.batches.push(value);
       return value;
     }),
+    update: jest.fn(async (where, patch) => {
+      for (const item of state.batches) {
+        if (item.status === where.status) Object.assign(item, patch);
+      }
+    }),
   };
   const chain = {
     innerJoin: jest.fn(),
@@ -155,6 +160,7 @@ function createHarness(
   };
   return {
     state,
+    manager,
     settingsRepository,
     service: new InboundMessageIngestionService(
       dataSource as never,
@@ -183,6 +189,47 @@ function message(externalMessageId: string): NormalizedInboundMessage {
     occurredAt: new Date(),
   };
 }
+
+describe('InboundMessageIngestionService hide and block (§8B.4)', () => {
+  it('discards a contact on the block list', async () => {
+    const harness = createHarness();
+    harness.settingsRepository.findOne.mockResolvedValue({
+      ignoredContacts: { 'whatsapp:5511999999999': {} },
+    });
+
+    await expect(harness.service.ingest(message('blocked'))).rejects.toThrow(
+      IgnoredInboxContactError,
+    );
+    expect(harness.state.messages).toEqual([]);
+    expect(harness.state.conversation).toBeNull();
+  });
+
+  it('discards a contact marked by the old block flag', async () => {
+    const harness = createHarness();
+    await harness.service.ingest(message('first'));
+    harness.state.conversation!.metadata.blocked = true;
+
+    await expect(harness.service.ingest(message('again'))).rejects.toThrow(
+      IgnoredInboxContactError,
+    );
+    expect(harness.state.messages).toHaveLength(1);
+  });
+
+  it('brings a hidden conversation back when the contact writes', async () => {
+    const harness = createHarness();
+    await harness.service.ingest(message('first'));
+    Object.assign(harness.state.conversation!.metadata, {
+      hiddenAt: '2026-12-15T10:00:00.000Z',
+      hiddenBy: 'user',
+    });
+
+    const result = await harness.service.ingest(message('second'));
+
+    expect(result.conversation.metadata).not.toHaveProperty('hiddenAt');
+    expect(result.conversation.metadata).not.toHaveProperty('hiddenBy');
+    expect(harness.state.messages).toHaveLength(2);
+  });
+});
 
 describe('InboundMessageIngestionService durable invariants', () => {
   it.each([
@@ -255,7 +302,10 @@ describe('InboundMessageIngestionService durable invariants', () => {
         ]),
       } as never,
       { schedule } as never,
-      { findOne: async () => harness.state.conversation } as never,
+      {
+        findOne: async () => harness.state.conversation,
+        manager: harness.manager,
+      } as never,
       {
         find: async () => [{ status: 'open', followMode: 'automatic' }],
       } as never,
@@ -896,6 +946,10 @@ describe('InboundMessageIngestionService solicitation filter (§8B.3)', () => {
       aiEnabled: false,
       metadata: { inboundFilter: { signal: 'repeated_loop' } },
     });
+    // The turn queued by the earlier messages does not survive the flag.
+    expect(harness.state.batches).toEqual([
+      expect.objectContaining({ status: 'cancelled' }),
+    ]);
   });
 
   it('does not count later messages against one that arrives late', async () => {

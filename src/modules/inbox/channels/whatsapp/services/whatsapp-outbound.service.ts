@@ -29,6 +29,7 @@ import { InboxMessageEntity } from '../../../entities/inbox-message.entity';
 import { InboxDomainOutboxEntity } from '../../../entities/inbox-domain-outbox.entity';
 import { InboxPilotOutboundPolicyService } from './inbox-pilot-outbound-policy.service';
 import { InboxMetaOperationLedgerService } from './inbox-meta-operation-ledger.service';
+import { assertInboxContactNotBlocked } from '../../../services/inbox-contact-block';
 import { assertLeadFlowOutreachDispatchable } from '../../../services/leadflow-outreach-dispatch';
 import { recordOutboundOnConversation } from '../../../services/record-outbound-on-conversation';
 
@@ -337,6 +338,7 @@ export class WhatsAppOutboundService {
           input.to,
           input.ctx.userId ?? null,
         );
+    await assertInboxContactNotBlocked(this.dataSource.manager, conversation);
 
     if (
       actor.type === 'user' &&
@@ -694,6 +696,7 @@ export class WhatsAppOutboundService {
           input.to,
           input.ctx.userId ?? null,
         );
+    await assertInboxContactNotBlocked(this.dataSource.manager, conversation);
 
     if (conversation.ownershipState !== 'human_active') {
       throw new ConflictException(
@@ -1061,6 +1064,17 @@ export class WhatsAppOutboundService {
     });
 
     if (existing) return existing;
+    // A blocked number gets no new conversation either.
+    await assertInboxContactNotBlocked(this.dataSource.manager, {
+      tenantId: channel.tenantId,
+      workspaceId: channel.workspaceId,
+      agencyClientId: channel.agencyClientId,
+      companyContextId: channel.companyContextId,
+      scopeKind: channel.scopeKind,
+      source: 'whatsapp',
+      externalThreadId,
+      metadata: {},
+    });
 
     return this.conversationsRepository.save(
       this.conversationsRepository.create({
@@ -1106,6 +1120,10 @@ export class WhatsAppOutboundService {
     idempotencyKey: string;
     outreach?: boolean;
   }) {
+    await assertInboxContactNotBlocked(
+      this.dataSource.manager,
+      input.conversation,
+    );
     const channel = await this.channelsRepository.findOne({
       where: {
         id: input.conversation.channelId as string,

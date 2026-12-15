@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import type { LeadFlowEventDeliveryEntity } from '../../leadflow-events/entities';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
 import { InboxDomainOutboxEntity } from '../../inbox/entities/inbox-domain-outbox.entity';
+import { isInboxContactBlocked } from '../../inbox/services/inbox-contact-block';
 import { isAutomatedContactSuppressed } from '../../inbox/services/inbound-solicitation.state';
 import { LeadFlowAutomationEntity } from '../entities/leadflow-automation.entity';
 import { OUTSIDE_BUSINESS_HOURS_RECIPE_KEY } from '../catalog/automation-recipes.catalog';
@@ -66,13 +67,26 @@ export class LeadFlowBusinessHoursClosedDetectorService {
       },
       select: {
         id: true,
+        tenantId: true,
+        workspaceId: true,
+        agencyClientId: true,
+        companyContextId: true,
+        scopeKind: true,
+        source: true,
+        externalThreadId: true,
         ownershipState: true,
         qualificationStatus: true,
         metadata: true,
       },
     });
     // Spam, internal and blocked contacts get no "we are closed" either.
-    if (conversation && isAutomatedContactSuppressed(conversation)) return;
+    if (
+      conversation &&
+      (isAutomatedContactSuppressed(conversation) ||
+        (await isInboxContactBlocked(this.conversations.manager, conversation)))
+    ) {
+      return;
+    }
 
     // The agent is mid-conversation: it answers, and it answers better than a
     // fixed sentence would. Only a conversation nobody is holding is ours.

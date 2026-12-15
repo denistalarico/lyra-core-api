@@ -50,6 +50,7 @@ const INBOX_ATTACHMENT_UPLOAD_OPTIONS = {
   storage: memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
 };
+import { InboxContactBlockService } from './services/inbox-contact-block.service';
 
 @Controller('inbox')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -60,6 +61,7 @@ export class InboxController {
     private readonly ownershipService: ConversationOwnershipService,
     private readonly agentRuntimeService: InboxAgentRuntimeService,
     private readonly channelLifecycleService: InboxChannelLifecycleService,
+    private readonly contactBlockService: InboxContactBlockService,
   ) {}
 
   @ClientAreaExposed('leadflow_inbox')
@@ -174,6 +176,7 @@ export class InboxController {
     @Query('contactId') contactId?: string,
     @Query('assignedUserId') assignedUserId?: string,
     @Query('q') q?: string,
+    @Query('view') view?: string,
   ) {
     const filters: InboxConversationFilters = {
       status,
@@ -182,6 +185,7 @@ export class InboxController {
       contactId,
       assignedUserId,
       q,
+      view,
     };
 
     return this.inboxService.listConversations(ctx, filters);
@@ -208,7 +212,7 @@ export class InboxController {
     @RequestContextData() ctx: RequestContext,
     @Param('id') id: string,
   ) {
-    return this.inboxService.getConversation(ctx, id);
+    return this.contactBlockService.describe(ctx, id);
   }
 
   @ClientAreaExposed('leadflow_inbox')
@@ -307,14 +311,57 @@ export class InboxController {
     return this.inboxService.toggleConversationFlag(ctx, id, 'muted');
   }
 
+  // §8B.4, D23: whoever may answer the conversation may hide, block and undo.
   @ClientAreaExposed('leadflow_inbox')
   @Post('conversations/:id/block')
-  @RequirePermission('leadflow.inbox.conversation.assign.client')
-  toggleConversationBlock(
+  @RequireAnyPermission(
+    'leadflow.inbox.conversation.reply.assigned',
+    'leadflow.inbox.conversation.reply.client',
+  )
+  blockConversationContact(
     @RequestContextData() ctx: RequestContext,
     @Param('id') id: string,
   ) {
-    return this.inboxService.toggleConversationFlag(ctx, id, 'blocked');
+    return this.contactBlockService.block(ctx, id);
+  }
+
+  @ClientAreaExposed('leadflow_inbox')
+  @Post('conversations/:id/unblock')
+  @RequireAnyPermission(
+    'leadflow.inbox.conversation.reply.assigned',
+    'leadflow.inbox.conversation.reply.client',
+  )
+  unblockConversationContact(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id') id: string,
+  ) {
+    return this.contactBlockService.unblock(ctx, id);
+  }
+
+  @ClientAreaExposed('leadflow_inbox')
+  @Post('conversations/:id/hide')
+  @RequireAnyPermission(
+    'leadflow.inbox.conversation.reply.assigned',
+    'leadflow.inbox.conversation.reply.client',
+  )
+  hideConversation(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id') id: string,
+  ) {
+    return this.contactBlockService.hide(ctx, id);
+  }
+
+  @ClientAreaExposed('leadflow_inbox')
+  @Post('conversations/:id/unhide')
+  @RequireAnyPermission(
+    'leadflow.inbox.conversation.reply.assigned',
+    'leadflow.inbox.conversation.reply.client',
+  )
+  unhideConversation(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id') id: string,
+  ) {
+    return this.contactBlockService.unhide(ctx, id);
   }
 
   @ClientAreaExposed('leadflow_inbox')

@@ -49,7 +49,11 @@ import {
   type LeadFlowOutreachStoppedState,
 } from '../../services/leadflow-outreach-stop';
 import { recognizeLeadFlowRefusal } from '../../services/leadflow-refusal.catalog';
-import { extendInboxDebounce } from '../../services/inbox-debounce';
+import {
+  cancelPendingInboxBatches,
+  extendInboxDebounce,
+} from '../../services/inbox-debounce';
+import { revealInboxConversation } from '../../services/inbox-contact-block';
 import { LEADFLOW_SOLICITATION_CATALOG_VERSION } from '../../services/inbound-solicitation.catalog';
 import {
   isInboundFiltered,
@@ -169,6 +173,14 @@ export class InboundMessageIngestionService {
           conversation.scopeKind !== channel.scopeKind)
       ) {
         throw new Error('inbox_channel_conversation_company_scope_mismatch');
+      }
+      // Blocked before the block list existed: the flag on the thread counts.
+      if (
+        sender &&
+        conversation?.metadata?.blocked === true &&
+        smsKeyword === null
+      ) {
+        throw new IgnoredInboxContactError();
       }
       // A refusal only suspends the follow-up here: the agent reads the history
       // and decides whether it ends the relationship. One already confirmed
@@ -395,6 +407,12 @@ export class InboundMessageIngestionService {
           conversation.ownershipReason = qualification.reason;
         }
         conversation.aiEnabled = false;
+        // A turn queued before the flag must not answer the thread later.
+        await cancelPendingInboxBatches(
+          manager,
+          conversation,
+          'inbound_filtered',
+        );
       } else if (
         !repeatedRefusal &&
         conversation.qualificationStatus !== 'qualified' &&
@@ -457,6 +475,8 @@ export class InboundMessageIngestionService {
         ...(conversation.metadata ?? {}),
         ...enrichedIdentity,
       };
+      // The contact wrote again: a hidden conversation comes back (D22).
+      revealInboxConversation(conversation);
       if (this.shouldReplaceConversationTitle(conversation.title, input)) {
         conversation.title = this.createConversationTitle(input);
       }
