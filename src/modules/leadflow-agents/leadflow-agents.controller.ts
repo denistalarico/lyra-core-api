@@ -6,6 +6,7 @@ import {
   Delete,
   Get,
   Param,
+  ParseBoolPipe,
   ParseUUIDPipe,
   Patch,
   Post,
@@ -221,8 +222,13 @@ export class LeadFlowAgentsController {
   provision(
     @RequestContextData() ctx: RequestContext,
     @Body() dto: ProvisionAgentDto,
+    @Req() req: ClientAreaRequest,
   ): Promise<LeadFlowAgentDetailResponse> {
-    return this.agentService.provision(ctx, dto);
+    return this.agentService.provision(
+      ctx,
+      dto,
+      req?.clientAreaContext?.role === 'client_owner',
+    );
   }
 
   @ClientAreaExposed('leadflow_agents')
@@ -242,8 +248,23 @@ export class LeadFlowAgentsController {
     @RequestContextData() ctx: RequestContext,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: PatchAgentDto,
+    @Req() req: ClientAreaRequest,
   ): Promise<LeadFlowAgentDetailResponse> {
-    return this.agentService.patch(ctx, id, dto);
+    return this.agentService.patch(
+      ctx,
+      id,
+      dto,
+      req?.clientAreaContext?.role === 'client_owner',
+    );
+  }
+
+  @Patch('attendance/client-access')
+  @RequirePermission(LEADFLOW_AGENTS_PERMISSIONS.manage)
+  setClientAttendanceAccess(
+    @RequestContextData() ctx: RequestContext,
+    @Body('locked', ParseBoolPipe) locked: boolean,
+  ): Promise<{ companyLocked: boolean }> {
+    return this.agentService.setClientAttendanceAccess(ctx, locked);
   }
 
   @Post(':id/attendance/review')

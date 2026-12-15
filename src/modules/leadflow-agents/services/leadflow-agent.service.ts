@@ -77,6 +77,7 @@ import type {
   LeadFlowAgentCommentActivationPolicy,
   LeadFlowAgentReadiness,
   LeadFlowJsonObject,
+  LeadFlowJsonValue,
 } from '../types/leadflow-agent.types';
 import { LeadFlowAgentPresetService } from './leadflow-agent-preset.service';
 import { LeadFlowAgentRuntimeConfigService } from './leadflow-agent-runtime-config.service';
@@ -218,8 +219,15 @@ export class LeadFlowAgentService {
   async provision(
     ctx: RequestContext,
     dto: ProvisionAgentDto,
+    clientOwner = false,
   ): Promise<LeadFlowAgentDetailResponse> {
     const active = await this.resolveActiveContext(ctx);
+    this.assertAttendanceAccess(
+      ctx,
+      active.settings,
+      dto.behaviorConfig,
+      clientOwner,
+    );
     const workspaceId = this.requireWorkspaceId(ctx);
 
     let agent = this.agentsRepository.create({
@@ -295,7 +303,19 @@ export class LeadFlowAgentService {
     // No bindings exist yet at creation; readiness honestly reports them
     // missing rather than a hard-coded placeholder.
     agent.readiness = this.computeReadiness(agent, active.settings, []);
-    const saved = await this.agentsRepository.save(agent);
+    if (dto.behaviorConfig?.attendance !== undefined) {
+      agent.behaviorConfig = this.validateBehaviorConfig(
+        agent.behaviorConfig,
+        active.businessModeKey,
+      );
+    }
+    const saved = await this.saveAttendanceChecked(
+      ctx,
+      active,
+      agent,
+      dto.behaviorConfig,
+      clientOwner,
+    );
 
     await this.createDefaultBindings(saved, active.settings);
 
@@ -323,9 +343,17 @@ export class LeadFlowAgentService {
     ctx: RequestContext,
     id: string,
     dto: PatchAgentDto,
+    clientOwner = false,
   ): Promise<LeadFlowAgentDetailResponse> {
     const active = await this.resolveActiveContext(ctx);
     const agent = await this.findScopedAgent(ctx, active, id);
+    this.assertAttendanceAccess(
+      ctx,
+      active.settings,
+      dto.behaviorConfig,
+      clientOwner,
+      agent,
+    );
 
     const touchesRawPrompt =
       dto.developerOverrides !== undefined ||
@@ -344,10 +372,23 @@ export class LeadFlowAgentService {
     if (dto.type !== undefined) this.applyTypeChange(agent, dto.type);
     if (dto.description !== undefined) agent.description = dto.description;
     if (dto.behaviorConfig !== undefined) {
+      const previousAttendance = agent.behaviorConfig.attendance;
       agent.behaviorConfig = this.validateBehaviorConfig(
         dto.behaviorConfig,
         active.businessModeKey,
       );
+      if (
+        dto.behaviorConfig.attendance === undefined &&
+        previousAttendance !== undefined
+      ) {
+        agent.behaviorConfig.attendance = previousAttendance;
+      } else if (ctx.role !== CLIENT_AREA_ACTOR_ROLE) {
+        this.preserveAttendanceFlow(
+          agent,
+          previousAttendance,
+          dto.behaviorConfig.attendance,
+        );
+      }
     }
     if (dto.promptConfig !== undefined) {
       // Non-developer callers cannot introduce raw overrides (guarded above),
@@ -412,11 +453,155 @@ export class LeadFlowAgentService {
     const bindings = await this.loadBindings(agent.id);
     agent.readiness = this.computeReadiness(agent, active.settings, bindings);
 
-    await this.agentsRepository.save(agent);
+    await this.saveAttendanceChecked(
+      ctx,
+      active,
+      agent,
+      dto.behaviorConfig,
+      clientOwner,
+    );
     // Um agente ativo não deve exigir um passo manual de publicação: se ele já
     // está operando, a configuração salva é a configuração vigente.
     await this.republishIfLive(ctx, agent, active);
     return this.detail(ctx, agent.id);
+  }
+
+  async setClientAttendanceAccess(ctx: RequestContext, locked: boolean) {
+    if (
+      ctx.role === CLIENT_AREA_ACTOR_ROLE ||
+      !(await this.can(ctx, LEADFLOW_AGENTS_PERMISSIONS.manage))
+    ) {
+      throw new ForbiddenException();
+    }
+    const { settings, companyContextId } = await this.resolveActiveContext(ctx);
+    if (!companyContextId)
+      throw new BadRequestException('Selecione uma empresa cliente.');
+    const rows: { client_attendance_locked: boolean }[] =
+      await this.settingsRepository.query(
+        `WITH changed AS (
+          UPDATE leadflow_client_settings SET client_attendance_locked = $1
+          WHERE id = $2 AND tenant_id = $3 AND workspace_id = $4 AND company_context_id = $5
+          RETURNING client_attendance_locked
+        ) SELECT client_attendance_locked FROM changed`,
+        [
+          locked,
+          settings.id,
+          ctx.tenantId,
+          this.requireWorkspaceId(ctx),
+          companyContextId,
+        ],
+      );
+    if (!rows.length)
+      throw new NotFoundException('Configurações da empresa não encontradas.');
+    return { companyLocked: rows[0].client_attendance_locked };
+  }
+
+  private assertAttendanceAccess(
+    ctx: RequestContext,
+    settings: LeadFlowClientSettingsEntity,
+    behavior: LeadFlowAgentBehaviorConfig | undefined,
+    clientOwner: boolean,
+    current?: LeadFlowAgentEntity,
+  ) {
+    if (
+      ctx.role !== CLIENT_AREA_ACTOR_ROLE ||
+      behavior?.attendance === undefined
+    )
+      return;
+    if (settings.clientAttendanceLocked) {
+      throw new ForbiddenException({
+        code: 'leadflow_attendance_locked',
+        message: 'A agência bloqueou a edição do atendimento desta empresa.',
+      });
+    }
+    const input = behavior.attendance;
+    const previous = current?.behaviorConfig.attendance;
+    if (
+      !clientOwner &&
+      (!this.isRecord(input) ||
+        input.flow !== undefined ||
+        input.mode !== undefined ||
+        (this.isRecord(previous) && previous.mode === 'flow'))
+    ) {
+      throw new ForbiddenException(
+        'Somente o proprietário da empresa pode editar o fluxo.',
+      );
+    }
+  }
+
+  private preserveAttendanceFlow(
+    agent: LeadFlowAgentEntity,
+    previous: LeadFlowJsonValue | undefined,
+    input: LeadFlowJsonValue | undefined,
+  ) {
+    if (!this.isRecord(previous) || !this.isRecord(input)) return;
+    const mode = input.mode === undefined ? previous.mode : undefined;
+    const flow = input.flow === undefined ? previous.flow : undefined;
+    if (mode === undefined && flow === undefined) return;
+    if (mode === 'flow' && input.flow === null) {
+      throw new BadRequestException(
+        'Escolha Instruções antes de remover o fluxo.',
+      );
+    }
+    const next = agent.behaviorConfig.attendance;
+    agent.behaviorConfig.attendance = {
+      ...(this.isRecord(next) ? next : {}),
+      version: 2,
+      ...(mode === undefined ? {} : { mode }),
+      ...(flow === undefined ? {} : { flow }),
+    };
+  }
+
+  private async saveAttendanceChecked(
+    ctx: RequestContext,
+    active: ActiveContext,
+    agent: LeadFlowAgentEntity,
+    behavior: LeadFlowAgentBehaviorConfig | undefined,
+    clientOwner: boolean,
+  ) {
+    if (ctx.role !== CLIENT_AREA_ACTOR_ROLE || (!agent.id && !behavior)) {
+      return this.agentsRepository.save(agent);
+    }
+    return this.agentsRepository.manager.transaction(async (manager) => {
+      // The company-wide toggle and a client save contend for the same row.
+      const locked = await manager.findOne(LeadFlowClientSettingsEntity, {
+        where: {
+          id: active.settings.id,
+          tenantId: ctx.tenantId,
+          workspaceId: this.requireWorkspaceId(ctx),
+        },
+        lock: { mode: 'pessimistic_read' },
+      });
+      if (!locked)
+        throw new NotFoundException(
+          'Configurações da empresa não encontradas.',
+        );
+      const current = agent.id
+        ? await manager.findOne(LeadFlowAgentEntity, {
+            where: { ...this.scopeWhere(ctx, active), id: agent.id },
+            lock: { mode: 'pessimistic_write' },
+          })
+        : null;
+      if (agent.id && !current)
+        throw new NotFoundException('Agente não encontrado neste contexto.');
+      this.assertAttendanceAccess(
+        ctx,
+        locked,
+        behavior,
+        clientOwner,
+        current ?? undefined,
+      );
+      const previous = current?.behaviorConfig.attendance;
+      if (current && !behavior) {
+        agent.behaviorConfig = current.behaviorConfig;
+      } else if (current && behavior?.attendance === undefined) {
+        delete agent.behaviorConfig.attendance;
+        if (previous !== undefined) agent.behaviorConfig.attendance = previous;
+      } else if (current) {
+        this.preserveAttendanceFlow(agent, previous, behavior?.attendance);
+      }
+      return manager.save(LeadFlowAgentEntity, agent);
+    });
   }
 
   /**
@@ -922,6 +1107,13 @@ export class LeadFlowAgentService {
 
     return {
       ...mapAgentDetail(agent, bindings),
+      attendanceBusinessMode: active.isCustomBusinessMode
+        ? null
+        : active.businessModeKey,
+      attendanceAccess: {
+        companyLocked: active.settings.clientAttendanceLocked === true,
+        companyScoped: Boolean(active.companyContextId),
+      },
       handoffPolicy: resolveHandoffPolicyForType(
         agent.type,
         agent.handoffPolicy,

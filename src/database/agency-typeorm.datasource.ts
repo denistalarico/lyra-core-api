@@ -332,6 +332,7 @@ import { AllowExpiredInboxMedia1806700000000 } from './migrations/1806700000000-
 import { BackfillTaskClientFromProject1806800000000 } from './migrations/1806800000000-backfill-task-client-from-project';
 import { CreateAgencyTaskFollowers1806900000000 } from './migrations/1806900000000-create-agency-task-followers';
 import { FiscalHardeningF05a1807000000000 } from './migrations/1807000000000-fiscal-hardening-f05a';
+import { AddClientAttendanceLock1807100000000 } from './migrations/1807100000000-add-client-attendance-lock';
 import { CreateSocialTrendSnapshots1803600000000 } from './migrations/1803600000000-create-social-trend-snapshots';
 import { AddSocialApprovalCardCustomization1803300000000 } from './migrations/1803300000000-add-social-approval-card-customization';
 import { CreateSocialAnalyticsDashboards1794600000000 } from './migrations/1794600000000-create-social-analytics-dashboards';
@@ -694,5 +695,6 @@ export const AgencyDataSource = new DataSource({
     BackfillTaskClientFromProject1806800000000,
     CreateAgencyTaskFollowers1806900000000,
     FiscalHardeningF05a1807000000000,
+    AddClientAttendanceLock1807100000000,
   ],
 });

@@ -178,6 +178,7 @@ const agent = (kind: LeadFlowClientKind, method: string, path: string) =>
 agent('agent', 'GET', '');
 agent('agent', 'GET', '/:id');
 agent('preset', 'GET', '/presets');
+agent('catalog', 'GET', '/attendance/step-catalog');
 agent('agent', 'POST', '/provision');
 agent('agent', 'PATCH', '/:id');
 for (const action of ['activate', 'pause', 'publish', 'archive', 'unarchive'])

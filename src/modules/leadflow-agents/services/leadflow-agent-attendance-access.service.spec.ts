@@ -1,0 +1,197 @@
+import { ForbiddenException } from '@nestjs/common';
+import { LeadFlowAgentService } from './leadflow-agent.service';
+import { LeadFlowAgentStatus } from '../enums/leadflow-agent-status.enum';
+import { LeadFlowAgentType } from '../enums/leadflow-agent-type.enum';
+import { LeadFlowAgentEntity } from '../entities';
+import { LeadFlowClientSettingsEntity } from '../../leadflow-settings/entities';
+import type { RequestContext } from '../../../common/context/request-context.interface';
+
+const agency: RequestContext = {
+  role: 'admin',
+  tenantId: 'tenant',
+  workspaceId: 'workspace',
+  userId: 'agency-user',
+  managedContext: {
+    operatingMode: 'client',
+    productKey: 'leadflow',
+    clientId: 'client',
+    companyContextId: 'company',
+    managedTenantId: null,
+  },
+};
+const client: RequestContext = {
+  ...agency,
+  role: 'client_area_actor',
+  userId: 'client-user',
+};
+const flow = {
+  version: 1,
+  entryNodeId: 'end',
+  nodes: [{ id: 'end', type: 'end', title: 'Encerrar' }],
+};
+const attendance = {
+  version: 2,
+  mode: 'flow',
+  flow,
+  instructions: 'Seja breve.',
+};
+
+function fixture() {
+  const settings = {
+    id: 'settings',
+    tenantId: agency.tenantId,
+    workspaceId: agency.workspaceId,
+    agencyClientId: 'client',
+    companyContextId: 'company',
+    contextType: 'client',
+    businessModeKey: 'restaurants_food',
+    clientAttendanceLocked: false,
+  };
+  const row = {
+    id: 'agent',
+    status: LeadFlowAgentStatus.Draft,
+    type: LeadFlowAgentType.Reception,
+    behaviorConfig: { attendance },
+    updatedAt: new Date('2026-12-15T00:00:00Z'),
+    createdAt: new Date('2026-12-15T00:00:00Z'),
+  };
+  const manager = {
+    findOne: jest.fn((entity: unknown) =>
+      Promise.resolve(
+        entity === LeadFlowClientSettingsEntity ? { ...settings } : { ...row },
+      ),
+    ),
+    save: jest.fn((_entity, agent) =>
+      Promise.resolve(Object.assign(row, agent)),
+    ),
+  };
+  const agents = {
+    findOne: jest.fn(() => Promise.resolve({ ...row })),
+    save: jest.fn((agent) => Promise.resolve(Object.assign(row, agent))),
+    manager: {
+      transaction: (run: (transaction: typeof manager) => Promise<unknown>) =>
+        run(manager),
+    },
+  };
+  const policy = jest.fn((_sql: string, [locked]: [boolean]) => {
+    settings.clientAttendanceLocked = locked;
+    return Promise.resolve([{ client_attendance_locked: locked }]);
+  });
+  const service = new LeadFlowAgentService(
+    agents as never,
+    {} as never,
+    { find: jest.fn().mockResolvedValue([]) } as never,
+    {
+      findOne: jest.fn(() => Promise.resolve({ ...settings })),
+      query: policy,
+    } as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    { isCustomBusinessMode: () => false } as never,
+    {} as never,
+    { can: jest.fn().mockResolvedValue(true) } as never,
+    {} as never,
+    {} as never,
+  );
+  return { service, row, settings, manager, agents, policy };
+}
+
+describe('company attendance access', () => {
+  it('lets the agency lock attendance for the current company and rejects that command from a client', async () => {
+    const { service, settings, policy } = fixture();
+    await expect(
+      service.setClientAttendanceAccess(client, true),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(policy).not.toHaveBeenCalled();
+    await expect(
+      service.setClientAttendanceAccess(agency, true),
+    ).resolves.toEqual({ companyLocked: true });
+    expect(policy).toHaveBeenCalledWith(expect.any(String), [
+      true,
+      settings.id,
+      agency.tenantId,
+      agency.workspaceId,
+      'company',
+    ]);
+    await expect(service.getById(client, 'agent')).resolves.toMatchObject({
+      attendanceAccess: { companyLocked: true, companyScoped: true },
+    });
+  });
+
+  it('lets the Owner save the flow and refuses a Manager editing active flow or sending a flow in provision', async () => {
+    const { service, manager, row } = fixture();
+    const dto = { behaviorConfig: { attendance } };
+    await expect(service.patch(client, 'agent', dto)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    await expect(service.provision(client, dto)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    await service.patch(client, 'agent', dto, true);
+    expect(manager.save.mock.calls[0]?.[0]).toBe(LeadFlowAgentEntity);
+    expect(row.behaviorConfig.attendance).toEqual(attendance);
+  });
+
+  it('refuses a stale Owner save when the agency locked attendance during the request', async () => {
+    const { service, settings, manager } = fixture();
+    manager.findOne.mockImplementationOnce(() =>
+      Promise.resolve({ ...settings, clientAttendanceLocked: true }),
+    );
+    await expect(
+      service.patch(client, 'agent', { behaviorConfig: { attendance } }, true),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(manager.save).not.toHaveBeenCalled();
+  });
+
+  it('preserves attendance when a locked Owner saves other profile fields', async () => {
+    const { service, row, settings } = fixture();
+    settings.clientAttendanceLocked = true;
+    await expect(
+      service.patch(client, 'agent', { behaviorConfig: { attendance } }, true),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await service.patch(
+      client,
+      'agent',
+      { behaviorConfig: { formality: 'informal' } },
+      true,
+    );
+    expect(row.behaviorConfig).toMatchObject({
+      attendance,
+      formality: 'informal',
+    });
+  });
+
+  it('lets a Manager edit legacy text and keeps an inactive flow while changing instructions', async () => {
+    const { service, row } = fixture();
+    row.behaviorConfig = { attendance: { ...attendance, mode: 'text' } };
+    await service.patch(client, 'agent', {
+      behaviorConfig: {
+        attendance: { version: 1, instructions: 'Nova regra.' },
+      },
+    });
+    expect(row.behaviorConfig.attendance).toEqual({
+      ...attendance,
+      mode: 'text',
+      instructions: 'Nova regra.',
+    });
+  });
+
+  it('keeps the dormant flow when the Owner switches to Instruções without sending the graph again', async () => {
+    const { service, row } = fixture();
+    await service.patch(
+      client,
+      'agent',
+      {
+        behaviorConfig: {
+          attendance: { mode: 'text', instructions: 'Seja breve.' },
+        },
+      },
+      true,
+    );
+    expect(row.behaviorConfig.attendance).toEqual({
+      ...attendance,
+      mode: 'text',
+    });
+  });
+});

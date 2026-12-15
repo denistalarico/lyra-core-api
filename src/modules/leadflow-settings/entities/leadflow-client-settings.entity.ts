@@ -105,6 +105,10 @@ export class LeadFlowClientSettingsEntity {
   })
   permissionsConfig!: LeadFlowJsonObject;
 
+  // Only the scoped attendance access command may change this policy.
+  @Column({ name: 'client_attendance_locked', default: false, update: false })
+  clientAttendanceLocked!: boolean;
+
   @Column({
     name: 'branding_config',
     type: 'jsonb',

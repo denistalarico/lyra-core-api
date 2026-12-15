@@ -60,6 +60,8 @@ export interface LeadFlowAgentDetailResponse extends LeadFlowAgentSummaryRespons
   metadata: LeadFlowJsonObject;
   /** Set while the saved instructions are the ones reviewed with the AI. */
   attendanceReview: { textHash: string; reviewedAt: string } | null;
+  attendanceAccess?: { companyLocked: boolean; companyScoped: boolean };
+  attendanceBusinessMode?: string | null;
   createdAt: string;
 }
 

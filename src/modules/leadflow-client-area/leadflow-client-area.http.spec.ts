@@ -413,6 +413,18 @@ describe('CA11 actual product controllers through the real HTTP bridge', () => {
       expect(calls).toHaveLength(0);
       return;
     }
+    if (route.path === '/leadflow/agents/attendance/step-catalog') {
+      expect(calls).toHaveLength(0);
+      const catalog = response.body as {
+        types: { type: string }[];
+        templates: unknown[];
+        models: unknown[];
+      };
+      expect(catalog.types.some(({ type }) => type === 'branch')).toBe(true);
+      expect(Array.isArray(catalog.templates)).toBe(true);
+      expect(Array.isArray(catalog.models)).toBe(true);
+      return;
+    }
     if (route.path.endsWith('/lead-score')) {
       expect(calls[0]?.[0]).toEqual({
         tenantId: tenant,

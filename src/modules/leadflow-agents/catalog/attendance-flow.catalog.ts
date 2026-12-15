@@ -1,3 +1,5 @@
+import { businessModeFieldSet } from '../../leadflow-settings/catalog/business-mode-fields.catalog';
+
 /**
  * The "Fluxo de atendimento" an operator builds for an agent: a tree of steps
  * the model walks one turn at a time. The operator edits the details of each
@@ -601,6 +603,12 @@ export function attendanceStepCatalog(businessMode: string | null) {
     version: 1 as const,
     businessMode,
     limits: ATTENDANCE_FLOW_LIMITS,
+    fields: (businessMode
+      ? (businessModeFieldSet(businessMode)?.fields ?? [])
+      : []
+    )
+      .filter((field) => field.agentExtractable)
+      .map(({ key, label }) => ({ key, label })),
     types: STEP_TYPES.map((spec) => ({
       type: spec.type,
       label: spec.label,
