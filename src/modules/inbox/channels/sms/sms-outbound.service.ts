@@ -27,6 +27,7 @@ import { assertAutomationSendConfirmed } from '../meta/meta-outbound-commands';
 import { canonicalizeRecipient } from '../whatsapp/services/inbox-pilot-outbound-policy.service';
 import { SmsProviderError } from './sms-provider.adapter';
 import { SmsProviderRegistry } from './sms-provider.registry';
+import { assertLeadFlowOutreachDispatchable } from '../../services/leadflow-outreach-dispatch';
 
 /** Telnyx accepts up to 1600 characters (§3.5); longer is refused, not cut. */
 export const SMS_TEXT_MAX_LENGTH = 1600;
@@ -66,6 +67,8 @@ export type SendSmsAutomationMessageInput = {
   text?: string | null;
   /** An SMS channel id; without it, the scope's connected SMS channel. */
   connectionRef?: string | null;
+  /** A follow-up cadence message: dropped if the lead must not be chased. */
+  outreach?: boolean;
 };
 
 type SendSmsMediaInput = {
@@ -87,7 +90,13 @@ type SmsActor =
       decisionId: string;
       policyVersion: string;
     }
-  | { type: 'automation'; automationId: string }
+  | {
+      type: 'automation';
+      automationId: string;
+      outreach?: boolean;
+      /** Where the cadence started; a stop there holds the SMS too. */
+      originConversationId?: string;
+    }
   /** The HELP answer (D-IX-8): carriers require it, even after STOP. */
   | { type: 'keyword_reply'; keyword: 'help' };
 
@@ -170,7 +179,12 @@ export class SmsOutboundService {
       requestedTo: null,
       text,
       idempotencyKey: input.idempotencyKey,
-      actor: { type: 'automation', automationId: input.automationId },
+      actor: {
+        type: 'automation',
+        automationId: input.automationId,
+        outreach: input.outreach,
+        originConversationId: origin.id,
+      },
     });
     assertAutomationSendConfirmed(result.message);
     return result;
@@ -349,6 +363,17 @@ export class SmsOutboundService {
 
     let externalMessageId: string;
     try {
+      if (actor.type === 'automation' && actor.outreach) {
+        await assertLeadFlowOutreachDispatchable(this.dataSource, {
+          tenantId: channel.tenantId,
+          workspaceId: channel.workspaceId,
+          conversationIds: [
+            conversation.id,
+            actor.originConversationId ?? conversation.id,
+          ],
+          automated: true,
+        });
+      }
       ({ externalMessageId } = await adapter.send({
         apiKey,
         from: channel.externalPhoneNumberId,
@@ -368,6 +393,8 @@ export class SmsOutboundService {
           : {}),
       };
       await this.messagesRepository.save(message);
+      // Our own stop, not a provider fault: never retried.
+      if (error instanceof ConflictException) throw error;
       // Credentials or a refused number are not going to fix themselves;
       // anything else (timeout, 5xx) is worth the caller's retry.
       if (

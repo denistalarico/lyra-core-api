@@ -75,6 +75,8 @@ export interface CrmOpportunityFollowUpStopped {
   excerpt?: string | null;
   /** The reason the agent gave, when it proposed to close. */
   closeReason?: string | null;
+  /** Provisional: the agent has not judged the suspected refusal yet. */
+  awaitingAgent?: boolean;
 }
 
 export interface CrmOpportunityFollowUpState {
@@ -181,9 +183,12 @@ export function disableOpportunityFollowUp(
   opportunity: CrmOpportunityEntity,
   stop: LeadFlowOutreachStoppedState,
 ): void {
+  // A suspension the agent may still lift keeps the drafts and the pending
+  // steps; disabled mode is what holds them back. A definitive stop drops both.
+  const provisional = stop.awaitingAgent === true;
   writeOpportunityFollowUp(opportunity, {
     mode: 'disabled',
-    texts: { d0: null, d1: null },
+    ...(provisional ? {} : { texts: { d0: null, d1: null } }),
     stopped: {
       reason: stop.source,
       previousMode:
@@ -195,9 +200,26 @@ export function disableOpportunityFollowUp(
       refusalKind: stop.refusalKind,
       excerpt: stop.excerpt ?? null,
       closeReason: stop.closeReason ?? null,
+      awaitingAgent: provisional,
     },
   });
+  if (!provisional) dropPendingManualAttempts(opportunity);
   opportunity.nextFollowUpAt = null;
+}
+
+function dropPendingManualAttempts(opportunity: CrmOpportunityEntity): void {
+  const followUp = plainObject(
+    opportunity.metadata?.[OPPORTUNITY_FOLLOW_UP_METADATA_KEY],
+  );
+  opportunity.metadata = {
+    ...opportunity.metadata,
+    [OPPORTUNITY_FOLLOW_UP_METADATA_KEY]: {
+      ...followUp,
+      attempts: readAttempts(followUp?.attempts).filter(
+        (attempt) => attempt.result !== 'manual_pending',
+      ),
+    },
+  };
 }
 
 /** The open cards of a conversation, locked and within its company scope. */

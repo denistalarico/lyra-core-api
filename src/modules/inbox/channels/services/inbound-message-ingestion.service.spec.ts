@@ -302,13 +302,17 @@ describe('InboundMessageIngestionService durable invariants', () => {
     expect(harness.opportunityRepository.update).toHaveBeenCalledTimes(1);
     expect(harness.opportunityRepository.update).toHaveBeenCalledWith('card', {
       followMode: 'disabled',
-      followMessage: null,
+      // Provisional until the agent judges: the drafts stay for a release.
+      followMessage: 'Tudo bem?',
       nextFollowUpAt: null,
       rowVersion: expect.any(Function),
       metadata: {
         keep: 1,
         followUp: expect.objectContaining({
-          texts: expect.objectContaining({ d0: null, d1: null }),
+          texts: expect.objectContaining({
+            d0: 'Tudo bem?',
+            d1: 'Passando de novo',
+          }),
           stopped: expect.objectContaining({ reason: 'refusal_recognized', refusalKind }),
         }),
       },
@@ -341,6 +345,43 @@ describe('InboundMessageIngestionService durable invariants', () => {
     ).not.toHaveProperty('awaitingAgent');
     expect(harness.state.batches).toHaveLength(1);
   });
+
+  it.each([
+    ['closed', 'disqualified'],
+    ['resolved', 'qualified'],
+  ])(
+    'does not reopen a %s conversation when an inexact confirmed refusal repeats',
+    async (status, qualificationStatus) => {
+      const harness = createHarness();
+      await harness.service.ingest(message('initial'));
+      harness.state.batches[0].status = 'completed';
+      Object.assign(harness.state.conversation!, {
+        status,
+        ownershipState: 'closed',
+        aiEnabled: false,
+        qualificationStatus,
+        metadata: {
+          leadflowOutreachStopped: {
+            source: 'refusal_recognized',
+            awaitingAgent: false,
+            closeReason: 'lost',
+          },
+        },
+      });
+
+      const repeated = await harness.service.ingest({
+        ...message('declined-again'),
+        content: 'Não quero',
+      });
+
+      expect(repeated.conversation).toMatchObject({
+        status,
+        ownershipState: 'closed',
+        qualificationStatus,
+      });
+      expect(harness.state.batches).toHaveLength(1);
+    },
+  );
 
   it.each([
     'Não tenho interesse nesse plano, mas quero ver o outro',

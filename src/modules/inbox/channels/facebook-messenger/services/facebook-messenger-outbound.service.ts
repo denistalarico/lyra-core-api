@@ -41,6 +41,7 @@ import {
   type SendMetaAutomationMessageInput,
   type SendMetaFollowUpTextInput,
 } from '../../meta/meta-outbound-commands';
+import { assertLeadFlowOutreachDispatchable } from '../../../services/leadflow-outreach-dispatch';
 
 /**
  * Refusal for a send outside the Messenger window. A business may reply for
@@ -176,7 +177,11 @@ export class FacebookMessengerOutboundService {
         text,
         idempotencyKey: input.idempotencyKey,
       },
-      { type: 'automation', automationId: input.automationId },
+      {
+        type: 'automation',
+        automationId: input.automationId,
+        outreach: input.outreach,
+      },
     );
     assertAutomationSendConfirmed(result.message);
     return result;
@@ -337,6 +342,17 @@ export class FacebookMessengerOutboundService {
     let response: MessengerSendResponse;
     try {
       await this.metaLedger.started(ledger);
+      if (
+        actor.type === 'followup' ||
+        (actor.type === 'automation' && actor.outreach)
+      ) {
+        await assertLeadFlowOutreachDispatchable(this.dataSource, {
+          tenantId: channel.tenantId,
+          workspaceId: channel.workspaceId,
+          conversationIds: [conversation.id],
+          automated: actor.type === 'automation',
+        });
+      }
       response = await this.sendToMeta(channel, accessToken, {
         recipient: { id: recipient },
         ...messagingTypeFields(tag),

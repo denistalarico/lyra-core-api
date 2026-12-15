@@ -5,6 +5,7 @@ import { IsNull, MoreThan, Not, Repository } from 'typeorm';
 import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
 import {
   readOpportunityFollowUp,
+  readOpportunityFollowUpStop,
   writeOpportunityFollowUp,
   type CrmOpportunityFollowUpAttempt,
   type CrmOpportunityFollowUpState,
@@ -248,6 +249,20 @@ export class LeadFlowFollowupTimerConsumer
       // The card's own switch. Turning it off stops the chain for this
       // opportunity only — every other one the automation governs is untouched.
       followUp = readOpportunityFollowUp(opportunity);
+      // A suspected refusal under review holds a cadence that does not end on a
+      // reply (one that does ends below anyway). Bounded: with no verdict in a
+      // day, the attempt is dropped.
+      const stop = readOpportunityFollowUpStop(opportunity);
+      const firedAt = Date.parse(envelope.firedAt);
+      if (
+        followUp.mode === 'disabled' &&
+        stop?.awaitingAgent &&
+        !booleanField(envelope.payload.stopIfReplied, true) &&
+        firedAt - Date.parse(stop.at) < 24 * 60 * 60 * 1_000
+      ) {
+        await this.deferAttempt(envelope, new Date(firedAt + 15 * 60 * 1_000));
+        return;
+      }
       if (followUp.mode === 'disabled') {
         await this.clearNextFollowUp(envelope, opportunityId);
         return;
@@ -442,7 +457,11 @@ export class LeadFlowFollowupTimerConsumer
       const current = await this.conversations.findOne({
         where: conversationScope,
       });
-      return !current || isConversationTerminal(current);
+      return (
+        !current ||
+        isConversationTerminal(current) ||
+        (!optedOut && hasLeadFlowOutboundOptOut(current))
+      );
     };
 
     if (manualStep && step && conversationChannel) {
@@ -539,6 +558,8 @@ export class LeadFlowFollowupTimerConsumer
             `followup:${automation.publishedVersionId ?? automation.id}`,
           payload: {
             conversationId,
+            // The transport checks the stop again right before the provider.
+            outreach: true,
             // Only the no-show recovery carries one, and it is what lets the
             // recovery message name the commitment it is recovering.
             appointmentId: stringField(envelope.payload.appointmentId),

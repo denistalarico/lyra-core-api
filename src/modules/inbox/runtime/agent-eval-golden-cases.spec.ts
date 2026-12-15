@@ -64,6 +64,8 @@ describe('Inbox Agent synthetic golden cases', () => {
       ? resolveLeadFlowRefusalReview({
           handoff,
           closeReason: agentCloses ? 'lost' : null,
+          evidenceRefs: ['message:source'],
+          sourceMessageId: 'source',
         }) !== 'released'
       : resolveLeadFlowOutreachStop({
           handoff,

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -16,6 +17,8 @@ import {
   writeOpportunityFollowUp,
   type CrmOpportunityFollowUpAttempt,
 } from '../../crm/services/crm-opportunity-follow-up';
+import { LeadFlowAgentEntity } from '../../leadflow-agents/entities/leadflow-agent.entity';
+import { isAttendedBySupport } from '../../leadflow-automations/services/leadflow-followup-role-gate';
 import { FacebookMessengerOutboundService } from '../channels/facebook-messenger/services/facebook-messenger-outbound.service';
 import { InstagramOutboundService } from '../channels/instagram/services/instagram-outbound.service';
 import {
@@ -27,6 +30,10 @@ import { InboxChannelEntity } from '../entities/inbox-channel.entity';
 import { InboxConversationEntity } from '../entities/inbox-conversation.entity';
 import { InboxMessageEntity } from '../entities/inbox-message.entity';
 import { inboxEntityMatchesScope } from '../inbox-company-scope';
+import {
+  isLeadFlowOutreachBlocked,
+  LEADFLOW_OUTREACH_BLOCKED,
+} from '../services/leadflow-outreach-dispatch';
 import { InboxFollowupTemplatesService } from './inbox-followup-templates.service';
 import {
   firstName,
@@ -93,7 +100,10 @@ export class InboxFollowupService {
       conversationId: conversation.id,
     });
     const opportunity = await this.findOpportunity(conversation);
-    const pending = opportunity ? pendingAttempt(opportunity) : null;
+    const pending =
+      opportunity && !(await this.cadenceBlocked(conversation, opportunity))
+        ? pendingAttempt(opportunity)
+        : null;
     return {
       channelType,
       standardExpiresAt: window.standardExpiresAt?.toISOString() ?? null,
@@ -141,6 +151,28 @@ export class InboxFollowupService {
     const pending = opportunity
       ? pendingAttempt(opportunity, dto.stepKey)
       : null;
+    // A retry of a send already recorded is replayed below without sending
+    // again. A new one needs a pending step that the cadence still allows.
+    const replay = await this.dataSource
+      .getRepository(InboxMessageEntity)
+      .findOne({
+        select: { id: true },
+        where: {
+          tenantId: conversation.tenantId,
+          workspaceId: conversation.workspaceId,
+          conversationId: conversation.id,
+          idempotencyKey: dto.idempotencyKey,
+        },
+      });
+    if (!replay) {
+      if (
+        opportunity &&
+        (await this.cadenceBlocked(conversation, opportunity))
+      ) {
+        throw new ConflictException(LEADFLOW_OUTREACH_BLOCKED);
+      }
+      if (!pending) throw new ConflictException('followup_not_pending');
+    }
     const result = await service.sendFollowUpText({
       ctx,
       conversationId: conversation.id,
@@ -153,10 +185,35 @@ export class InboxFollowupService {
     // The card is the board's state. A retry with the same key replays the
     // message without sending it again and lands here once more, so a failure
     // of this write surfaces instead of being swallowed.
-    if (opportunity && pending) {
+    // A replay may return a send that failed: the step is still waiting then.
+    if (
+      opportunity &&
+      pending &&
+      ['sent', 'delivered', 'read'].includes(result.message.status)
+    ) {
       await this.markSent(opportunity, pending);
     }
     return { message: result.message };
+  }
+
+  /** The cadence's own stops, applied to the step a person would send. */
+  private async cadenceBlocked(
+    conversation: InboxConversationEntity,
+    opportunity: CrmOpportunityEntity,
+  ): Promise<boolean> {
+    return (
+      isLeadFlowOutreachBlocked(conversation) ||
+      opportunity.status !== 'open' ||
+      opportunity.autonomyMode === 'manual' ||
+      readOpportunityFollowUp(opportunity).mode === 'disabled' ||
+      (await isAttendedBySupport(
+        {
+          agents: this.dataSource.getRepository(LeadFlowAgentEntity),
+          messages: this.dataSource.getRepository(InboxMessageEntity),
+        },
+        conversation,
+      ))
+    );
   }
 
   private async markSent(

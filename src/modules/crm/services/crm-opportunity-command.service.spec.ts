@@ -75,6 +75,8 @@ function harness(
     pipelines?: CrmPipelineEntity[];
     conversations?: InboxConversationEntity[];
     crmEnabled?: boolean;
+    /** A handoff or a future agenda item exists for the lead. */
+    commitment?: boolean;
   } = {},
 ) {
   const transitionPolicies = {
@@ -213,6 +215,7 @@ function harness(
             };
           }
           return {
+            exists: () => Promise.resolve(Boolean(options.commitment)),
             create: (value: InboxDomainOutboxEntity) => value,
             save: jest.fn((value: InboxDomainOutboxEntity) => {
               if (options.failOutbox)
@@ -340,6 +343,49 @@ describe('CrmOpportunityCommandService', () => {
     } else {
       expect(committed.events).toHaveLength(0);
     }
+  });
+
+  it('never marks lost a lead with a commitment or a handoff (§11.3)', async () => {
+    const conversation = Object.assign(new InboxConversationEntity(), {
+      ...ctx,
+      id: '00000000-0000-4000-8000-0000000000c0',
+      channelId: 'channel',
+      agencyClientId: null,
+      companyContextId: null,
+      scopeKind: 'agency',
+    });
+    const message = Object.assign(new InboxMessageEntity(), {
+      ...ctx,
+      id: 'refusal',
+      channelId: conversation.channelId,
+      conversationId: conversation.id,
+      direction: 'inbound',
+      senderType: 'contact',
+      messageType: 'text',
+      content: 'Não tenho interesse.',
+    });
+    const { service, transaction, committed } = harness({
+      commitment: true,
+      initial: [
+        opportunity({
+          inboxConversationId: conversation.id,
+          companyContextId: null,
+          autonomyMode: 'automatic',
+        }),
+      ],
+      stages: [stage({ type: 'lost', isLostStage: true, isWonStage: false })],
+    });
+
+    await transaction((manager: unknown) =>
+      service.recordCommercialRefusalWithinTransaction(
+        manager as never,
+        conversation,
+        message,
+      ),
+    );
+
+    expect(committed.opportunities[0].status).toBe('open');
+    expect(committed.events).toHaveLength(0);
   });
 
   it('archives both opportunity link types before committing and rolls back on cascade failure', async () => {

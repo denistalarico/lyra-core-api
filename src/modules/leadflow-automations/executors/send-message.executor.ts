@@ -75,6 +75,8 @@ export class SendMessageExecutor implements AutomationExecutor {
       return refused('message_content_required');
     }
     const channel = nullableString(request.payload.channel) ?? 'whatsapp';
+    // Set by the follow-up cadence only; appointment messages are not chasing.
+    const outreach = request.payload.outreach === true || undefined;
     if (channel === 'instagram_direct' || channel === 'facebook_messenger') {
       return this.executeMetaSocial(request, channel, conversationId);
     }
@@ -129,6 +131,7 @@ export class SendMessageExecutor implements AutomationExecutor {
         // configuration screen tells them to do.
         templateParameters: rendered?.templateParameters ?? [],
         connectionRef: nullableString(request.payload.connectionRef),
+        outreach,
       });
       return {
         status: 'confirmed',
@@ -192,6 +195,7 @@ export class SendMessageExecutor implements AutomationExecutor {
         idempotencyKey: request.idempotencyKey,
         text,
         connectionRef: nullableString(request.payload.connectionRef),
+        outreach: request.payload.outreach === true || undefined,
       });
       return {
         status: 'confirmed',
@@ -239,6 +243,7 @@ export class SendMessageExecutor implements AutomationExecutor {
         idempotencyKey: request.idempotencyKey,
         text,
         connectionRef: nullableString(request.payload.connectionRef),
+        outreach: request.payload.outreach === true || undefined,
       });
       return {
         status: 'confirmed',

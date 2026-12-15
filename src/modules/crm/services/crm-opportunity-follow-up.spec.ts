@@ -5,6 +5,7 @@ import { FOLLOWUP_STEP_KEYS } from '../../leadflow-automations/catalog/followup-
 import { PatchCrmOpportunityFollowStepDto } from '../dto/patch-crm-opportunity-follow.dto';
 import type { CrmOpportunityEntity } from '../entities/crm-opportunity.entity';
 import {
+  disableOpportunityFollowUp,
   withoutFollowUpStop,
   readOpportunityFollowUp,
   writeOpportunityFollowUp,
@@ -185,5 +186,53 @@ describe('withoutFollowUpStop', () => {
     const metadata = { followUp: { attempts: [] } };
     expect(withoutFollowUpStop(metadata)).toBe(metadata);
     expect(withoutFollowUpStop(null)).toEqual({});
+  });
+});
+
+describe('stopping the follow-up of a card', () => {
+  const pending = {
+    stepKey: 'd3',
+    result: 'manual_pending',
+    channel: 'instagram_direct',
+    at: '2026-12-14T10:00:00.000Z',
+    runId: 'timer-d3',
+  };
+  const manualCard = () =>
+    card({
+      followMode: 'manual',
+      followMessage: 'Texto da pessoa',
+      metadata: {
+        followUp: {
+          attempts: [pending],
+          texts: { d0: 'Texto da pessoa', d1: 'Outro', source: 'manual' },
+        },
+      },
+    }) as CrmOpportunityEntity;
+  const stop = {
+    at: '2026-12-14T11:00:00.000Z',
+    source: 'refusal_recognized' as const,
+    decisionId: null,
+  };
+
+  it('keeps drafts and pending steps while the agent has not judged', () => {
+    const subject = manualCard();
+    disableOpportunityFollowUp(subject, { ...stop, awaitingAgent: true });
+
+    expect(readOpportunityFollowUp(subject)).toMatchObject({
+      mode: 'disabled',
+      texts: { d0: 'Texto da pessoa', d1: 'Outro' },
+      attempts: [pending],
+    });
+  });
+
+  it('drops both on a definitive stop', () => {
+    const subject = manualCard();
+    disableOpportunityFollowUp(subject, { ...stop, awaitingAgent: false });
+
+    expect(readOpportunityFollowUp(subject)).toMatchObject({
+      mode: 'disabled',
+      texts: { d0: null, d1: null },
+      attempts: [],
+    });
   });
 });

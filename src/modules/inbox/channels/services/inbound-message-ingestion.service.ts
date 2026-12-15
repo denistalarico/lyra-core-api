@@ -176,6 +176,20 @@ export class InboundMessageIngestionService {
           conversation.qualificationReason ===
             LEADFLOW_COMMERCIAL_REFUSAL_REASON,
       );
+      // Repeating a refusal already confirmed, in any wording and whatever
+      // the role did with it, neither reopens the conversation nor calls the
+      // agent again.
+      const confirmedStop = readLeadFlowOutreachStopped(conversation);
+      const repeatedRefusal =
+        commercialRefusal ||
+        Boolean(
+          refusalKind &&
+          confirmedStop?.source === 'refusal_recognized' &&
+          !confirmedStop.awaitingAgent &&
+          ['closed', 'resolved', 'archived'].includes(
+            conversation?.status ?? '',
+          ),
+        );
       const newerInbound =
         refusalKind && conversation
           ? await manager.getRepository(InboxMessageEntity).findOne({
@@ -327,6 +341,7 @@ export class InboundMessageIngestionService {
         }
         conversation.aiEnabled = false;
       } else if (
+        !repeatedRefusal &&
         conversation.qualificationStatus !== 'qualified' &&
         qualification.status === 'qualified'
       ) {
@@ -353,7 +368,7 @@ export class InboundMessageIngestionService {
         }
       }
 
-      if (terminalConversationStatus && !commercialRefusal && !newerInbound) {
+      if (terminalConversationStatus && !repeatedRefusal && !newerInbound) {
         const aiActive =
           !internalContact &&
           !explicitOptOut &&
@@ -431,7 +446,7 @@ export class InboundMessageIngestionService {
         (!existingStop || existingStop.awaitingAgent)
       ) {
         const stop: LeadFlowOutreachStoppedState = {
-          ...(!commercialRefusal ? { awaitingAgent: true } : {}),
+          ...(!repeatedRefusal ? { awaitingAgent: true } : {}),
           at: occurredAt.toISOString(),
           source: 'refusal_recognized',
           decisionId: null,
@@ -505,7 +520,7 @@ export class InboundMessageIngestionService {
       }
       conversation.unreadCount = (conversation.unreadCount ?? 0) + 1;
       if (
-        !commercialRefusal &&
+        !repeatedRefusal &&
         !newerInbound &&
         (conversation.status === 'closed' ||
           conversation.status === 'resolved' ||
@@ -574,7 +589,7 @@ export class InboundMessageIngestionService {
 
       if (
         (this.runtimeConfig?.ingestionWorkerEnabled ?? true) &&
-        !commercialRefusal &&
+        !repeatedRefusal &&
         !newerInbound &&
         smsKeyword === null &&
         conversation.ownershipState === 'ai_active' &&

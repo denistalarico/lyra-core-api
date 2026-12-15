@@ -30,6 +30,7 @@ import {
   type LeadFlowOutreachStoppedState,
   type LeadFlowRefusalReview,
 } from './leadflow-outreach-stop';
+import { hasProtectedLeadCommitment } from '../../crm/services/crm-lead-commitment';
 import {
   isExplicitLeadFlowCommercialRefusal,
   LEADFLOW_COMMERCIAL_REFUSAL_REASON,
@@ -702,6 +703,8 @@ export class InboxAgentRuntimeService {
         refusalReview: Boolean(
           readLeadFlowOutreachStopped(conversation)?.awaitingAgent,
         ),
+        refusalMessageId:
+          readLeadFlowOutreachStopped(conversation)?.sourceMessageId,
       });
       const correlationId = randomUUID();
       let providerResult: AgentDecisionResult | null = null;
@@ -869,7 +872,13 @@ export class InboxAgentRuntimeService {
               conversationId: batch.conversationId,
               direction: 'inbound',
             },
-            order: { occurredAt: 'DESC', createdAt: 'DESC' },
+            // Same order as orderContextMessages, or a tie in time would make
+            // the context look stale and drop the decision's follow-up.
+            order: {
+              occurredAt: 'DESC',
+              providerSequence: { direction: 'DESC', nulls: 'FIRST' },
+              id: 'DESC',
+            },
           });
         const contextInbound = [...messageProjection]
           .reverse()
@@ -1193,8 +1202,12 @@ export class InboxAgentRuntimeService {
       ? resolveLeadFlowRefusalReview({
           handoff: proposal.handoff,
           closeReason: proposal.close_reason,
+          evidenceRefs: proposal.evidence_refs,
+          sourceMessageId: pending.sourceMessageId,
         })
       : null;
+    // No usable verdict: the suspension stays provisional for the next turn.
+    if (review === 'suspended' && !proposal.handoff) return review;
     if (review === 'released') {
       conversation.metadata = clearLeadFlowOutreachStopped(
         conversation.metadata,
@@ -1259,6 +1272,12 @@ export class InboxAgentRuntimeService {
       conversation.aiEnabled = false;
     };
     if (!sells) {
+      close('resolved', 'resolved');
+      return;
+    }
+    // A lead with something on the agenda or already handed to a person is not
+    // lost by a refusal: end the service and leave the card to a person.
+    if (await hasProtectedLeadCommitment(manager, conversation)) {
       close('resolved', 'resolved');
       return;
     }

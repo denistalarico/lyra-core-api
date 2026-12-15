@@ -122,6 +122,47 @@ describe('LeadFlowFollowupTimerConsumer', () => {
     expect(schedule).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [false, 1],
+    [true, 0],
+  ])(
+    'with stopIfReplied=%s, holds a timer %i time(s) while a refusal is under review',
+    async (stopIfReplied, holds) => {
+      const envelope = deliveryEnvelope();
+      envelope.payload.stopIfReplied = stopIfReplied;
+      envelope.payload.opportunityId = 'opportunity-1';
+      opportunitiesFindOne.mockResolvedValue({
+        id: 'opportunity-1',
+        status: 'open',
+        followMode: 'disabled',
+        metadata: {
+          followUp: {
+            stopped: {
+              reason: 'refusal_recognized',
+              awaitingAgent: true,
+              at: envelope.firedAt,
+            },
+          },
+        },
+      });
+
+      await consumer.handleTimer(envelope);
+
+      expect(send).not.toHaveBeenCalled();
+      expect(schedule).toHaveBeenCalledTimes(holds);
+    },
+  );
+
+  it('marks every cadence send so the transport rechecks the stop', async () => {
+    await consumer.handleTimer(deliveryEnvelope());
+
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: expect.objectContaining({ outreach: true }),
+      }),
+    );
+  });
+
   it('drops an already armed timer of a Support conversation (D27)', async () => {
     conversationsFindOne.mockResolvedValueOnce({
       id: 'conversation-1',

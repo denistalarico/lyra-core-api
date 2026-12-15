@@ -395,6 +395,16 @@ run('Inbox assisted follow-up PostgreSQL (IX2)', () => {
     const { conversation } = await seed('instagram', 8 * DAY);
     const all = services();
     const meta = stubMeta(all.instagram);
+    await seedOpportunity(conversation, [
+      {
+        stepKey: 'd7',
+        result: 'manual_pending',
+        channel: 'instagram_direct',
+        at: new Date().toISOString(),
+        runId: 'timer-d7',
+        expiresAt: new Date(Date.now() + DAY).toISOString(),
+      },
+    ]);
 
     await expect(
       all.followup.send({ tenantId, workspaceId, userId }, conversation.id, {

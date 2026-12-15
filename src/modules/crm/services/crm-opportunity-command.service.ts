@@ -116,6 +116,7 @@ const MUTABLE_FIELDS: Array<keyof CrmOpportunityEntity> = [
   'metadata',
   'deletedAt',
 ];
+import { hasProtectedLeadCommitment } from './crm-lead-commitment';
 
 @Injectable()
 export class CrmOpportunityCommandService {
@@ -1328,6 +1329,7 @@ export class CrmOpportunityCommandService {
       return;
     }
     const opportunity = candidates[0];
+    if (await hasProtectedLeadCommitment(manager, conversation)) return;
     const control = await manager
       .getRepository(InboxAutonomyControlEntity)
       .findOneBy(companyScope);

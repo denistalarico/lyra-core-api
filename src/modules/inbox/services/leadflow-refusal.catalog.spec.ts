@@ -109,7 +109,29 @@ describe('leadflow outreach stop marker', () => {
     [{ handoff: false, closeReason: 'whatever' }, 'suspended'],
     [{ handoff: true, closeReason: null }, 'suspended'],
     [{ handoff: true, closeReason: 'lost' }, 'suspended'],
+    // A close about something else does not confirm the refusal.
+    [{ handoff: false, closeReason: 'archived' }, 'suspended'],
   ] as const)('reviews a refusal %j -> %s', (input, expected) => {
-    expect(resolveLeadFlowRefusalReview(input)).toBe(expected);
+    expect(
+      resolveLeadFlowRefusalReview({
+        ...input,
+        evidenceRefs: ['message:source'],
+        sourceMessageId: 'source',
+      }),
+    ).toBe(expected);
   });
+
+  it.each([[[]], [['message:later']]])(
+    'does not confirm a refusal whose message is not cited: %j',
+    (evidenceRefs) => {
+      expect(
+        resolveLeadFlowRefusalReview({
+          handoff: false,
+          closeReason: 'lost',
+          evidenceRefs,
+          sourceMessageId: 'source',
+        }),
+      ).toBe('suspended');
+    },
+  );
 });

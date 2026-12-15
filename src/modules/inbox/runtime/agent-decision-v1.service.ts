@@ -194,6 +194,8 @@ export class AgentDecisionPromptBuilder {
     stageTransitionCatalog?: CrmAiStageTransitionCatalog | null;
     /** The server suspects a refusal and waits for this decision to judge it. */
     refusalReview?: boolean;
+    /** The message that raised the suspicion; confirming it must cite it. */
+    refusalMessageId?: string | null;
   }) {
     const platformPolicy = [
       'Você produz somente AgentDecision v1 estritamente estruturada.',
@@ -220,6 +222,7 @@ export class AgentDecisionPromptBuilder {
       ...(input.refusalReview
         ? [
             'Uma mensagem recente do lead parece recusa; o follow-up está suspenso e a sua decisão diz o que ela é. Julgue pelo histórico, principalmente pela última pergunta feita ao lead. Se ele dispensa o atendimento ou o contato, proponha close_reason="lost" (engano ou número errado: "mistake"), com reply null e handoff=false. Se a negativa responde só a uma opção, item, horário ou pergunta específica (ex.: "quer uma bebida?" seguido de "não quero"; "mais alguma coisa?" seguido de "não quero nada"), não é recusa: deixe close_reason null e continue o atendimento. Aqui close_reason é o seu julgamento: preencha-o quando for recusa mesmo que close não conste nas ações permitidas.',
+            `A mensagem em julgamento é message:${input.refusalMessageId}. A recusa só é confirmada se evidence_refs contiver essa referência e close_reason for "lost" ou "mistake". Um pedido de encerrar ou arquivar outra coisa (um orçamento antigo, um pedido anterior) enquanto o lead segue interessado não é recusa.`,
           ]
         : []),
       'Em handoff, informe apenas que uma pessoa da equipe continuará por este mesmo canal.',
@@ -239,7 +242,7 @@ export class AgentDecisionPromptBuilder {
     ].join('\n');
     const platformLayer = this.layer(
       'platform_policy',
-      'platform-system-policy-v11',
+      'platform-system-policy-v12',
       'trusted',
       platformPolicy,
     );

@@ -175,6 +175,7 @@ describe('InboxAgentRuntimeService safety contracts', () => {
           close_reason: null,
           follow_text: 'novo',
           follow_text_next_day: 'novo 2',
+          evidence_refs: ['message:message-1'],
           ...proposal,
         },
         'decision-1',
@@ -252,6 +253,25 @@ describe('InboxAgentRuntimeService safety contracts', () => {
       expect(card.followMode).toBe('disabled');
     });
 
+    it.each([
+      ['is about something else', { close_reason: 'archived' }],
+      [
+        'does not cite the refusal',
+        { close_reason: 'lost', evidence_refs: ['message:message-2'] },
+      ],
+    ])(
+      'leaves the suspension provisional when the close %s',
+      async (_label, proposal) => {
+        const { review, conversation, update } = await run(proposal, {
+          metadata: pendingMarker(),
+          card: suspendedCard(),
+        });
+        expect(review).toBe('suspended');
+        expect(conversation.metadata).toEqual(pendingMarker());
+        expect(update).not.toHaveBeenCalled();
+      },
+    );
+
     it('does not overwrite a stop with new drafts', async () => {
       const { update } = await run(
         {},
@@ -277,7 +297,7 @@ describe('InboxAgentRuntimeService safety contracts', () => {
   });
 
   describe('closing a confirmed refusal', () => {
-    const run = async (content: string, sells = true) => {
+    const run = async (content: string, sells = true, committed = false) => {
       const message = {
         id: 'message-1',
         direction: 'inbound',
@@ -288,6 +308,7 @@ describe('InboxAgentRuntimeService safety contracts', () => {
         findOne: jest.fn().mockResolvedValue(message),
         create: jest.fn((value) => value),
         save: jest.fn(async (value) => value),
+        exists: jest.fn().mockResolvedValue(committed),
       };
       const manager = { getRepository: () => repository };
       const conversation = {
@@ -343,6 +364,21 @@ describe('InboxAgentRuntimeService safety contracts', () => {
         ).toHaveBeenCalledTimes(lostCalls);
       },
     );
+
+    it('never disqualifies a lead with a commitment or a handoff', async () => {
+      const { conversation, commands } = await run(
+        'Não tenho interesse.',
+        true,
+        true,
+      );
+      expect(conversation).toMatchObject({
+        status: 'resolved',
+        qualificationStatus: 'qualified',
+      });
+      expect(
+        commands.recordCommercialRefusalWithinTransaction,
+      ).not.toHaveBeenCalled();
+    });
 
     it('ends as resolved, never as a loss, for a role that does not sell', async () => {
       const { conversation, commands, repository } = await run(

@@ -1,0 +1,72 @@
+import { ConflictException } from '@nestjs/common';
+import type { DataSource } from 'typeorm';
+import { InboxConversationEntity } from '../entities/inbox-conversation.entity';
+import {
+  hasLeadFlowOutboundOptOut,
+  LEADFLOW_COMMERCIAL_REFUSAL_REASON,
+} from './leadflow-contact-opt-out';
+import { hasLeadFlowOutreachStopped } from './leadflow-outreach-stop';
+
+export const LEADFLOW_OUTREACH_BLOCKED = 'leadflow_outreach_blocked';
+
+/** Whether no unsolicited follow-up may reach this conversation. */
+export function isLeadFlowOutreachBlocked(
+  conversation: Pick<
+    InboxConversationEntity,
+    'metadata' | 'qualificationReason' | 'ownershipState' | 'status'
+  >,
+): boolean {
+  return (
+    hasLeadFlowOutreachStopped(conversation) ||
+    hasLeadFlowOutboundOptOut(conversation) ||
+    conversation.qualificationReason === LEADFLOW_COMMERCIAL_REFUSAL_REASON ||
+    conversation.ownershipState === 'closed' ||
+    ['resolved', 'closed', 'archived'].includes(conversation.status)
+  );
+}
+
+/**
+ * Last gate before the provider call of a follow-up.
+ *
+ * Ingestion and the agent decision write the conversation under a row lock, so
+ * reading it under a shared lock orders this send against them: a refusal,
+ * handoff, proposed close or opt-out committed first is seen here. The lock is
+ * not held during the provider call.
+ *
+ * `automated` also blocks a conversation a person has taken over; a person
+ * sending a pending follow-up may be that person.
+ */
+export async function assertLeadFlowOutreachDispatchable(
+  dataSource: DataSource,
+  target: {
+    tenantId: string;
+    workspaceId: string;
+    conversationIds: string[];
+    automated: boolean;
+  },
+): Promise<void> {
+  await dataSource.transaction(async (manager) => {
+    for (const id of new Set(target.conversationIds)) {
+      const conversation = await manager
+        .getRepository(InboxConversationEntity)
+        .findOne({
+          where: {
+            id,
+            tenantId: target.tenantId,
+            workspaceId: target.workspaceId,
+          },
+          lock: { mode: 'pessimistic_read' },
+        });
+      if (
+        !conversation ||
+        isLeadFlowOutreachBlocked(conversation) ||
+        (target.automated &&
+          ['handoff_requested', 'human_active'].includes(
+            conversation.ownershipState,
+          ))
+      ) {
+        throw new ConflictException(LEADFLOW_OUTREACH_BLOCKED);
+      }
+    }
+  });
+}

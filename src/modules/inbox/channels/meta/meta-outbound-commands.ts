@@ -15,6 +15,8 @@ export type SendMetaAutomationMessageInput = {
   idempotencyKey: string;
   text?: string | null;
   connectionRef?: string | null;
+  /** A follow-up cadence message: dropped if the lead must not be chased. */
+  outreach?: boolean;
 };
 
 /**
@@ -42,7 +44,7 @@ export type MetaTextActor =
       decisionId: string;
       policyVersion: string;
     }
-  | { type: 'automation'; automationId: string }
+  | { type: 'automation'; automationId: string; outreach?: boolean }
   | {
       type: 'followup';
       automationId: string | null;

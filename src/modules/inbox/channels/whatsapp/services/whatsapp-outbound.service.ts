@@ -29,6 +29,7 @@ import { InboxMessageEntity } from '../../../entities/inbox-message.entity';
 import { InboxDomainOutboxEntity } from '../../../entities/inbox-domain-outbox.entity';
 import { InboxPilotOutboundPolicyService } from './inbox-pilot-outbound-policy.service';
 import { InboxMetaOperationLedgerService } from './inbox-meta-operation-ledger.service';
+import { assertLeadFlowOutreachDispatchable } from '../../../services/leadflow-outreach-dispatch';
 
 type SendWhatsAppTextInput = {
   ctx: RequestContext;
@@ -55,6 +56,8 @@ export type SendWhatsAppAutomationMessageInput = {
   conversationId: string;
   automationId: string;
   idempotencyKey: string;
+  /** A follow-up cadence message: dropped if the lead must not be chased. */
+  outreach?: boolean;
   text?: string | null;
   templateRef?: string | null;
   templateLanguage?: string | null;
@@ -93,6 +96,7 @@ type WhatsAppTextActor =
   | {
       type: 'automation';
       automationId: string;
+      outreach?: boolean;
     };
 
 type SendWhatsAppMediaInput = {
@@ -258,7 +262,11 @@ export class WhatsAppOutboundService {
           text,
           idempotencyKey: input.idempotencyKey,
         },
-        { type: 'automation', automationId: input.automationId },
+        {
+          type: 'automation',
+          automationId: input.automationId,
+          outreach: input.outreach,
+        },
       );
       this.assertAutomationSendConfirmed(result.message);
       return result;
@@ -277,6 +285,7 @@ export class WhatsAppOutboundService {
       parameters: input.templateParameters ?? [],
       automationId: input.automationId,
       idempotencyKey: input.idempotencyKey,
+      outreach: input.outreach,
     });
     this.assertAutomationSendConfirmed(result.message);
     return result;
@@ -541,6 +550,14 @@ export class WhatsAppOutboundService {
     let response: MetaSendMessageResponse;
     try {
       await this.metaLedger.started(ledger);
+      if (actor.type === 'automation' && actor.outreach) {
+        await assertLeadFlowOutreachDispatchable(this.dataSource, {
+          tenantId: channel.tenantId,
+          workspaceId: channel.workspaceId,
+          conversationIds: [conversation.id],
+          automated: true,
+        });
+      }
       response = await this.sendToMeta({
         phoneNumberId: channel.externalPhoneNumberId,
         accessToken,
@@ -1082,6 +1099,7 @@ export class WhatsAppOutboundService {
     parameters: readonly string[];
     automationId: string;
     idempotencyKey: string;
+    outreach?: boolean;
   }) {
     const channel = await this.channelsRepository.findOne({
       where: {
@@ -1197,6 +1215,14 @@ export class WhatsAppOutboundService {
     let response: MetaSendMessageResponse;
     try {
       await this.metaLedger.started(ledger);
+      if (input.outreach) {
+        await assertLeadFlowOutreachDispatchable(this.dataSource, {
+          tenantId: channel.tenantId,
+          workspaceId: channel.workspaceId,
+          conversationIds: [input.conversation.id],
+          automated: true,
+        });
+      }
       response = await this.sendTemplateToMeta({
         phoneNumberId: channel.externalPhoneNumberId,
         accessToken,
