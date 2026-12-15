@@ -15,6 +15,16 @@ export class PatchCrmOpportunityStatusDto {
   lostNote?: string | null;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  wonReason?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  wonNote?: string | null;
+
+  @IsOptional()
   @IsInt()
   expectedVersion?: number;
 

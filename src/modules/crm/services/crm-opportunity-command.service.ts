@@ -64,6 +64,7 @@ export type CrmCommandOptions = {
   causationId?: string | null;
   policyVersion?: string | null;
   reason?: string | null;
+  win?: { reason?: string | null; note?: string | null };
   metadata?: Record<string, unknown>;
 };
 
@@ -1193,8 +1194,16 @@ export class CrmOpportunityCommandService {
         stage.id,
         options.beforeOpportunityId,
       ));
-    if (nextStatus === 'lost' && statusChanged && options.loss)
-      this.applyLoss(opportunity, options.loss.reason, options.loss.note);
+    if (statusChanged && nextStatus === 'lost') {
+      this.applyLoss(
+        opportunity,
+        options.loss?.reason,
+        options.loss?.note ?? null,
+      );
+    }
+    if (statusChanged && nextStatus === 'won') {
+      this.applyWin(opportunity, options.win);
+    }
     this.applyTerminalTimestamps(opportunity, nextStatus, previousStatus);
     if (flipToManual) opportunity.autonomyMode = 'manual';
     opportunity.rowVersion += 1;
@@ -1438,8 +1447,18 @@ export class CrmOpportunityCommandService {
         targetStage.id,
       );
     }
-    if (status === 'lost') this.applyLoss(opportunity, lostReason, lostNote);
-    else if (lostReason !== undefined) opportunity.lostReason = lostReason;
+    if (status === 'lost') {
+      this.applyLoss(
+        opportunity,
+        lostReason,
+        previousStatus === 'lost' ? lostNote : lostNote ?? null,
+      );
+    } else if (lostReason !== undefined) {
+      opportunity.lostReason = lostReason;
+    }
+    if (status === 'won' && previousStatus !== status) {
+      this.applyWin(opportunity, options.win);
+    }
     if (verifiedCommercialRefusal) opportunity.nextFollowUpAt = null;
     this.applyTerminalTimestamps(opportunity, status, previousStatus);
     opportunity.rowVersion += 1;
@@ -1651,6 +1670,13 @@ export class CrmOpportunityCommandService {
             lostNote: typeof note === 'string' && note.trim() ? note : null,
           }
         : {};
+    const winDetail =
+      opportunity.status === 'won'
+        ? {
+            wonReason: opportunity.metadata?.winReason ?? null,
+            wonNote: opportunity.metadata?.winNote ?? null,
+          }
+        : {};
     const afterData = {
       status: opportunity.status,
       pipelineId: opportunity.pipelineId,
@@ -1658,6 +1684,7 @@ export class CrmOpportunityCommandService {
       valueAmount: opportunity.valueAmount,
       currency: opportunity.currency,
       ...lossDetail,
+      ...winDetail,
     };
     await this.appendHistory(manager, ctx, {
       ...options,
@@ -1916,6 +1943,20 @@ export class CrmOpportunityCommandService {
     if (stage.isWonStage || stage.type === 'won') return 'won';
     if (stage.isLostStage || stage.type === 'lost') return 'lost';
     return 'open';
+  }
+
+  private applyWin(
+    opportunity: CrmOpportunityEntity,
+    win: CrmCommandOptions['win'],
+  ): void {
+    const metadata = { ...(opportunity.metadata ?? {}) };
+    const reason = win?.reason?.trim();
+    const note = win?.note?.trim();
+    if (reason) metadata.winReason = reason;
+    else delete metadata.winReason;
+    if (note) metadata.winNote = note;
+    else delete metadata.winNote;
+    opportunity.metadata = metadata;
   }
 
   private applyTerminalTimestamps(

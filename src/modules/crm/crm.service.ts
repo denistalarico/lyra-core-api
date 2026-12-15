@@ -767,6 +767,7 @@ export class CrmService {
         sortOrder: dto.sortOrder,
         beforeOpportunityId: dto.beforeOpportunityId,
         reason: dto.reasonCode,
+        win: { reason: dto.wonReason, note: dto.wonNote },
         loss:
           dto.lostReason !== undefined || dto.lostNote !== undefined
             ? { reason: dto.lostReason, note: dto.lostNote }
@@ -884,6 +885,7 @@ export class CrmService {
         ...options,
         expectedVersion: dto.expectedVersion ?? options.expectedVersion,
         reason: dto.reasonCode,
+        win: { reason: dto.wonReason, note: dto.wonNote },
       },
       dto.lostNote,
     );

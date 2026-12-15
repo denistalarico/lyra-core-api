@@ -45,4 +45,14 @@ export class PatchCrmOpportunityStageDto {
   @IsString()
   @MaxLength(2000)
   lostNote?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  wonReason?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  wonNote?: string | null;
 }
