@@ -388,6 +388,93 @@ describe('CrmOpportunityCommandService', () => {
     expect(committed.events).toHaveLength(0);
   });
 
+  describe('recordAgentDispositionLossWithinTransaction (§8A.3)', () => {
+    const conversation = () =>
+      Object.assign(new InboxConversationEntity(), {
+        ...ctx,
+        id: 'conversation',
+        channelId: 'channel',
+        companyContextId: 'company',
+        scopeKind: 'company',
+      });
+    const input = {
+      messageId: 'evidence-message',
+      reason: 'no_longer_interested',
+      note: 'Encerrado pelo agente (recusa do contato): "não quero" (mensagem evidence-message)',
+      decisionId: 'decision-1',
+      disposition: 'declined',
+    };
+    const card = (overrides: Record<string, unknown> = {}) =>
+      opportunity({
+        inboxConversationId: 'conversation',
+        companyContextId: 'company',
+        autonomyMode: 'automatic',
+        nextFollowUpAt: new Date(),
+        ...overrides,
+      });
+    const lostStage = () =>
+      stage({ type: 'lost', isLostStage: true, isWonStage: false });
+    const record = (service: CrmOpportunityCommandService) => (manager: unknown) =>
+      service.recordAgentDispositionLossWithinTransaction(
+        manager as never,
+        conversation(),
+        input,
+      );
+
+    it('marks the card lost with the catalog reason, the note and the evidence', async () => {
+      const { service, transaction, committed } = harness({
+        initial: [card()],
+        stages: [lostStage()],
+      });
+
+      const marked = await transaction(record(service));
+
+      expect(marked).toBe(true);
+      expect(committed.opportunities[0]).toMatchObject({
+        status: 'lost',
+        lostReason: 'no_longer_interested',
+        nextFollowUpAt: null,
+        metadata: expect.objectContaining({ lossNote: input.note }),
+      });
+      expect(
+        committed.events.filter((event) => event.eventType === 'opportunity_lost'),
+      ).toEqual([
+        expect.objectContaining({
+          actorType: 'system',
+          causationId: input.messageId,
+        }),
+      ]);
+    });
+
+    it('does nothing the second time for the same card', async () => {
+      const { service, transaction, committed } = harness({
+        initial: [card()],
+        stages: [lostStage()],
+      });
+      expect(await transaction(record(service))).toBe(true);
+      // The card is no longer open: there is nothing left to close.
+      expect(await transaction(record(service))).toBe(false);
+      expect(
+        committed.events.filter((event) => event.eventType === 'opportunity_lost'),
+      ).toHaveLength(1);
+    });
+
+    it.each([
+      ['a card in manual mode', { initial: { autonomyMode: 'manual' } }],
+      ['a company with CRM automation off', { options: { crmEnabled: false } }],
+      ['a lead with a commitment or a handoff', { options: { commitment: true } }],
+    ])('leaves %s to a person', async (_name, setup) => {
+      const { service, transaction, committed } = harness({
+        ...((setup as { options?: object }).options ?? {}),
+        initial: [card((setup as { initial?: Record<string, unknown> }).initial)],
+        stages: [lostStage()],
+      });
+      expect(await transaction(record(service))).toBe(false);
+      expect(committed.opportunities[0].status).toBe('open');
+      expect(committed.events).toHaveLength(0);
+    });
+  });
+
   it('archives both opportunity link types before committing and rolls back on cascade failure', async () => {
     const current = opportunity();
     const { service, committed } = harness({ initial: [current] });

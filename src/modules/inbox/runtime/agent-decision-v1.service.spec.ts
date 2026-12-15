@@ -12,7 +12,7 @@ const validDecision = {
   schema_version: 1 as const,
   reply: 'Resposta supervisionada',
   follow_text: null,
-    follow_text_next_day: null,
+  follow_text_next_day: null,
   stage_key: null,
   stage_name: null,
   tags: [],
@@ -83,6 +83,27 @@ describe('AgentDecision v1 schema and policy', () => {
         proposed_actions: [{ type: 'run_shell' }],
       }),
     ).toThrow('decision_schema_invalid');
+  });
+
+  it('reads the disposition as a closed list, tolerating decisions without it', () => {
+    const schema = new AgentDecisionV1Service();
+    for (const disposition of [
+      undefined,
+      null,
+      'continue',
+      'acknowledgement',
+      'done_success',
+      'declined',
+      'out_of_scope_topic',
+    ])
+      expect(() =>
+        schema.assert({ ...validDecision, disposition }),
+      ).not.toThrow();
+    // The area is the server's call, never the model's (D18).
+    for (const disposition of ['out_of_service_area', 'archive', 3])
+      expect(() => schema.assert({ ...validDecision, disposition })).toThrow(
+        'decision_schema_invalid_disposition',
+      );
   });
 
   it('reads the intent as a closed subject, tolerating decisions without it', () => {

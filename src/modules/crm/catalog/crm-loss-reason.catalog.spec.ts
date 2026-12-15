@@ -23,9 +23,23 @@ describe('resolveCrmLossReasons', () => {
   });
 
   it('deduplicates by code so a shared reason is never listed twice', () => {
-    const codes = resolveCrmLossReasons(
-      LeadFlowBusinessMode.RetailStore,
-    ).map((reason) => reason.code);
+    const codes = resolveCrmLossReasons(LeadFlowBusinessMode.RetailStore).map(
+      (reason) => reason.code,
+    );
     expect(new Set(codes).size).toBe(codes.length);
+  });
+
+  it('offers the reasons the agent records when it ends a conversation, in every mode', () => {
+    for (const mode of [null, LeadFlowBusinessMode.LocalServices]) {
+      const codes = resolveCrmLossReasons(mode).map((reason) => reason.code);
+      expect(codes).toEqual(
+        expect.arrayContaining([
+          'no_longer_interested',
+          'wrong_contact',
+          'out_of_scope',
+          'out_of_service_area',
+        ]),
+      );
+    }
   });
 });

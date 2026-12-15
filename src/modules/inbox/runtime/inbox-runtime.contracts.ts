@@ -1,3 +1,4 @@
+import type { AgentDisposition } from '../../leadflow-agents/catalog/agent-disposition.catalog';
 import type { AgentIntent } from '../../leadflow-agents/catalog/agent-scope.catalog';
 
 export type InboxProviderUsage = {
@@ -137,6 +138,14 @@ export type AgentDecisionV1 = {
    * scope rule does not apply to what was not classified.
    */
   intent?: AgentIntent | null;
+  /**
+   * How the contact's last message bears on ending the conversation (§8A.3),
+   * classified from a closed list. The server decides what follows from it
+   * (`agent-disposition.ts`): evidence, confidence and the company-wide mode
+   * gate any close. Absent on decisions stored before it existed and on the
+   * supervised mock: nothing ends on what was not classified.
+   */
+  disposition?: AgentDisposition | null;
   proposed_actions: Array<{
     type:
       | 'set_stage'

@@ -15,6 +15,7 @@ import {
   VisionAnalysisProvider,
   VisionAnalysisResult,
 } from './inbox-runtime.contracts';
+import { AGENT_DISPOSITIONS } from '../../leadflow-agents/catalog/agent-disposition.catalog';
 import { AGENT_INTENTS } from '../../leadflow-agents/catalog/agent-scope.catalog';
 import { ATTENDANCE_ANALYSIS_SCHEMA } from './attendance-analysis';
 import { InboxRuntimeConfigService } from './inbox-runtime-config.service';
@@ -710,6 +711,7 @@ function decisionSchema(
       'stage_transition',
       'flow',
       'intent',
+      'disposition',
       'proposed_actions',
     ],
     properties: {
@@ -807,6 +809,7 @@ function decisionSchema(
         : { type: 'null' },
       flow: flowSchema(flow),
       intent: { enum: [...AGENT_INTENTS] },
+      disposition: { enum: [...AGENT_DISPOSITIONS] },
       proposed_actions: {
         type: 'array',
         maxItems: 30,
@@ -890,6 +893,7 @@ function mockDecision() {
     stage_transition: null,
     flow: null,
     intent: null,
+    disposition: null,
     proposed_actions: [],
   };
 }

@@ -1,4 +1,8 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
+import {
+  resolveDispositionCloseMode,
+  type DispositionCloseMode,
+} from './agent-disposition';
 
 export type InboxProviderMode = 'disabled' | 'mock' | 'live';
 
@@ -21,6 +25,14 @@ export class InboxRuntimeConfigService implements OnModuleInit {
   readonly autoCrmEnabled = enabled('INBOX_AUTO_CRM_ENABLED');
   readonly autoHandoffEnabled = enabled('INBOX_AUTO_HANDOFF_ENABLED');
   readonly followUpEnabled = enabled('INBOX_FOLLOW_UP_ENABLED');
+  /**
+   * Whether the agent may end a conversation by itself (§8A.3): `shadow`
+   * (default) records "would have closed" without effect, `live` closes and
+   * marks the card lost, `off` ignores the disposition. Stopping the follow-up
+   * is never gated by this.
+   */
+  readonly dispositionCloseMode: DispositionCloseMode =
+    resolveDispositionCloseMode(process.env.LEADFLOW_DISPOSITION_CLOSE_MODE);
   readonly endpoint = (
     process.env.INBOX_PROVIDER_BASE_URL ?? 'https://api.openai.com/v1'
   ).replace(/\/$/, '');

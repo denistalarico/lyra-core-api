@@ -823,8 +823,10 @@ export class CrmStageTransitionPolicyService {
       );
     }
     const effectiveActor = this.policyActor(actor);
-    // Ingestion may record a contact's explicit refusal through the dedicated
-    // CRM command. Agent proposals and generic automation cannot use it.
+    // Two dedicated CRM commands may record a verified loss: ingestion, for a
+    // contact's explicit refusal, and the runtime, for a disposition the server
+    // checked (§8A.3: evidence, confidence, role, company mode). Agent
+    // proposals and generic automation cannot use it.
     const canRecordRefusal =
       verifiedCommercialRefusal &&
       effectiveActor === 'system' &&

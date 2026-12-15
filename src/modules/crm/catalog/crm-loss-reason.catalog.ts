@@ -32,6 +32,10 @@ export const CRM_SHARED_LOSS_REASONS: readonly CrmLossReason[] = [
   reason('no_longer_interested', 'Perdeu o interesse'),
   reason('duplicate_lead', 'Lead duplicado'),
   reason('spam', 'Spam'),
+  // Recorded by the agent when it ends a conversation on its own (§8A.3).
+  reason('wrong_contact', 'Contato errado ou engano'),
+  reason('out_of_scope', 'Fora do que a empresa oferece'),
+  reason('out_of_service_area', 'Fora da área de atendimento'),
 ];
 
 /** Reasons that only make sense inside one segment. */

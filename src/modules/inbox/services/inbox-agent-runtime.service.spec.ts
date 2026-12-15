@@ -426,6 +426,149 @@ describe('InboxAgentRuntimeService safety contracts', () => {
     });
   });
 
+  describe('closing by disposition (§8A.3)', () => {
+    const outcome = {
+      kind: 'close',
+      disposition: 'declined',
+      closure: 'lost',
+      lossReason: 'no_longer_interested',
+      evidenceRef: 'message:message-1',
+      live: true,
+    } as const;
+    const run = async (
+      overrides: {
+        outcome?: Record<string, unknown>;
+        committed?: boolean;
+        message?: unknown;
+        qualificationStatus?: string;
+        autoCrmEnabled?: boolean;
+      } = {},
+    ) => {
+      const message =
+        'message' in overrides
+          ? overrides.message
+          : {
+              id: 'message-1',
+              direction: 'inbound',
+              messageType: 'text',
+              content: 'Podem me tirar da lista, não quero proposta nenhuma.',
+            };
+      const repository = {
+        findOne: jest.fn().mockResolvedValue(message),
+        create: jest.fn((value) => value),
+        save: jest.fn(async (value) => value),
+        exists: jest.fn().mockResolvedValue(overrides.committed ?? false),
+      };
+      const manager = { getRepository: () => repository };
+      const conversation = {
+        id: 'c-1',
+        tenantId: 't',
+        workspaceId: 'w',
+        opportunityId: 'opp-1',
+        status: 'open',
+        ownershipState: 'ai_active',
+        ownershipVersion: 1,
+        aiEnabled: true,
+        qualificationStatus: overrides.qualificationStatus ?? 'qualified',
+        metadata: {},
+      };
+      const commands = {
+        recordAgentDispositionLossWithinTransaction: jest
+          .fn()
+          .mockResolvedValue(true),
+      };
+      const service = serviceWith({});
+      Object.assign(service, {
+        config: { autoCrmEnabled: overrides.autoCrmEnabled ?? true },
+        opportunityCommands: commands,
+      });
+      const applied = await (
+        service as unknown as {
+          closeByDisposition: (...args: unknown[]) => Promise<unknown>;
+        }
+      ).closeByDisposition(
+        manager,
+        conversation,
+        { ...outcome, ...overrides.outcome },
+        'decision-1',
+      );
+      return { conversation, commands, applied };
+    };
+
+    it('closes, disqualifies and marks the card lost with the catalog reason and a quoted note', async () => {
+      const { conversation, commands, applied } = await run();
+      expect(conversation).toMatchObject({
+        status: 'closed',
+        ownershipState: 'closed',
+        ownershipVersion: 2,
+        aiEnabled: false,
+        qualificationStatus: 'disqualified',
+        qualificationReason: 'no_longer_interested',
+      });
+      expect(applied).toEqual({
+        closure: 'lost',
+        lossReason: 'no_longer_interested',
+        opportunityMarked: true,
+      });
+      expect(
+        commands.recordAgentDispositionLossWithinTransaction,
+      ).toHaveBeenCalledWith(
+        expect.anything(),
+        conversation,
+        expect.objectContaining({
+          messageId: 'message-1',
+          reason: 'no_longer_interested',
+          decisionId: 'decision-1',
+          disposition: 'declined',
+          note: expect.stringContaining('Encerrado pelo agente'),
+        }),
+      );
+    });
+
+    it('ends as resolved, never lost, for a role that does not sell', async () => {
+      const { conversation, commands, applied } = await run({
+        outcome: { closure: 'resolved' },
+      });
+      expect(conversation).toMatchObject({
+        status: 'resolved',
+        aiEnabled: false,
+        qualificationStatus: 'qualified',
+      });
+      expect(applied).toMatchObject({ closure: 'resolved' });
+      expect(
+        commands.recordAgentDispositionLossWithinTransaction,
+      ).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a commitment or a handoff', { committed: true }],
+      ['an internal contact', { qualificationStatus: 'internal' }],
+      ['a message that is gone', { message: null }],
+    ])('never loses the card of %s', async (_name, overrides) => {
+      const { conversation, commands, applied } = await run(overrides);
+      expect(conversation.status).toBe('resolved');
+      expect(applied).toMatchObject({ closure: 'resolved' });
+      expect(conversation.qualificationStatus).not.toBe('disqualified');
+      expect(
+        commands.recordAgentDispositionLossWithinTransaction,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('still closes the conversation when the company turned CRM automation off', async () => {
+      const { conversation, commands, applied } = await run({
+        autoCrmEnabled: false,
+      });
+      expect(conversation.status).toBe('closed');
+      expect(applied).toMatchObject({
+        closure: 'lost',
+        opportunityMarked: false,
+      });
+      expect(
+        commands.recordAgentDispositionLossWithinTransaction,
+      ).not.toHaveBeenCalled();
+    });
+  });
+
   it('claims due batches with transactional SKIP LOCKED', async () => {
     const query = jest.fn().mockResolvedValue([]);
     const dataSource = {

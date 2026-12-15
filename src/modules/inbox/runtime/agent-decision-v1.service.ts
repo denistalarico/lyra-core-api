@@ -20,6 +20,12 @@ import {
   AGENT_INTENT_SPEC,
   isAgentIntent,
 } from '../../leadflow-agents/catalog/agent-scope.catalog';
+import {
+  AGENT_DISPOSITIONS,
+  AGENT_DISPOSITION_SPEC,
+  isAgentDisposition,
+} from '../../leadflow-agents/catalog/agent-disposition.catalog';
+import { DISPOSITION_MIN_CONFIDENCE } from './agent-disposition';
 import type { AttendanceFlowState } from '../../leadflow-agents/catalog/attendance-flow.catalog';
 import type { KnownFlowFields } from '../../leadflow-agents/catalog/attendance-flow.graph';
 
@@ -165,6 +171,12 @@ export class AgentDecisionV1Service {
       !isAgentIntent(item.intent)
     )
       throw new Error('decision_schema_invalid_intent');
+    if (
+      item.disposition !== undefined &&
+      item.disposition !== null &&
+      !isAgentDisposition(item.disposition)
+    )
+      throw new Error('decision_schema_invalid_disposition');
   }
 
   assertEvidenceRefs(decision: AgentDecisionV1, allowedRefs: string[]): void {
@@ -182,7 +194,7 @@ export class AgentDecisionV1Service {
 
 @Injectable()
 export class AgentDecisionPromptBuilder {
-  readonly version = 'leadflow-prompt-compiler-v9';
+  readonly version = 'leadflow-prompt-compiler-v10';
   readonly budgetCharacters = 24_000;
 
   build(input: {
@@ -240,7 +252,7 @@ export class AgentDecisionPromptBuilder {
       'Não insista após recusa clara. reply pode ser vazio quando não houver resposta útil.',
       ...(input.refusalReview
         ? [
-            'Uma mensagem recente do lead parece recusa; o follow-up está suspenso e a sua decisão diz o que ela é. Julgue pelo histórico, principalmente pela última pergunta feita ao lead. Se ele dispensa o atendimento ou o contato, proponha close_reason="lost" (engano ou número errado: "mistake"), com reply null e handoff=false. Se a negativa responde só a uma opção, item, horário ou pergunta específica (ex.: "quer uma bebida?" seguido de "não quero"; "mais alguma coisa?" seguido de "não quero nada"), não é recusa: deixe close_reason null e continue o atendimento. Aqui close_reason é o seu julgamento: preencha-o quando for recusa mesmo que close não conste nas ações permitidas.',
+            'Uma mensagem recente do lead parece recusa; o follow-up está suspenso e a sua decisão diz o que ela é. Julgue pelo histórico, principalmente pela última pergunta feita ao lead. Se ele dispensa o atendimento ou o contato, proponha close_reason="lost" (engano ou número errado: "mistake"), com reply null e handoff=false. Se a negativa responde só a uma opção, item, horário ou pergunta específica (ex.: "quer uma bebida?" seguido de "não quero"; "mais alguma coisa?" seguido de "não quero nada"), não é recusa: deixe close_reason null e continue o atendimento. Aqui close_reason é o seu julgamento: preencha-o quando for recusa mesmo que close não conste nas ações permitidas. Nesse caso use também disposition="declined" (e continue nos demais).',
             `A mensagem em julgamento é message:${input.refusalMessageId}. A recusa só é confirmada se evidence_refs contiver essa referência e close_reason for "lost" ou "mistake". Um pedido de encerrar ou arquivar outra coisa (um orçamento antigo, um pedido anterior) enquanto o lead segue interessado não é recusa.`,
           ]
         : []),
@@ -249,6 +261,10 @@ export class AgentDecisionPromptBuilder {
       'Em handoff, informe apenas que uma pessoa da equipe continuará por este mesmo canal.',
       `Preencha sempre intent com o assunto principal do contato na última mensagem, usando exatamente um destes valores: ${AGENT_INTENTS.map((key) => `${key} (${AGENT_INTENT_SPEC[key].description})`).join('; ')}. Se a mensagem for ambígua, use other e faça uma única pergunta para entender o que o contato precisa.`,
       'Siga o Escopo de agent_role: o assunto que não é do seu papel você não atende, não vende e não resolve, mesmo que o contexto da empresa tenha a resposta. Nunca ofereça preço, plano ou compra em suporte, nem diagnóstico, garantia ou reembolso em vendas.',
+      `Preencha sempre disposition com exatamente um destes valores: ${AGENT_DISPOSITIONS.map((key) => `${key} (${AGENT_DISPOSITION_SPEC[key]})`).join('; ')}. Na dúvida, use continue.`,
+      `Só use acknowledgement, done_success, declined ou out_of_scope_topic com confidence de pelo menos ${DISPOSITION_MIN_CONFIDENCE}; abaixo disso use continue. Para declined e out_of_scope_topic, cite a última mensagem do contato em evidence_refs. Recusar uma opção, item, horário ou oferta (por exemplo "não quero a bebida") é continue, nunca declined. Se o contato parece querer encerrar mas você não tem certeza, use continue e pergunte numa frase curta se pode encerrar por aqui.`,
+      'Com acknowledgement ou declined, reply deve ser null (o servidor não envia despedida), handoff=false e todos os follow-ups nulos. Com done_success, reply é a resposta final ao contato e os follow-ups são nulos. Com declined, close_reason pode ser "mistake" para engano ou número errado; nos demais casos deixe-o null.',
+      'Com out_of_scope_topic, responda com educação o que a empresa faz e pergunte se pode ajudar; follow-ups nulos. Se o contato insistir no mesmo assunto fora do que a empresa oferece, use out_of_scope_topic de novo: o servidor encerra na segunda vez seguida.',
       ...(input.appointmentHandoffMode
         ? [
             'Este Business Mode atende agendamentos de diagnóstico, orçamento ou reunião, e o papel deste agente encaminha agendamentos. Quando o lead confirmar interesse em agendar, proponha handoff=true imediatamente, com handoff_reason curto e não vazio.',
@@ -265,7 +281,7 @@ export class AgentDecisionPromptBuilder {
     ].join('\n');
     const platformLayer = this.layer(
       'platform_policy',
-      'platform-system-policy-v14',
+      'platform-system-policy-v15',
       'trusted',
       platformPolicy,
     );

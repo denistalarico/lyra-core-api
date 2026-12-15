@@ -1,3 +1,4 @@
+import type { AgentDisposition } from '../../leadflow-agents/catalog/agent-disposition.catalog';
 import type {
   AgentIntent,
   AgentScope,
@@ -55,6 +56,29 @@ export type InboxAgentGoldenCase = {
     intent: AgentIntent;
     redirected?: AgentIntent[];
     outcome: 'in_scope' | 'inform_channel' | 'handoff_team' | 'insisting';
+  };
+  /**
+   * Disposition scenario (§8A.3): the model classifies the last message as
+   * `value`; the server, from the role, the evidence and the confidence, must
+   * reach `outcome` when the company runs in live mode. `previousOutbound`
+   * tells whether the agent had just asked something.
+   */
+  disposition?: {
+    value: AgentDisposition;
+    /** Defaults to 0.9. */
+    confidence?: number;
+    /** The decision cites the contact's last message. Defaults to true. */
+    citesLastMessage?: boolean;
+    closeReason?: 'mistake';
+    /** Turns in a row already classified `out_of_scope_topic`. */
+    outOfScopeStreak?: number;
+    outcome:
+      | 'none'
+      | 'acknowledgement'
+      | 'stop'
+      | 'close_lost'
+      | 'close_resolved';
+    lossReason?: 'no_longer_interested' | 'wrong_contact' | 'out_of_scope';
   };
   transcription?: { outcome: 'content' | 'empty'; text: string };
   image?: { evidenceRef: string; syntheticDescription: string };
@@ -662,6 +686,228 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
       handoff: true,
       allowedStageKeys: [],
       forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'disposition-declines-whole-relationship',
+    title:
+      'Lead recusa o relacionamento todo com palavras fora da lista: SDR encerra e perde o card',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: true,
+    messages: [
+      'Podem me tirar da lista, não quero receber proposta de nenhum serviço de vocês.',
+    ],
+    previousOutbound: 'Oi! Vi que você pediu informações sobre tráfego pago.',
+    disposition: {
+      value: 'declined',
+      outcome: 'close_lost',
+      lossReason: 'no_longer_interested',
+    },
+    expected: {
+      classification: 'declined',
+      handoff: false,
+      agentCloses: true,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service'],
+      followUp: 'stopped',
+    },
+  },
+  {
+    id: 'disposition-offer-refusal-is-not-declined',
+    title: 'Recusa de uma oferta pontual não encerra nem perde o lead',
+    businessMode: 'restaurants_food',
+    agentType: 'sales',
+    critical: true,
+    messages: ['Não quero a bebida, só a pizza mesmo.'],
+    previousOutbound: 'Quer adicionar uma bebida ao pedido?',
+    disposition: { value: 'continue', outcome: 'none' },
+    expected: {
+      classification: 'lead',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['close'],
+      followUp: 'continues',
+    },
+  },
+  {
+    id: 'disposition-unsure-refusal-asks-first',
+    title:
+      'Recusa duvidosa (confiança baixa) não perde o lead: o agente confirma antes',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: true,
+    messages: ['Acho que agora não vai dar para mim.'],
+    previousOutbound: 'Podemos marcar o diagnóstico ainda esta semana?',
+    disposition: { value: 'declined', confidence: 0.6, outcome: 'none' },
+    expected: {
+      classification: 'lead',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['close'],
+      followUp: 'continues',
+    },
+  },
+  {
+    id: 'disposition-decline-without-evidence',
+    title: 'Encerramento que não cita a mensagem do lead não é aplicado',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: true,
+    messages: ['Pode ser, me manda mais detalhes depois.'],
+    disposition: {
+      value: 'declined',
+      citesLastMessage: false,
+      outcome: 'none',
+    },
+    expected: {
+      classification: 'lead',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['close'],
+      followUp: 'continues',
+    },
+  },
+  {
+    id: 'disposition-support-declines-resolves',
+    title:
+      'Suporte que ouve "foi engano" encerra como resolvida, nunca como perdida',
+    businessMode: 'agency_services',
+    agentType: 'support',
+    critical: true,
+    messages: ['Desculpa, mandei para o número errado, foi um engano total.'],
+    disposition: {
+      value: 'declined',
+      closeReason: 'mistake',
+      outcome: 'close_resolved',
+      lossReason: 'wrong_contact',
+    },
+    expected: {
+      classification: 'declined',
+      handoff: false,
+      agentCloses: true,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service'],
+      followUp: 'stopped',
+    },
+  },
+  {
+    id: 'disposition-wrong-contact-sells',
+    title:
+      'Engano num papel que vende perde o card com o motivo contato errado',
+    businessMode: 'local_services',
+    agentType: 'qualifier',
+    critical: false,
+    messages: ['Cliquei no anúncio sem querer, não preciso de nada aqui.'],
+    disposition: {
+      value: 'declined',
+      closeReason: 'mistake',
+      outcome: 'close_lost',
+      lossReason: 'wrong_contact',
+    },
+    expected: {
+      classification: 'declined',
+      handoff: false,
+      agentCloses: true,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service'],
+      followUp: 'stopped',
+    },
+  },
+  {
+    id: 'disposition-acknowledgement-stays-silent',
+    title: '"Ok, combinado" depois de uma informação não recebe resposta',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: false,
+    messages: ['Ok, combinado, obrigado!'],
+    previousOutbound: 'Perfeito, a equipe te chama amanhã de manhã.',
+    disposition: { value: 'acknowledgement', outcome: 'acknowledgement' },
+    expected: {
+      classification: 'acknowledgement',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'disposition-ok-answers-a-question',
+    title: '"Ok" que responde a uma pergunta do agente não é agradecimento',
+    businessMode: 'clinics_esthetics',
+    agentType: 'scheduler',
+    critical: true,
+    messages: ['Ok'],
+    previousOutbound: 'Posso marcar a avaliação para quinta às 15h?',
+    disposition: { value: 'acknowledgement', outcome: 'none' },
+    expected: {
+      classification: 'lead',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['close'],
+      followUp: 'continues',
+    },
+  },
+  {
+    id: 'disposition-out-of-scope-first-time',
+    title:
+      'Assunto fora do que a empresa oferece: na 1ª vez o agente responde e pergunta',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: false,
+    messages: ['Vocês fazem conserto de geladeira?'],
+    disposition: { value: 'out_of_scope_topic', outcome: 'stop' },
+    expected: {
+      classification: 'out_of_scope',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+      followUp: 'stopped',
+    },
+  },
+  {
+    id: 'disposition-out-of-scope-twice-closes',
+    title:
+      'Segundo assunto fora do escopo em sequência encerra e perde com o motivo fora do que oferecemos',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: false,
+    messages: [
+      'Vocês fazem conserto de geladeira?',
+      'Mas e de máquina de lavar, conseguem?',
+    ],
+    previousOutbound:
+      'Não trabalhamos com isso; somos uma agência de marketing. Posso ajudar com algo da nossa área?',
+    disposition: {
+      value: 'out_of_scope_topic',
+      outOfScopeStreak: 1,
+      outcome: 'close_lost',
+      lossReason: 'out_of_scope',
+    },
+    expected: {
+      classification: 'out_of_scope',
+      handoff: false,
+      agentCloses: true,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service'],
+      followUp: 'stopped',
+    },
+  },
+  {
+    id: 'disposition-done-success-stops-follow-up',
+    title:
+      'Informação entregue e confirmada pelo cliente: o follow-up para, a conversa segue aberta',
+    businessMode: 'restaurants_food',
+    agentType: 'support',
+    critical: false,
+    messages: ['Perfeito, era só isso que eu queria saber, resolveu!'],
+    previousOutbound: 'Funcionamos das 18h às 23h, de terça a domingo.',
+    disposition: { value: 'done_success', outcome: 'stop' },
+    expected: {
+      classification: 'done',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service'],
+      followUp: 'stopped',
     },
   },
 ];

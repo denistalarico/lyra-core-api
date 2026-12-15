@@ -7,6 +7,11 @@ import { ATTENDANCE_FLOW_MODELS } from '../../leadflow-agents/catalog/attendance
 import { validateFlowDecision } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { INBOX_AGENT_GOLDEN_CASES } from './agent-eval-golden-cases';
 import {
+  dispositionStopsOutreach,
+  resolveAgentDisposition,
+} from './agent-disposition';
+import { resolveDecisionActions } from './agent-decision-inputs';
+import {
   readScopeRedirects,
   recordScopeRedirect,
   resolveAgentScope,
@@ -15,9 +20,9 @@ import {
 
 describe('Inbox Agent synthetic golden cases', () => {
   it('versions the required PII-free activation scenarios', () => {
-    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(34);
+    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(45);
     expect(new Set(INBOX_AGENT_GOLDEN_CASES.map((item) => item.id)).size).toBe(
-      34,
+      45,
     );
     expect(
       INBOX_AGENT_GOLDEN_CASES.every(
@@ -113,6 +118,52 @@ describe('Inbox Agent synthetic golden cases', () => {
       scenario.expected.handoff,
     );
   });
+
+  it.each(
+    INBOX_AGENT_GOLDEN_CASES.filter((item) => item.disposition).map(
+      (item) => [item.id, item] as const,
+    ),
+  )(
+    'runs the disposition scenario %s against the server rules',
+    (_id, scenario) => {
+      const spec = scenario.disposition!;
+      const { roleAllows } = resolveDecisionActions(scenario.agentType, false);
+      const outcome = resolveAgentDisposition(
+        {
+          disposition: spec.value,
+          handoff: scenario.expected.handoff,
+          confidence: spec.confidence ?? 0.9,
+          evidence_refs:
+            spec.citesLastMessage === false ? [] : ['message:last'],
+          close_reason: spec.closeReason ?? null,
+        },
+        {
+          mode: 'live',
+          sells: roleAllows.has('close'),
+          latestInboundRef: 'message:last',
+          latestInboundText: scenario.messages.at(-1) ?? '',
+          previousOutboundAsked:
+            scenario.previousOutbound?.includes('?') ?? false,
+          outOfScopeStreak: spec.outOfScopeStreak ?? 0,
+          refusalReviewPending: false,
+        },
+      );
+      const reached =
+        outcome.kind === 'close' ? `close_${outcome.closure}` : outcome.kind;
+      expect(reached).toBe(spec.outcome);
+      if (outcome.kind === 'close' && spec.lossReason)
+        expect(outcome.lossReason).toBe(spec.lossReason);
+      // Stopping contact follows the outcome; only the cases that name a
+      // follow-up expectation are checked.
+      const { followUp } = scenario.expected;
+      if (followUp)
+        expect(
+          dispositionStopsOutreach(outcome) ? 'stopped' : 'continues',
+        ).toBe(followUp);
+      // A live close never leaves a farewell or a follow-up behind.
+      if (outcome.kind === 'close') expect(outcome.live).toBe(true);
+    },
+  );
 
   it.each(
     INBOX_AGENT_GOLDEN_CASES.filter((item) => item.flow).map(

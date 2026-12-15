@@ -17,7 +17,8 @@ export const LEADFLOW_OUTREACH_STOPPED_METADATA_KEY =
 export type LeadFlowOutreachStopSource =
   | 'handoff'
   | 'close_proposed'
-  | 'refusal_recognized';
+  | 'refusal_recognized'
+  | 'disposition';
 
 export interface LeadFlowOutreachStoppedState {
   at: string;
@@ -81,9 +82,12 @@ export function clearLeadFlowOutreachStopped(
 export function resolveLeadFlowOutreachStop(input: {
   handoff: boolean;
   closeReason: string | null | undefined;
+  /** The agent's disposition ended the conversation or the pursuit (§8A.3). */
+  disposition?: boolean;
 }): LeadFlowOutreachStopSource | null {
   if (input.handoff) return 'handoff';
   if (input.closeReason) return 'close_proposed';
+  if (input.disposition) return 'disposition';
   return null;
 }
 

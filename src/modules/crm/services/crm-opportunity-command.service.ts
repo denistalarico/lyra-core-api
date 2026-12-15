@@ -1318,31 +1318,11 @@ export class CrmOpportunityCommandService {
       return;
     }
 
-    const companyScope = {
-      tenantId,
-      workspaceId,
-      agencyClientId: conversation.agencyClientId ?? IsNull(),
-      companyContextId: conversation.companyContextId ?? IsNull(),
-      scopeKind: conversation.scopeKind,
-    };
-    const candidates = await manager.getRepository(CrmOpportunityEntity).find({
-      where: {
-        ...companyScope,
-        inboxConversationId: conversationId,
-        status: 'open',
-        deletedAt: IsNull(),
-      },
-      take: 2,
-    });
-    if (candidates.length !== 1 || candidates[0].autonomyMode !== 'automatic') {
-      return;
-    }
-    const opportunity = candidates[0];
-    if (await hasProtectedLeadCommitment(manager, conversation)) return;
-    const control = await manager
-      .getRepository(InboxAutonomyControlEntity)
-      .findOneBy(companyScope);
-    if (control?.crmEnabled === false) return;
+    const opportunity = await this.findAutomaticClosureCandidate(
+      manager,
+      conversation,
+    );
+    if (!opportunity) return;
 
     try {
       await this.applyStatusWithinTransaction(
@@ -1365,10 +1345,114 @@ export class CrmOpportunityCommandService {
     } catch (error) {
       // A stage, policy or version conflict leaves the card for human review.
       if (
-        !(error instanceof ConflictException || error instanceof NotFoundException)
+        !(
+          error instanceof ConflictException ||
+          error instanceof NotFoundException
+        )
       ) {
         throw error;
       }
+    }
+  }
+
+  /**
+   * The card the server may close on its own for this conversation: exactly one
+   * open card in automatic mode, with no handoff or future commitment (§11.3),
+   * in a company that has the CRM automation on. Anything else is left to a
+   * person.
+   */
+  private async findAutomaticClosureCandidate(
+    manager: EntityManager,
+    conversation: InboxConversationEntity,
+  ): Promise<CrmOpportunityEntity | null> {
+    const { tenantId, workspaceId, id: conversationId } = conversation;
+    const companyScope = {
+      tenantId,
+      workspaceId,
+      agencyClientId: conversation.agencyClientId ?? IsNull(),
+      companyContextId: conversation.companyContextId ?? IsNull(),
+      scopeKind: conversation.scopeKind,
+    };
+    const candidates = await manager.getRepository(CrmOpportunityEntity).find({
+      where: {
+        ...companyScope,
+        inboxConversationId: conversationId,
+        status: 'open',
+        deletedAt: IsNull(),
+      },
+      take: 2,
+    });
+    if (candidates.length !== 1 || candidates[0].autonomyMode !== 'automatic') {
+      return null;
+    }
+    const opportunity = candidates[0];
+    if (await hasProtectedLeadCommitment(manager, conversation)) return null;
+    const control = await manager
+      .getRepository(InboxAutonomyControlEntity)
+      .findOneBy(companyScope);
+    if (control?.crmEnabled === false) return null;
+    return opportunity;
+  }
+
+  /**
+   * The agent ended the conversation on a disposition the server verified
+   * (§8A.3): marks the card lost with a catalog reason and a note that names
+   * the agent and quotes the message that justified it. The caller checked the
+   * evidence and the confidence; this only applies the guards of the card.
+   * Returns whether the card was marked, so the audit says what really happened.
+   */
+  async recordAgentDispositionLossWithinTransaction(
+    manager: EntityManager,
+    conversation: InboxConversationEntity,
+    input: {
+      messageId: string;
+      reason: string;
+      note: string;
+      decisionId: string;
+      disposition: string;
+    },
+  ): Promise<boolean> {
+    const opportunity = await this.findAutomaticClosureCandidate(
+      manager,
+      conversation,
+    );
+    if (!opportunity) return false;
+    try {
+      await this.applyStatusWithinTransaction(
+        manager,
+        {
+          tenantId: conversation.tenantId,
+          workspaceId: conversation.workspaceId,
+        },
+        opportunity.id,
+        'lost',
+        input.reason,
+        {
+          actor: { type: 'system' },
+          expectedVersion: opportunity.rowVersion,
+          idempotencyKey: `inbox:agent-disposition:${input.decisionId}`,
+          causationId: input.messageId,
+          reason: 'automatic_stage_advance',
+          metadata: {
+            disposition: input.disposition,
+            closedBy: 'agent',
+            decisionId: input.decisionId,
+            evidenceMessageId: input.messageId,
+          },
+        },
+        input.note,
+        true,
+      );
+      return true;
+    } catch (error) {
+      // A stage, policy or version conflict leaves the card for human review.
+      if (
+        error instanceof ConflictException ||
+        error instanceof NotFoundException
+      ) {
+        return false;
+      }
+      throw error;
     }
   }
 
@@ -1451,7 +1535,7 @@ export class CrmOpportunityCommandService {
       this.applyLoss(
         opportunity,
         lostReason,
-        previousStatus === 'lost' ? lostNote : lostNote ?? null,
+        previousStatus === 'lost' ? lostNote : (lostNote ?? null),
       );
     } else if (lostReason !== undefined) {
       opportunity.lostReason = lostReason;

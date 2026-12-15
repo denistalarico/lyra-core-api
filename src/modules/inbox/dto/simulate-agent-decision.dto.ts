@@ -95,6 +95,25 @@ export class SimulateAgentDecisionDto {
   @IsIn(AGENT_INTENTS, { each: true })
   scopeRedirected?: string[];
 
+  /**
+   * Turns in a row the simulated conversation already classified as
+   * `out_of_scope_topic` (the previous response's `disposition.outOfScopeStreak`):
+   * the second one in a row ends the conversation.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(5)
+  outOfScopeStreak?: number;
+
+  /**
+   * Previews what the agent would do under another close mode (§8A.3); without
+   * it the company-wide mode applies. Affects only this simulation.
+   */
+  @IsOptional()
+  @IsIn(['off', 'shadow', 'live'])
+  dispositionMode?: 'off' | 'shadow' | 'live';
+
   /** Compile and return the prompt without calling the model (no cost). */
   @IsOptional()
   @IsBoolean()

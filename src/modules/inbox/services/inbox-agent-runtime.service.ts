@@ -63,6 +63,17 @@ import { resolveFlowState } from '../../leadflow-agents/catalog/attendance-flow.
 import { readFormsAddonEnabled } from '../../forms/forms-addon.state';
 import { agentPromptProfileFrom } from '../runtime/agent-prompt-profile';
 import {
+  applyDispositionOutcome,
+  dispositionAudit,
+  dispositionLossNote,
+  dispositionStopsOutreach,
+  readDispositionState,
+  recordDispositionState,
+  resolveAgentDisposition,
+  resolveDispositionCloseMode,
+  type DispositionOutcome,
+} from '../runtime/agent-disposition';
+import {
   applyScopeOutcome,
   forceScopeHandoff,
   readScopeRedirects,
@@ -269,6 +280,28 @@ export function orderContextMessages(messages: InboxMessageEntity[]) {
     if (leftSequence === null && rightSequence !== null) return 1;
     return left.id.localeCompare(right.id);
   });
+}
+
+type DispositionApplied = {
+  closure: 'lost' | 'resolved';
+  lossReason: string;
+  opportunityMarked: boolean;
+};
+
+/** Ends the conversation: no more AI, and a new message opens a fresh cycle. */
+function closeConversationRecord(
+  conversation: InboxConversationEntity,
+  status: 'closed' | 'resolved',
+  reason: string,
+  occurredAt: Date,
+): void {
+  conversation.status = status;
+  conversation.closedAt = occurredAt;
+  conversation.ownershipState = 'closed';
+  conversation.ownershipChangedAt = occurredAt;
+  conversation.ownershipReason = reason;
+  conversation.ownershipVersion += 1;
+  conversation.aiEnabled = false;
 }
 
 export function projectConversationEvidence(
@@ -928,6 +961,37 @@ export class InboxAgentRuntimeService {
         );
       const scopeRedirectedIntent =
         scopeOutcome.kind === 'in_scope' ? null : scopeOutcome.intent;
+      // How the conversation ends (§8A.3). A subject the scope already
+      // redirected is not also a disposition, and a refusal the agent has to
+      // judge (D25) keeps its own verdict.
+      const lastInboundMessage = [...messageProjection]
+        .reverse()
+        .find((message) => message.direction === 'inbound');
+      const lastOutboundMessage = [...messageProjection]
+        .reverse()
+        .find((message) => message.direction === 'outbound');
+      const dispositionMode = resolveDispositionCloseMode(
+        this.config.dispositionCloseMode,
+      );
+      const dispositionOutcome: DispositionOutcome =
+        scopeOutcome.kind === 'in_scope' && !scopeForced
+          ? resolveAgentDisposition(proposal, {
+              mode: dispositionMode,
+              sells: roleAllows.has('close'),
+              latestInboundRef: lastInboundMessage?.evidenceRef ?? null,
+              latestInboundText: lastInboundMessage?.content ?? '',
+              previousOutboundAsked:
+                lastOutboundMessage?.content.includes('?') ?? false,
+              outOfScopeStreak: readDispositionState(conversation.metadata)
+                .outOfScopeStreak,
+              refusalReviewPending: Boolean(pendingStop?.awaitingAgent),
+            })
+          : {
+              kind: 'none',
+              disposition: proposal.disposition ?? null,
+              reason: 'scope',
+            };
+      proposal = applyDispositionOutcome(proposal, dispositionOutcome);
       const actionPlan = await this.actionPlanner.plan({
         tenantId: batch.tenantId,
         workspaceId: batch.workspaceId,
@@ -1102,6 +1166,13 @@ export class InboxAgentRuntimeService {
             proposal,
             decisionId,
             reviewedRefusalMessageId,
+            dispositionStopsOutreach(dispositionOutcome),
+          );
+          lockedConversation.metadata = recordDispositionState(
+            lockedConversation.metadata,
+            proposal,
+            dispositionOutcome,
+            decisionId,
           );
         }
         const refusalConfirmed = refusalReview === 'confirmed';
@@ -1114,66 +1185,90 @@ export class InboxAgentRuntimeService {
             { sells: roleAllows.has('close') },
           );
         }
+        // The agent ended the conversation by itself and the company let it
+        // (live mode): the server closes it, as it does for a confirmed refusal.
+        // In shadow the close is only recorded.
+        let dispositionApplied: DispositionApplied | undefined;
+        if (
+          latestContext &&
+          !refusalReview &&
+          dispositionOutcome.kind === 'close' &&
+          dispositionOutcome.live
+        ) {
+          dispositionApplied = await this.closeByDisposition(
+            manager,
+            lockedConversation,
+            dispositionOutcome,
+            decisionId,
+          );
+        }
         await manager
           .getRepository(InboxConversationEntity)
           .save(lockedConversation);
         // The server has just closed the conversation: there is nothing left to
         // send, create or queue for review.
-        const policyActions = refusalConfirmed
-          ? []
-          : this.evaluateGovernedActions({
-              decisionId,
-              batch,
-              conversation: lockedConversation,
-              channel,
-              agentId: agent.id,
-              agentVersionId: version.id,
-              proposal,
-              actionPlan,
-              promptVersion: prompt.promptVersion,
-              modelVersion: providerResult.model,
-              companyContextPublished:
-                Boolean(settings?.companyContextPublishedVersion) &&
-                Boolean(settings?.companyContextPublishedHash),
-              companyContext: {
-                ...(settings?.companyContextPublished ?? {}),
-                operationalRules,
-              },
-              companyContextHash: settings?.companyContextPublishedHash ?? null,
-              latestContext,
-              latestInbound,
-              // The E.164 recipient check only applies to WhatsApp — Instagram and
-              // Messenger thread ids (`instagram:...`, `facebook_messenger:...`)
-              // are never phone numbers, so isAuthorized() would reject them by
-              // format alone. There is no equivalent recipient restriction for
-              // those channels, so they are simply not subject to this check.
-              recipientAllowed:
-                channel.type === 'whatsapp'
-                  ? (
-                      this.pilotOutboundPolicy ??
-                      new InboxPilotOutboundPolicyService()
-                    ).isAuthorized(lockedConversation.externalThreadId)
-                  : true,
-              humanRouteConfigured: Boolean(
-                channel.defaultAssignedUserId ||
-                (settings?.handoffOverrides &&
-                  Object.keys(settings.handoffOverrides).length) ||
-                (activeOwners.length === 1 && activeOwners[0].userId),
-              ),
-              opportunityDefaultsResolved: Boolean(
-                defaultPipeline &&
-                initialStage &&
-                !incompatibleActiveOpportunity,
-              ),
-              defaultPipelineId: defaultPipeline?.id ?? null,
-              initialStageId: initialStage?.id ?? null,
-              canonicalIdentityResolved: Boolean(
-                identityDigits &&
-                identityMatches.length <= 1 &&
-                identityMatches[0]?.status !== 'archived',
-              ),
-              activeOpportunityResolved: Boolean(opportunity),
-            });
+        const policyActions =
+          refusalConfirmed || dispositionApplied
+            ? []
+            : this.evaluateGovernedActions({
+                decisionId,
+                batch,
+                conversation: lockedConversation,
+                channel,
+                agentId: agent.id,
+                agentVersionId: version.id,
+                proposal,
+                actionPlan,
+                promptVersion: prompt.promptVersion,
+                modelVersion: providerResult.model,
+                companyContextPublished:
+                  Boolean(settings?.companyContextPublishedVersion) &&
+                  Boolean(settings?.companyContextPublishedHash),
+                companyContext: {
+                  ...(settings?.companyContextPublished ?? {}),
+                  operationalRules,
+                },
+                companyContextHash:
+                  settings?.companyContextPublishedHash ?? null,
+                latestContext,
+                latestInbound,
+                // The E.164 recipient check only applies to WhatsApp — Instagram and
+                // Messenger thread ids (`instagram:...`, `facebook_messenger:...`)
+                // are never phone numbers, so isAuthorized() would reject them by
+                // format alone. There is no equivalent recipient restriction for
+                // those channels, so they are simply not subject to this check.
+                recipientAllowed:
+                  channel.type === 'whatsapp'
+                    ? (
+                        this.pilotOutboundPolicy ??
+                        new InboxPilotOutboundPolicyService()
+                      ).isAuthorized(lockedConversation.externalThreadId)
+                    : true,
+                humanRouteConfigured: Boolean(
+                  channel.defaultAssignedUserId ||
+                  (settings?.handoffOverrides &&
+                    Object.keys(settings.handoffOverrides).length) ||
+                  (activeOwners.length === 1 && activeOwners[0].userId),
+                ),
+                opportunityDefaultsResolved: Boolean(
+                  defaultPipeline &&
+                  initialStage &&
+                  !incompatibleActiveOpportunity,
+                ),
+                defaultPipelineId: defaultPipeline?.id ?? null,
+                initialStageId: initialStage?.id ?? null,
+                canonicalIdentityResolved: Boolean(
+                  identityDigits &&
+                  identityMatches.length <= 1 &&
+                  identityMatches[0]?.status !== 'archived',
+                ),
+                activeOpportunityResolved: Boolean(opportunity),
+              });
+        const dispositionAuditRecord = dispositionAudit(
+          proposal,
+          dispositionOutcome,
+          dispositionApplied,
+        );
         const decision = await manager
           .getRepository(InboxAgentDecisionEntity)
           .save({
@@ -1202,6 +1297,9 @@ export class InboxAgentRuntimeService {
               automaticHandoffAllowed: this.config.autoHandoffEnabled,
               actions: policyActions,
               ...(refusalReview ? { refusalReview } : {}),
+              ...(dispositionAuditRecord
+                ? { disposition: dispositionAuditRecord }
+                : {}),
               ...(scopeRedirectedIntent
                 ? {
                     scope: {
@@ -1256,8 +1354,11 @@ export class InboxAgentRuntimeService {
             actionPlan,
             appliedActions: refusalConfirmed
               ? [{ type: 'close', value: proposal.close_reason }]
-              : [],
-            appliedAt: refusalConfirmed ? new Date() : null,
+              : dispositionApplied
+                ? [{ type: 'close', value: dispositionApplied.lossReason }]
+                : [],
+            appliedAt:
+              refusalConfirmed || dispositionApplied ? new Date() : null,
             reviewedBy: null,
             reviewedAt: null,
           });
@@ -1346,6 +1447,7 @@ export class InboxAgentRuntimeService {
     proposal: AgentDecisionV1,
     decisionId: string,
     reviewedRefusalMessageId: string | undefined,
+    dispositionStops = false,
   ): Promise<LeadFlowRefusalReview | null> {
     const pending = readLeadFlowOutreachStopped(conversation);
     const review = !pending?.awaitingAgent
@@ -1378,6 +1480,7 @@ export class InboxAgentRuntimeService {
     const source = resolveLeadFlowOutreachStop({
       handoff: proposal.handoff,
       closeReason: proposal.close_reason,
+      disposition: dispositionStops,
     });
     if (source) {
       // A refusal keeps its own evidence; only the verdict is added to it.
@@ -1414,15 +1517,8 @@ export class InboxAgentRuntimeService {
     { sells }: { sells: boolean },
   ): Promise<void> {
     const occurredAt = new Date();
-    const close = (status: 'closed' | 'resolved', reason: string) => {
-      conversation.status = status;
-      conversation.closedAt = occurredAt;
-      conversation.ownershipState = 'closed';
-      conversation.ownershipChangedAt = occurredAt;
-      conversation.ownershipReason = reason;
-      conversation.ownershipVersion += 1;
-      conversation.aiEnabled = false;
-    };
+    const close = (status: 'closed' | 'resolved', reason: string) =>
+      closeConversationRecord(conversation, status, reason, occurredAt);
     if (!sells) {
       close('resolved', 'resolved');
       return;
@@ -1475,6 +1571,81 @@ export class InboxAgentRuntimeService {
     conversation.qualificationStatus = 'disqualified';
     conversation.qualificationReason = reason;
     close('closed', reason);
+  }
+
+  /**
+   * The agent ended the conversation on a disposition (§8A.3) and the company
+   * runs in live mode. A role that does not sell, a lead with something on the
+   * agenda or already handed to a person, and an internal contact end as
+   * resolved and never lost (D20, §11.3). Otherwise the contact is disqualified
+   * with the catalog reason and the card is marked lost with a note that quotes
+   * the message that justified it. No farewell is sent: the conversation closes
+   * in the same transaction that would queue it, as for a confirmed refusal.
+   */
+  private async closeByDisposition(
+    manager: EntityManager,
+    conversation: InboxConversationEntity,
+    outcome: Extract<DispositionOutcome, { kind: 'close' }>,
+    decisionId: string,
+  ): Promise<DispositionApplied> {
+    const occurredAt = new Date();
+    const { lossReason } = outcome;
+    const protectedLead =
+      outcome.closure === 'lost' &&
+      (conversation.qualificationStatus === 'internal' ||
+        (await hasProtectedLeadCommitment(manager, conversation)));
+    if (outcome.closure === 'resolved' || protectedLead) {
+      closeConversationRecord(conversation, 'resolved', 'resolved', occurredAt);
+      return { closure: 'resolved', lossReason, opportunityMarked: false };
+    }
+    const messageId = outcome.evidenceRef.replace(/^message:/, '');
+    const message = await manager.getRepository(InboxMessageEntity).findOne({
+      where: {
+        id: messageId,
+        tenantId: conversation.tenantId,
+        workspaceId: conversation.workspaceId,
+        conversationId: conversation.id,
+        direction: 'inbound',
+      },
+    });
+    // The evidence was checked against the conversation before this point; a
+    // message that is gone now leaves nothing to quote, so nothing is lost.
+    if (!message) {
+      closeConversationRecord(conversation, 'resolved', 'resolved', occurredAt);
+      return { closure: 'resolved', lossReason, opportunityMarked: false };
+    }
+    let opportunityMarked = false;
+    if (this.config.autoCrmEnabled !== false) {
+      opportunityMarked =
+        (await this.opportunityCommands?.recordAgentDispositionLossWithinTransaction(
+          manager,
+          conversation,
+          {
+            messageId,
+            reason: lossReason,
+            note: dispositionLossNote({
+              lossReason,
+              excerpt: message.content,
+              messageId,
+            }),
+            decisionId,
+            disposition: outcome.disposition,
+          },
+        )) ?? false;
+    }
+    const previousStatus = conversation.qualificationStatus;
+    await recordQualificationTransition(manager, {
+      conversation,
+      previousStatus,
+      newStatus: 'disqualified',
+      reason: lossReason,
+      actor: { type: 'system' },
+      occurredAt,
+    });
+    conversation.qualificationStatus = 'disqualified';
+    conversation.qualificationReason = lossReason;
+    closeConversationRecord(conversation, 'closed', lossReason, occurredAt);
+    return { closure: 'lost', lossReason, opportunityMarked };
   }
 
   /**

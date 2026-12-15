@@ -397,6 +397,44 @@ describe('InboxProviderService', () => {
     },
   );
 
+  it('asks for the disposition as a closed list the model cannot extend', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { content: JSON.stringify(validDecision()) },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+      ),
+    );
+    await liveDecisionProvider().decide(decisionInput());
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    const schema = (
+      JSON.parse(init.body as string) as {
+        response_format: {
+          json_schema: {
+            schema: {
+              required: string[];
+              properties: { disposition: { enum: string[] } };
+            };
+          };
+        };
+      }
+    ).response_format.json_schema.schema;
+    expect(schema.required).toContain('disposition');
+    expect(schema.properties.disposition.enum).toEqual([
+      'continue',
+      'acknowledgement',
+      'done_success',
+      'declined',
+      'out_of_scope_topic',
+    ]);
+  });
+
   it('asks for the subject of the request as a closed list', async () => {
     const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(() =>
       Promise.resolve(

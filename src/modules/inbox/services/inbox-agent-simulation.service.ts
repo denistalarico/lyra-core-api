@@ -35,6 +35,13 @@ import {
 } from '../runtime/agent-scope';
 import { isAgentIntent } from '../../leadflow-agents/catalog/agent-scope.catalog';
 import {
+  applyDispositionOutcome,
+  dispositionAudit,
+  resolveAgentDisposition,
+  resolveDispositionCloseMode,
+  type DispositionOutcome,
+} from '../runtime/agent-disposition';
+import {
   ConversationPlaybookDecisionError,
   ConversationPlaybookStateService,
   knownFlowFieldsFrom,
@@ -400,6 +407,39 @@ export class InboxAgentSimulationService {
           ? { node_id: sentState.nodeId, transition: 'stay', branch_id: null }
           : null,
       );
+    // The same rules the live runtime applies (§8A.3), under the company-wide
+    // mode unless the request previews another one. The simulation keeps no
+    // conversation, so it only reports what would be closed, never closes.
+    const dispositionMode =
+      dto.dispositionMode ??
+      resolveDispositionCloseMode(process.env.LEADFLOW_DISPOSITION_CLOSE_MODE);
+    const lastLead = [...messages]
+      .reverse()
+      .find((message) => message.direction === 'inbound');
+    const lastAgent = [...messages]
+      .reverse()
+      .find((message) => message.direction === 'outbound');
+    const outOfScopeStreak = dto.outOfScopeStreak ?? 0;
+    const dispositionOutcome: DispositionOutcome = !decision
+      ? { kind: 'none', disposition: null, reason: 'unclassified' }
+      : scopeOutcome.kind === 'in_scope' && !scopeForced
+        ? resolveAgentDisposition(decision, {
+            mode: dispositionMode,
+            sells: roleAllows.has('close'),
+            latestInboundRef: lastLead?.evidenceRef ?? null,
+            latestInboundText: lastLead?.content ?? '',
+            previousOutboundAsked: lastAgent?.content.includes('?') ?? false,
+            outOfScopeStreak,
+            refusalReviewPending: false,
+          })
+        : {
+            kind: 'none',
+            disposition: decision.disposition ?? null,
+            reason: 'scope',
+          };
+    const dispositionModelReply = decision?.reply ?? null;
+    if (decision)
+      decision = applyDispositionOutcome(decision, dispositionOutcome);
     const actionPlan = decision
       ? await this.actionPlanner.plan({
           tenantId: ctx.tenantId,
@@ -467,6 +507,34 @@ export class InboxAgentSimulationService {
                   scopeOutcome.intent,
                 ]),
               ],
+      },
+      disposition: {
+        value: decision?.disposition ?? null,
+        mode: dispositionMode,
+        outcome: dispositionOutcome.kind,
+        ...(dispositionOutcome.kind === 'none'
+          ? { ignored: dispositionOutcome.reason }
+          : {}),
+        ...(dispositionOutcome.kind === 'close'
+          ? {
+              closure: dispositionOutcome.closure,
+              lossReason: dispositionOutcome.lossReason,
+              // In shadow nothing would be closed; the close is only recorded.
+              wouldClose: dispositionOutcome.live,
+            }
+          : {}),
+        audit: decision ? dispositionAudit(decision, dispositionOutcome) : null,
+        // The reply the model wrote, when the server dropped it.
+        ...(decision && dispositionModelReply !== decision.reply
+          ? { modelReply: dispositionModelReply }
+          : {}),
+        // Send this back as `outOfScopeStreak` to continue the conversation.
+        outOfScopeStreak:
+          dispositionOutcome.kind !== 'none' &&
+          dispositionOutcome.kind !== 'acknowledgement' &&
+          dispositionOutcome.disposition === 'out_of_scope_topic'
+            ? outOfScopeStreak + 1
+            : 0,
       },
       provider: result?.provider ?? null,
       model: result?.model ?? null,
