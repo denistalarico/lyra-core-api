@@ -1,7 +1,10 @@
+import { createHash } from 'node:crypto';
 import { Between, EntityManager, IsNull, Raw } from 'typeorm';
 import { ContactEntity } from '../../../contacts/entities/contact.entity';
 import { ContactMethodEntity } from '../../../contacts/entities/contact-method.entity';
+import { CrmOpportunityEntity } from '../../../crm/entities/crm-opportunity.entity';
 import { ContactRelationship } from '../../../leadflow-agents/catalog/contact-relationship.catalog';
+import { InboxChannelContactIdentityEntity } from '../../entities/inbox-channel-contact-identity.entity';
 import { InboxChannelEntity } from '../../entities/inbox-channel.entity';
 import { InboxConversationEntity } from '../../entities/inbox-conversation.entity';
 import { InboxMessageEntity } from '../../entities/inbox-message.entity';
@@ -15,6 +18,7 @@ import {
   type InboundSolicitationMatch,
 } from '../../services/inbound-solicitation.catalog';
 import { readInboundFilter } from '../../services/inbound-solicitation.state';
+import { resolveCanonicalIdentity } from '../../services/inbox-governed-action.worker';
 import { readAttributionObservation } from '../types/inbound-attribution-observation';
 import type { NormalizedInboundMessage } from '../types/normalized-inbound-message';
 
@@ -62,7 +66,7 @@ export async function screenInboundSolicitation(
 
   // The loop guard stays on with the filter off: it stops two bots talking.
   const match = conversation
-    ? (matchAutoAttendant(input.content) ??
+    ? ((await matchAttendant(manager, screen, conversation)) ??
       (await matchLoop(manager, screen, conversation)))
     : screen.filter?.enabled === false
       ? null
@@ -74,6 +78,26 @@ export async function screenInboundSolicitation(
         });
   if (!match) return null;
   return (await hasKnownRelationship(manager, screen)) ? null : match;
+}
+
+async function matchAttendant(
+  manager: EntityManager,
+  { input }: ScreenInput,
+  conversation: InboxConversationEntity,
+): Promise<InboundSolicitationMatch | null> {
+  const match = matchAutoAttendant(input.content);
+  if (!match) return null;
+  const openCard = await manager.getRepository(CrmOpportunityEntity).findOne({
+    select: { id: true },
+    where: {
+      tenantId: input.tenantId,
+      workspaceId: input.workspaceId,
+      inboxConversationId: conversation.id,
+      status: 'open',
+      deletedAt: IsNull(),
+    },
+  });
+  return openCard ? null : match;
 }
 
 async function matchLoop(
@@ -154,7 +178,10 @@ async function hasKnownRelationship(
     });
     if (human) return true;
     if (await isCustomer(manager, screen, conversation.contactId)) return true;
-  } else if (await isSavedContact(manager, input)) {
+  } else if (
+    (await hasChannelIdentity(manager, input)) ||
+    (await isSavedContact(manager, input))
+  ) {
     return true;
   }
   return isTrustedSender(manager, screen);
@@ -177,11 +204,35 @@ async function isCustomer(
   );
 }
 
+/** The sender was already linked to a contact on this channel. */
+async function hasChannelIdentity(
+  manager: EntityManager,
+  input: NormalizedInboundMessage,
+): Promise<boolean> {
+  let identity: string;
+  try {
+    identity = resolveCanonicalIdentity(
+      input.channelType,
+      input.externalThreadId,
+    ).identity;
+  } catch {
+    return false;
+  }
+  return Boolean(
+    await manager.getRepository(InboxChannelContactIdentityEntity).findOneBy({
+      tenantId: input.tenantId,
+      workspaceId: input.workspaceId,
+      channelId: input.channelId,
+      externalIdentityHash: createHash('sha256').update(identity).digest('hex'),
+    }),
+  );
+}
+
 /**
  * A contact the business already had before this message. Only asked for a new
  * thread: later on, a contact may be one this very conversation created.
  * Phones are compared by their last 8 digits, which survive the country code
- * and the Brazilian ninth digit. Messenger has no identifier to compare.
+ * and the Brazilian ninth digit. Messenger only has the channel identity above.
  */
 async function isSavedContact(
   manager: EntityManager,

@@ -24,6 +24,8 @@ export interface InboundFilterState {
   trustedAt?: string;
   trustedByUserId?: string | null;
   screeningAt?: string;
+  /** Whose filter screened the thread at ingestion; another agent does not judge. */
+  screeningAgentId?: string;
   unclearAt?: string;
 }
 
@@ -69,9 +71,11 @@ export function isInboundScreeningOpen(
 export function openInboundScreening(
   metadata: Record<string, unknown> | null | undefined,
   occurredAt: Date,
+  agentId?: string | null,
 ): Record<string, unknown> {
   return recordInboundFlag(metadata, {
     screeningAt: occurredAt.toISOString(),
+    ...(agentId ? { screeningAgentId: agentId } : {}),
   });
 }
 

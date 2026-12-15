@@ -4,6 +4,7 @@ import { LeadFlowAgentEntity } from '../../../leadflow-agents/entities/leadflow-
 import { LeadFlowAutomationStatus } from '../../../leadflow-automations/enums/leadflow-automation-status.enum';
 import { LeadFlowFollowupIdleDetectorService } from '../../../leadflow-automations/services/leadflow-followup-idle-detector.service';
 import { LeadFlowEventDeliveryEntity } from '../../../leadflow-events/entities';
+import { InboxChannelContactIdentityEntity } from '../../entities/inbox-channel-contact-identity.entity';
 import { InboxChannelEntity } from '../../entities/inbox-channel.entity';
 import { InboxConversationEntity } from '../../entities/inbox-conversation.entity';
 import { InboxConversationEventEntity } from '../../entities/inbox-conversation-event.entity';
@@ -108,7 +109,9 @@ function createHarness(
   chain.innerJoin.mockReturnValue(chain);
   chain.where.mockReturnValue(chain);
   chain.andWhere.mockReturnValue(chain);
+  const identityRepository = { findOneBy: jest.fn().mockResolvedValue(null) };
   const opportunityRepository = {
+    findOne: jest.fn().mockResolvedValue(null),
     createQueryBuilder: jest.fn().mockReturnThis(),
     setFindOptions: jest.fn().mockReturnThis(),
     setLock: jest.fn().mockReturnThis(),
@@ -146,6 +149,8 @@ function createHarness(
         };
       if (entity === InboxSettingsEntity) return settingsRepository;
       if (entity === LeadFlowAgentEntity) return agentRepository;
+      if (entity === InboxChannelContactIdentityEntity)
+        return identityRepository;
       if (entity === ContactEntity) return { createQueryBuilder: () => chain };
       if (entity === InboxMediaAssetEntity) return baseRepository;
       if (
@@ -167,6 +172,7 @@ function createHarness(
     manager,
     settingsRepository,
     agentRepository,
+    identityRepository,
     service: new InboundMessageIngestionService(
       dataSource as never,
       notification as never,
@@ -990,6 +996,84 @@ describe('InboundMessageIngestionService solicitation filter (§8B.3)', () => {
     });
     expect(result.conversation.metadata).not.toHaveProperty('inboundFilter');
     expect(harness.state.batches).toHaveLength(1);
+  });
+
+  it('keeps a flagged thread silent when the contact had asked to stop (F8A)', async () => {
+    const harness = createHarness();
+    await harness.service.ingest({ ...message('spam'), content: spam });
+    await harness.service.ingest({
+      ...message('stop'),
+      content: 'Não quero mais receber mensagens',
+    });
+
+    const result = await harness.service.ingest({
+      ...message('ad'),
+      content: 'Quero a promoção do anúncio',
+      metadata: { referralTrusted: true },
+    });
+
+    expect(result.conversation).toMatchObject({
+      qualificationStatus: 'non_lead',
+      ownershipState: 'paused',
+      aiEnabled: false,
+    });
+    expect(harness.state.batches).toHaveLength(0);
+  });
+
+  it('knows a sender already linked to a contact on the channel (F8A)', async () => {
+    const harness = createHarness();
+    harness.agentRepository.findOne.mockResolvedValue({
+      behaviorConfig: {
+        attendance: { inboundFilter: { expressions: ['Acme Leads'] } },
+      },
+    });
+    harness.identityRepository.findOneBy.mockResolvedValue({ id: 'linked' });
+
+    const result = await harness.service.ingest({
+      ...message('messenger'),
+      channelType: 'facebook_messenger',
+      externalThreadId: 'messenger:123456',
+      content: 'Sou cliente da Acme Leads, podem enviar a segunda via?',
+    });
+
+    expect(result.conversation.qualificationStatus).toBe('qualified');
+    expect(result.conversation.metadata).not.toHaveProperty('inboundFilter');
+  });
+
+  it("never applies another company's expressions (F8A)", async () => {
+    const harness = createHarness();
+    harness.agentRepository.findOne.mockResolvedValue({
+      id: 'agent',
+      agencyClientId: 'other-company',
+      behaviorConfig: {
+        attendance: { inboundFilter: { expressions: ['Acme Leads'] } },
+      },
+    });
+
+    const result = await harness.service.ingest({
+      ...message('other'),
+      content: 'Aqui é da Acme Leads, tudo bem?',
+    });
+
+    expect(result.conversation.qualificationStatus).toBe('qualified');
+    expect(result.conversation.metadata).not.toHaveProperty(
+      'inboundFilter.screeningAgentId',
+    );
+  });
+
+  it('does not silence a lead with a card who quotes a menu (F8A)', async () => {
+    const quote =
+      'No atendimento de vocês diz digite 1 para remarcar, mas não abre';
+    const harness = createHarness();
+    await harness.service.ingest(message('hello'));
+    harness.opportunityRepository.findOne.mockResolvedValue({ id: 'card' });
+
+    const result = await harness.service.ingest({
+      ...message('quote'),
+      content: quote,
+    });
+
+    expect(result.conversation.qualificationStatus).toBe('qualified');
   });
 
   it('applies the agent message filter to the deterministic rules (F8A)', async () => {

@@ -121,8 +121,6 @@ export function inboundHoldsBack(outcome: InboundClassification): boolean {
   return outcome.kind === 'unclear' && outcome.live;
 }
 
-const COMMERCIAL_ACTIONS = ['set_stage', 'set_service', 'close'];
-
 /** Applies the outcome to a validated decision. Shadow changes nothing. */
 export function applyInboundClassification(
   decision: AgentDecisionV1,
@@ -142,14 +140,11 @@ export function applyInboundClassification(
     close_reason: null,
     // Neither an end of the conversation nor, below, a subject to redirect.
     disposition: null,
-    proposed_actions: decision.proposed_actions.filter(
-      (action) => !COMMERCIAL_ACTIONS.includes(action.type),
-    ),
   };
-  if (!inboundSuppresses(outcome)) return held;
-  return {
+  // Unclear keeps the question and nothing else: no handoff, facts, subject or
+  // step of the flow. A flag does not even keep the question.
+  const silent: AgentDecisionV1 = {
     ...held,
-    reply: null,
     tags: [],
     handoff: false,
     handoff_reason: null,
@@ -159,6 +154,7 @@ export function applyInboundClassification(
     intent: null,
     proposed_actions: [],
   };
+  return inboundSuppresses(outcome) ? { ...silent, reply: null } : silent;
 }
 
 /** What goes into the decision's audit trail; only screened turns are kept. */

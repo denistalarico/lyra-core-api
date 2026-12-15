@@ -91,6 +91,7 @@ import { LEADFLOW_SOLICITATION_CATALOG_VERSION } from './inbound-solicitation.ca
 import {
   closeInboundScreening,
   isInboundScreeningOpen,
+  readInboundFilter,
   recordInboundFlag,
   recordInboundUnclear,
 } from './inbound-solicitation.state';
@@ -841,6 +842,9 @@ export class InboxAgentRuntimeService {
         sensitivity: inboundFilterSettings.sensitivity,
         screening:
           isInboundScreeningOpen(conversation) &&
+          // Another agent than the one that screened it has other settings.
+          (readInboundFilter(conversation)?.screeningAgentId ?? agent.id) ===
+            agent.id &&
           conversation.qualificationStatus === 'qualified' &&
           !activeOpportunityCandidate &&
           !messageProjection.some(
@@ -1001,7 +1005,11 @@ export class InboxAgentRuntimeService {
           }
         }
       } catch (error) {
-        await this.recordBatchFailure(batch, error);
+        await this.recordBatchFailure(
+          batch,
+          error,
+          conversation.ownershipVersion,
+        );
         return null;
       }
       if (!providerResult || !proposal) return null;
@@ -1216,18 +1224,58 @@ export class InboxAgentRuntimeService {
                 reason: 'stale_context',
               }
             : inboundOutcome;
+        // A card or a person may have shown up while the model was deciding. The
+        // decision was already stripped, so it is redone with every rule.
         if (
-          latestContext &&
-          inboundContext.screening &&
-          isInboundScreeningOpen(lockedConversation)
-        ) {
-          await this.recordInboundClassification(
+          (inboundSuppresses(classification) ||
+            inboundHoldsBack(classification)) &&
+          (await this.lostInboundScreening(
             manager,
             lockedConversation,
-            classification,
-          );
+            conversation.contactId,
+          ))
+        ) {
+          if (isInboundScreeningOpen(lockedConversation)) {
+            lockedConversation.metadata = closeInboundScreening(
+              lockedConversation.metadata,
+            );
+            await manager
+              .getRepository(InboxConversationEntity)
+              .save(lockedConversation);
+          }
+          lockedBatch.status = 'pending';
+          lockedBatch.dueAt = new Date();
+          lockedBatch.claimedAt = null;
+          lockedBatch.claimedBy = null;
+          lockedBatch.errorCode = 'inbound_screening_changed';
+          // Not a failed attempt: it must still be claimable.
+          lockedBatch.attemptCount = Math.max(0, lockedBatch.attemptCount - 1);
+          await manager
+            .getRepository(InboxProcessingBatchEntity)
+            .save(lockedBatch);
+          return null;
         }
-        if (conversationPlaybook && !suppressed) {
+        if (latestContext && isInboundScreeningOpen(lockedConversation)) {
+          // Outside `live`, one turn ends the screening whatever the verdict
+          // was, so shadow changes nothing that depends on it. Turning the
+          // filter off, or losing eligibility, also lifts the follow-up hold.
+          if (
+            !inboundContext.screening ||
+            !inboundContext.enabled ||
+            inboundContext.mode !== 'live'
+          ) {
+            lockedConversation.metadata = closeInboundScreening(
+              lockedConversation.metadata,
+            );
+          } else {
+            await this.recordInboundClassification(
+              manager,
+              lockedConversation,
+              classification,
+            );
+          }
+        }
+        if (conversationPlaybook && !suppressed && !holdsBack) {
           const nextProgress = progressReader.apply({
             previous: progressReader.read(lockedConversation.metadata),
             playbook: conversationPlaybook,
@@ -1585,6 +1633,44 @@ export class InboxAgentRuntimeService {
         'processing_finished',
       );
     }
+  }
+
+  private async lostInboundScreening(
+    manager: EntityManager,
+    conversation: InboxConversationEntity,
+    contactIdBefore: string | null,
+  ): Promise<boolean> {
+    if (
+      !isInboundScreeningOpen(conversation) ||
+      conversation.qualificationStatus !== 'qualified' ||
+      conversation.contactId !== contactIdBefore
+    ) {
+      return true;
+    }
+    const scope = {
+      tenantId: conversation.tenantId,
+      workspaceId: conversation.workspaceId,
+    };
+    const card = await manager.getRepository(CrmOpportunityEntity).findOne({
+      select: { id: true },
+      where: {
+        ...scope,
+        inboxConversationId: conversation.id,
+        status: 'open',
+        deletedAt: IsNull(),
+      },
+    });
+    if (card) return true;
+    const person = await manager.getRepository(InboxMessageEntity).findOne({
+      select: { id: true },
+      where: (['user', 'external'] as const).map((senderType) => ({
+        ...scope,
+        conversationId: conversation.id,
+        direction: 'outbound' as const,
+        senderType,
+      })),
+    });
+    return Boolean(person);
   }
 
   /**
@@ -2972,6 +3058,7 @@ export class InboxAgentRuntimeService {
   private async recordBatchFailure(
     batch: InboxProcessingBatchEntity,
     error: unknown,
+    ownershipVersion?: number,
   ) {
     const code = providerErrorCode(error);
     const retryable = error instanceof InboxProviderError && error.retryable;
@@ -3049,6 +3136,7 @@ export class InboxAgentRuntimeService {
         { tenantId: batch.tenantId, workspaceId: batch.workspaceId },
         batch.conversationId,
         `agent_decision_failed:${code}`,
+        ownershipVersion,
       );
     } catch (handoffError) {
       this.logger.error(

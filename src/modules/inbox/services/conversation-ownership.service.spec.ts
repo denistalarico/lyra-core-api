@@ -245,6 +245,42 @@ describe('ConversationOwnershipService manual AI activation', () => {
     expect(harness.events.save).not.toHaveBeenCalled();
   });
 
+  it('does not hand off a conversation that moved on since the turn began (F8A)', async () => {
+    const harness = activationHarness({
+      ownershipState: 'ai_active',
+      aiEnabled: true,
+      ownershipVersion: 4,
+    });
+
+    await harness.service.requestHandoffIfAiOwner(
+      { tenantId: 'tenant', workspaceId: 'workspace' },
+      'conversation-ai',
+      'agent_decision_failed:decision_provider_failed',
+      2,
+    );
+
+    expect(harness.saveConversation).not.toHaveBeenCalled();
+  });
+
+  it('ends the first-contact screening when a person takes part (F8A)', async () => {
+    const harness = activationHarness({
+      metadata: {
+        inboundFilter: {
+          screeningAt: '2026-12-15T10:00:00.000Z',
+          unclearAt: '2026-12-15T10:01:00.000Z',
+        },
+      },
+    });
+
+    const result = await harness.service.transition(
+      { tenantId: 'tenant', workspaceId: 'workspace', userId: 'user' },
+      'conversation-ai',
+      'return_ai',
+    );
+
+    expect(result.metadata).not.toHaveProperty('inboundFilter');
+  });
+
   it('treats an explicit human activation as qualification for a legacy conversation', async () => {
     const harness = activationHarness();
 

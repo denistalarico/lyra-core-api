@@ -37,6 +37,7 @@ import {
   classifySmsKeyword,
   clearLeadFlowOutboundOptOut,
   isExplicitLeadFlowCommercialRefusal,
+  hasLeadFlowOutboundOptOut,
   isExplicitLeadFlowOptOut,
   LEADFLOW_COMMERCIAL_REFUSAL_REASON,
   recordLeadFlowOutboundOptOut,
@@ -244,7 +245,9 @@ export class InboundMessageIngestionService {
       const releasedByReferral =
         alreadyFiltered &&
         hasAdReferral(input) &&
-        channelQualification.status === 'qualified';
+        channelQualification.status === 'qualified' &&
+        !explicitOptOut &&
+        !hasLeadFlowOutboundOptOut(conversation);
       if (releasedByReferral) {
         alreadyFiltered = false;
         conversation!.metadata = closeInboundScreening(conversation!.metadata);
@@ -396,7 +399,9 @@ export class InboundMessageIngestionService {
             provider: input.provider ?? null,
             channelType: input.channelType,
             ...this.createConversationIdentityMetadata(input),
-            ...(opensScreening ? openInboundScreening({}, occurredAt) : {}),
+            ...(opensScreening
+              ? openInboundScreening({}, occurredAt, messageFilter?.agentId)
+              : {}),
           },
         });
         conversation = await manager
@@ -768,20 +773,37 @@ export class InboundMessageIngestionService {
     input: NormalizedInboundMessage,
     channel: InboxChannelEntity,
   ) {
-    const agent = channel.defaultAgentId
+    const candidate = channel.defaultAgentId
       ? await manager.getRepository(LeadFlowAgentEntity).findOne({
-          where: { id: channel.defaultAgentId, tenantId: input.tenantId },
+          where: {
+            id: channel.defaultAgentId,
+            tenantId: input.tenantId,
+            workspaceId: input.workspaceId,
+          },
         })
       : null;
+    // The channel binding does not check the company: without this, one
+    // company's expressions would silence another's contacts.
+    const agent =
+      candidate &&
+      (candidate.agencyClientId ?? null) === (channel.agencyClientId ?? null) &&
+      (!candidate.companyContextId ||
+        !channel.companyContextId ||
+        candidate.companyContextId === channel.companyContextId)
+        ? candidate
+        : null;
     const version = agent?.publishedVersionId
       ? await manager.getRepository(LeadFlowAgentVersionEntity).findOne({
           where: { id: agent.publishedVersionId, tenantId: input.tenantId },
         })
       : null;
-    return resolveInboundFilterSettings(
-      agentPromptProfileFrom({ snapshot: version?.snapshot, agent }).attendance
-        ?.inboundFilter,
-    );
+    return {
+      ...resolveInboundFilterSettings(
+        agentPromptProfileFrom({ snapshot: version?.snapshot, agent })
+          .attendance?.inboundFilter,
+      ),
+      agentId: agent?.id ?? null,
+    };
   }
 
   /**

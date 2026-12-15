@@ -120,7 +120,28 @@ describe('inbound classification (§8B.3, layer 2)', () => {
       follow_text: null,
       close_reason: null,
       disposition: null,
-      proposed_actions: [{ type: 'add_tag' }],
+      proposed_actions: [],
+    });
+  });
+
+  it('hands nothing off and moves no flow for an unclear sender', () => {
+    const value = decision({
+      inbound_kind: 'unclear',
+      handoff: true,
+      handoff_reason: 'quer comprar',
+    });
+    const held = applyInboundClassification(
+      value,
+      resolveInboundClassification(value, context),
+    );
+
+    expect(held).toMatchObject({
+      reply: value.reply,
+      handoff: false,
+      handoff_reason: null,
+      flow: null,
+      intent: null,
+      proposed_actions: [],
     });
   });
 

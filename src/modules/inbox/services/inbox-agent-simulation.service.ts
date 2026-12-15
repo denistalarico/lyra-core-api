@@ -508,7 +508,8 @@ export class InboxAgentSimulationService {
       decision &&
       attendanceFlow &&
       playbook &&
-      !inboundSuppresses(inboundOutcome)
+      !inboundSuppresses(inboundOutcome) &&
+      !inboundHoldsBack(inboundOutcome)
         ? this.playbookState.apply({
             previous,
             playbook,

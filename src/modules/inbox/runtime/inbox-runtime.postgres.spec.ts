@@ -342,7 +342,11 @@ run('Inbox Runtime PostgreSQL concurrency', () => {
   });
 
   describe('model message filter on a first contact (F8A)', () => {
-    async function screen(mode: 'shadow' | 'live', inboundKind: string) {
+    async function screen(
+      mode: 'shadow' | 'live',
+      inboundKind: string,
+      whileDeciding?: (conversationId: string) => Promise<unknown>,
+    ) {
       const conversationId = await insertConversation(
         tenantId,
         workspaceId,
@@ -373,16 +377,19 @@ run('Inbox Runtime PostgreSQL concurrency', () => {
         {} as never,
         {
           supportsMultimodal: () => true,
-          decide: jest.fn().mockResolvedValue({
-            decision: {
-              ...validDecision,
-              inbound_kind: inboundKind,
-              evidence_refs: [`message:${messageId}`],
-            },
-            provider: 'fake',
-            model: 'fake',
-            usage: {},
-            latencyMs: 1,
+          decide: jest.fn().mockImplementation(async () => {
+            await whileDeciding?.(conversationId);
+            return {
+              decision: {
+                ...validDecision,
+                inbound_kind: inboundKind,
+                evidence_refs: [`message:${messageId}`],
+              },
+              provider: 'fake',
+              model: 'fake',
+              usage: {},
+              latencyMs: 1,
+            };
           }),
         } as never,
         {
@@ -419,10 +426,16 @@ run('Inbox Runtime PostgreSQL concurrency', () => {
         `SELECT proposal,policy_result FROM inbox_agent_decisions WHERE batch_id=$1`,
         [batchId],
       );
-      const actions = decision.policy_result.actions.map(
-        (action) => action.actionType,
+      const [batch] = await AgencyDataSource.query<
+        Array<{ status: string; attempt_count: number; error_code: string }>
+      >(
+        `SELECT status,attempt_count,error_code FROM inbox_processing_batches WHERE id=$1`,
+        [batchId],
       );
-      return { conversation, decision, actions, messageId };
+      const actions =
+        decision?.policy_result.actions.map((action) => action.actionType) ??
+        [];
+      return { conversation, decision, actions, messageId, batch };
     }
 
     it('live: flags the conversation and drops the whole decision', async () => {
@@ -469,6 +482,35 @@ run('Inbox Runtime PostgreSQL concurrency', () => {
         outcome: 'flag',
         shadow: true,
       });
+    });
+
+    it('live: redoes the turn when a person replies while the model decides', async () => {
+      const { conversation, decision, batch } = await screen(
+        'live',
+        'marketing',
+        (conversationId) =>
+          AgencyDataSource.query(
+            `INSERT INTO inbox_messages (id,tenant_id,workspace_id,conversation_id,direction,sender_type,content,status,occurred_at) VALUES ($1,$2,$3,$4,'outbound','user','fixture','sent',now())`,
+            [randomUUID(), tenantId, workspaceId, conversationId],
+          ),
+      );
+
+      expect(conversation).toMatchObject({
+        qualification_status: 'qualified',
+        ownership_state: 'ai_active',
+      });
+      expect(conversation.metadata).not.toHaveProperty('inboundFilter');
+      expect(decision).toBeUndefined();
+      expect(batch).toEqual({
+        status: 'pending',
+        attempt_count: 0,
+        error_code: 'inbound_screening_changed',
+      });
+    });
+
+    it('shadow: one turn ends the screening, unclear included', async () => {
+      const { conversation } = await screen('shadow', 'unclear');
+      expect(conversation.metadata).not.toHaveProperty('inboundFilter');
     });
 
     it('live unclear: asks, opens no card and holds the follow-up', async () => {

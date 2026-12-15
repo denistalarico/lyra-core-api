@@ -33,6 +33,8 @@ import { extendInboxDebounce } from './inbox-debounce';
 import {
   isInboundFiltered,
   readInboundFilter,
+  closeInboundScreening,
+  isInboundScreeningOpen,
   trustInboundSender,
 } from './inbound-solicitation.state';
 import { InboxMessageEntity } from '../entities/inbox-message.entity';
@@ -270,6 +272,7 @@ export class ConversationOwnershipService {
     ctx: RequestContext,
     conversationId: string,
     reason: string,
+    expectedOwnershipVersion?: number,
   ): Promise<InboxConversationEntity> {
     return this.transition(
       ctx,
@@ -277,6 +280,7 @@ export class ConversationOwnershipService {
       'request_handoff',
       reason,
       'ai_active',
+      expectedOwnershipVersion,
     );
   }
 
@@ -286,6 +290,7 @@ export class ConversationOwnershipService {
     action: ConversationOwnershipAction,
     reason?: string,
     expectedOwnershipState?: InboxConversationOwnershipState,
+    expectedOwnershipVersion?: number,
   ) {
     if (!ctx.workspaceId)
       throw new BadRequestException('Workspace context is required.');
@@ -314,8 +319,10 @@ export class ConversationOwnershipService {
       await this.assertManagedContext(manager, ctx, conversation);
 
       if (
-        expectedOwnershipState &&
-        conversation.ownershipState !== expectedOwnershipState
+        (expectedOwnershipState &&
+          conversation.ownershipState !== expectedOwnershipState) ||
+        (expectedOwnershipVersion !== undefined &&
+          conversation.ownershipVersion !== expectedOwnershipVersion)
       ) {
         return {
           conversation,
@@ -373,6 +380,15 @@ export class ConversationOwnershipService {
           conversation.metadata,
           ctx.userId ?? null,
         );
+      }
+
+      // A person took part: it is no longer an unknown first contact, and a
+      // follow-up held by an "unclear" verdict is released.
+      if (
+        (action === 'assume' || action === 'return_ai') &&
+        isInboundScreeningOpen(conversation)
+      ) {
+        conversation.metadata = closeInboundScreening(conversation.metadata);
       }
 
       // A human activation is an explicit qualification signal. This also
