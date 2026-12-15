@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { readBusinessContextValue } from '../../leadflow-settings/catalog/business-mode-fields.catalog';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, IsNull, Raw } from 'typeorm';
 import { RequestContext } from '../../../common/context/request-context.interface';
@@ -1160,9 +1161,10 @@ export class CrmStageTransitionPolicyService {
       )?.at;
     }
     if (field.startsWith('businessContext.')) {
-      return opportunity.businessContext?.[
-        field.slice('businessContext.'.length)
-      ];
+      return readBusinessContextValue(
+        opportunity.businessContext,
+        field.slice('businessContext.'.length),
+      );
     }
     return (opportunity as unknown as Record<string, unknown>)[field];
   }

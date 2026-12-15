@@ -86,6 +86,11 @@ export interface CrmOpportunityFieldSpec {
    * shared by every mode and none of them defines qualification on its own.
    */
   essential: boolean;
+  /**
+   * Keys the same fact used to be stored under. Read through
+   * `readBusinessContextValue`; never written.
+   */
+  aliases?: readonly string[];
 }
 
 /** Prefix under which Business Mode qualification answers are stored. */
@@ -300,6 +305,15 @@ export function businessModeFieldSpecs(
     if (seen.has(key) || CORE_KEYS.has(key)) continue;
     seen.add(key);
 
+    const options = templateOptions(entry.options);
+    const aliases = Array.isArray(entry.aliases)
+      ? entry.aliases.filter(
+          (alias): alias is string =>
+            typeof alias === 'string' &&
+            CRM_BUSINESS_CONTEXT_KEY_PATTERN.test(alias),
+        )
+      : [];
+
     specs.push({
       key,
       label: rawLabel,
@@ -309,6 +323,8 @@ export function businessModeFieldSpecs(
       developerOnly: false,
       // The template marks which answers a qualified lead must have given.
       essential: entry.required === true,
+      ...(options ? { options } : {}),
+      ...(aliases.length ? { aliases } : {}),
     });
   }
 
@@ -318,9 +334,25 @@ export function businessModeFieldSpecs(
 function templateType(value: unknown): CrmOpportunityFieldType {
   if (value === 'textarea') return 'longText';
   if (value === 'number') return 'number';
-  if (value === 'date') return 'date';
-  if (value === 'select' || value === 'enum') return 'enum';
+  if (value === 'date' || value === 'datetime') return 'date';
+  if (value === 'select' || value === 'enum' || value === 'boolean')
+    return 'enum';
   return 'text';
+}
+
+function templateOptions(
+  value: unknown,
+): CrmOpportunityFieldOption[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const options = value.flatMap((item) => {
+    const option = item as Partial<CrmOpportunityFieldOption> | null;
+    return option &&
+      typeof option.value === 'string' &&
+      typeof option.label === 'string'
+      ? [{ value: option.value, label: option.label }]
+      : [];
+  });
+  return options.length ? options : undefined;
 }
 
 function field(

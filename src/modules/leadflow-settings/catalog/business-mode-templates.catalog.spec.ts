@@ -252,9 +252,12 @@ describe('Business Mode Óticas', () => {
       'segment.assemblyLeadTime',
       'segment.brands',
     ]);
+    // No other mode inherits the optical questions (each has its own, if any).
     for (const template of LEADFLOW_BUSINESS_MODE_TEMPLATES) {
       if (template.key === LeadFlowBusinessMode.OpticalStore) continue;
-      expect(segmentKeys(template)).toEqual([]);
+      expect(segmentKeys(template)).not.toEqual(
+        expect.arrayContaining(['segment.eyeExam']),
+      );
     }
   });
 });

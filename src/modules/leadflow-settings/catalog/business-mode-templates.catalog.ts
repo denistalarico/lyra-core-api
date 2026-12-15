@@ -1,6 +1,14 @@
 import { LeadFlowBusinessMode } from '../enums/leadflow-business-mode.enum';
 import { getContextDefaults } from './business-mode-context-defaults.catalog';
 import { getOperationsChatCatalog } from './business-mode-operations-chat.catalog';
+import {
+  BUSINESS_MODE_FIELD_CATALOG,
+  catalogPlaybookRules,
+  playbookKeyOf,
+  selectValueGuidance,
+  templateFieldCatalog,
+  templateQualificationFields,
+} from './business-mode-fields.catalog';
 import { LeadFlowSettingsStatus } from '../enums/leadflow-settings-status.enum';
 import { LeadFlowJsonObject } from '../types/leadflow-settings.types';
 import type {
@@ -355,6 +363,117 @@ const OPTICAL_SEGMENT_FIELDS = [
 ];
 
 /**
+ * Company data a niche needs so the agent answers without inventing it. All
+ * optional; the briefing may fill them. At most three are `basic` per mode (the
+ * screen keeps eight basic fields in all, five of them common).
+ */
+function segmentField(
+  key: string,
+  label: string,
+  visibility: 'basic' | 'advanced',
+  description?: string,
+  type: 'text' | 'textarea' = 'textarea',
+): LeadFlowJsonObject {
+  return {
+    key: `segment.${key}`,
+    label,
+    type,
+    required: false,
+    visibility,
+    source: visibility === 'basic' ? 'user' : 'briefing',
+    ...(description ? { description } : {}),
+    contextPath: `segment.${key}`,
+  };
+}
+
+const SEGMENT_FIELDS: Partial<
+  Record<LeadFlowBusinessMode, LeadFlowJsonObject[]>
+> = {
+  [LeadFlowBusinessMode.LocalServices]: [
+    segmentField(
+      'serviceArea',
+      'Cidades e bairros atendidos',
+      'basic',
+      'Um por linha. O agente só encerra um contato por estar fora da área se esta lista existir.',
+    ),
+    segmentField('visitFee', 'Taxa de visita ou deslocamento', 'advanced'),
+  ],
+  [LeadFlowBusinessMode.ClinicsEsthetics]: [
+    segmentField(
+      'insurancesAccepted',
+      'Convênios aceitos',
+      'basic',
+      'Deixe em branco se atendem só particular.',
+    ),
+    segmentField(
+      'firstVisitInfo',
+      'Como funciona a primeira consulta',
+      'basic',
+    ),
+  ],
+  [LeadFlowBusinessMode.RestaurantsFood]: [
+    segmentField(
+      'deliveryAreas',
+      'Áreas de entrega',
+      'basic',
+      'Bairros ou raio atendidos pela entrega.',
+    ),
+    segmentField('deliveryFee', 'Taxa de entrega', 'basic', undefined, 'text'),
+    segmentField('minimumOrder', 'Pedido mínimo', 'basic', undefined, 'text'),
+    segmentField('paymentMethods', 'Formas de pagamento', 'advanced'),
+    segmentField('orderCutoff', 'Horário limite para pedidos', 'advanced'),
+    segmentField(
+      'reservationPolicy',
+      'Política de reserva',
+      'advanced',
+      'Capacidade, tolerância de atraso, sinal e máximo de pessoas.',
+    ),
+    segmentField('menuLink', 'Link do cardápio', 'advanced', undefined, 'text'),
+  ],
+  [LeadFlowBusinessMode.EducationCourses]: [
+    segmentField(
+      'modalities',
+      'Modalidades',
+      'basic',
+      'Presencial, online, híbrido.',
+    ),
+    segmentField('shifts', 'Turnos', 'basic'),
+  ],
+  [LeadFlowBusinessMode.Automotive]: [
+    segmentField(
+      'condition',
+      'Novos, seminovos ou ambos',
+      'basic',
+      undefined,
+      'text',
+    ),
+    segmentField(
+      'financing',
+      'Financiamento',
+      'basic',
+      'Bancos, entrada mínima e prazos.',
+    ),
+  ],
+  [LeadFlowBusinessMode.EcommerceLight]: [
+    segmentField('shippingPolicy', 'Frete e prazos de entrega', 'basic'),
+    segmentField('returnPolicy', 'Trocas e devoluções', 'basic'),
+  ],
+  [LeadFlowBusinessMode.EventsTourism]: [
+    segmentField('cancellationPolicy', 'Política de cancelamento', 'basic'),
+  ],
+  [LeadFlowBusinessMode.FitnessWellness]: [
+    segmentField('modalities', 'Modalidades', 'basic'),
+    segmentField(
+      'trialClass',
+      'Aula experimental',
+      'basic',
+      'Como funciona e como agendar.',
+    ),
+  ],
+  [LeadFlowBusinessMode.OpticalStore]: OPTICAL_SEGMENT_FIELDS,
+};
+
+/**
  * How an optical store's agent treats a prescription, for every agent of the
  * mode. Values read from a prescription are never stored as facts: the team
  * checks them. An unreadable file is still a received prescription.
@@ -417,20 +536,6 @@ function stages(names: string[]) {
   };
 }
 
-function qualificationFields(fields: string[]): LeadFlowJsonObject[] {
-  return fields.map((label) => ({
-    key: label
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_|_$/g, ''),
-    label,
-    type: 'text',
-    required: true,
-  }));
-}
-
 function apps(keys: string[]): LeadFlowJsonObject[] {
   return keys.map((key) => ({
     key,
@@ -467,31 +572,20 @@ function prompt(system: string, user: string): LeadFlowJsonObject {
   };
 }
 
+/**
+ * Facts any mode may ask about. A mode opts in through `inheritsCommon` in the
+ * field catalog; what a mode already declares as its own field (the agency's
+ * budget and deadline, for instance) is claimed there by `playbookKey`, so it
+ * is not repeated here.
+ */
 const commonConversationFields: ConversationQualificationFieldRule[] = [
   fieldRule('lead_name', 'business_context.leadName'),
   fieldRule('company', 'business_context.company'),
   fieldRule('need', 'business_context.need'),
-  fieldRule('service_interest', 'business_context.projectType'),
   fieldRule('urgency', 'business_context.urgency'),
-  fieldRule('budget', 'business_context.budget'),
-  fieldRule('deadline', 'business_context.deadline'),
   fieldRule('objection', 'business_context.objection'),
   fieldRule('intent', 'business_context.intent'),
   fieldRule('cta_accepted', 'business_context.ctaAccepted', 'boolean'),
-];
-
-/**
- * Agency-only: a marketing agency qualifies by niche and ad history. They used
- * to sit in the common list, so a pizzeria's agent was offered "paid ads
- * experience" as a field to extract.
- */
-const agencyConversationFields: ConversationQualificationFieldRule[] = [
-  fieldRule('niche', 'business_context.leadNiche'),
-  fieldRule(
-    'paid_ads_experience',
-    'business_context.paidAdsExperience',
-    'boolean',
-  ),
 ];
 
 function fieldRule(
@@ -544,40 +638,42 @@ function ctasFor(key: LeadFlowBusinessMode): string[] {
 function conversationPlaybook(input: {
   key: LeadFlowBusinessMode;
   goals: string[];
-  fields: string[];
   recommendedApps: string[];
   guidance?: string[];
 }): ConversationPlaybook {
   const allowedCtas = ctasFor(input.key);
   const isAgency = input.key === LeadFlowBusinessMode.AgencyServices;
-  const sharedFields = isAgency
-    ? [...commonConversationFields, ...agencyConversationFields]
-    : commonConversationFields;
-  const catalogRules = qualificationFields(input.fields).map((item) => {
-    const key = String(item.key);
-    const known = sharedFields.find((rule) => key.includes(rule.key));
-    return {
-      key,
-      source: 'conversation' as const,
-      requiredFor: ['qualification'],
-      crmTarget: known?.crmTarget ?? `business_context.${key}`,
-      valueType: 'string' as const,
-      overwritePolicy: 'human_verified_wins' as const,
-    };
-  });
-  const rules: ConversationQualificationFieldRule[] = [...catalogRules];
-  for (const common of sharedFields) {
-    if (!rules.some((rule) => rule.key === common.key)) rules.push(common);
+  const fieldSet = BUSINESS_MODE_FIELD_CATALOG[input.key];
+  // What the model may extract: the mode's own fields first, then only the
+  // cross-mode facts the mode opted into.
+  const rules: ConversationQualificationFieldRule[] = [
+    ...catalogPlaybookRules(input.key),
+  ];
+  for (const key of fieldSet.inheritsCommon) {
+    const common = commonConversationFields.find((rule) => rule.key === key);
+    if (common && !rules.some((rule) => rule.key === common.key)) {
+      rules.push(common);
+    }
   }
   const ruleKeys = new Set(rules.map((rule) => rule.key));
   const declared = (keys: string[]) => keys.filter((key) => ruleKeys.has(key));
   const agencyCtaFields = ['lead_name', 'niche', 'paid_ads_experience'];
-  const essential = isAgency
-    ? agencyCtaFields
-    : catalogRules.slice(0, 2).map((rule) => rule.key);
+  // Declaration order in the catalog decides: the first qualification field is
+  // the minimum before the agent may pitch, the second completes the picture.
+  const qualificationKeys = fieldSet.fields
+    .filter(
+      (spec) =>
+        spec.agentExtractable && spec.requiredFor?.includes('qualification'),
+    )
+    .map(playbookKeyOf);
+  const essential = isAgency ? agencyCtaFields : qualificationKeys.slice(0, 2);
   const requiredContextFields = isAgency
     ? agencyCtaFields
     : essential.slice(0, 1);
+  const valueGuidance = selectValueGuidance(
+    input.key,
+    (input.guidance ?? []).join('\n'),
+  );
   return {
     version: 2,
     businessModeKey: input.key,
@@ -613,12 +709,18 @@ function conversationPlaybook(input: {
         objective: 'coletar somente os dados que mudam o proximo passo',
         entryCriteria: ['necessidade ou interesse identificavel'],
         essentialFields: essential,
-        optionalFields: ['urgency', 'budget', 'deadline', 'objection'],
+        optionalFields: declared([
+          'urgency',
+          'budget',
+          'deadline',
+          'objection',
+        ]),
         exitCriteria: ['contexto minimo para CTA'],
         allowedCtas,
         guidance: [
           'nao transforme a conversa em interrogatorio',
           'CTA pode ser apresentado antes de toda a qualificacao',
+          ...valueGuidance,
           ...(input.guidance ?? []),
         ],
       },
@@ -627,7 +729,7 @@ function conversationPlaybook(input: {
         objective: 'propor um proximo passo concreto e permitido',
         entryCriteria: ['contexto minimo para CTA'],
         essentialFields: [],
-        optionalFields: ['intent', 'cta_accepted'],
+        optionalFields: declared(['intent', 'cta_accepted']),
         exitCriteria: ['CTA aceito, recusado ou encaminhado'],
         allowedCtas,
         guidance: [
@@ -682,14 +784,13 @@ function template(input: {
   category: string;
   stageNames: string[];
   goals: string[];
-  fields: string[];
   promptSystem: string;
   promptUser: string;
   recommendedApps: string[];
   supportedIntegrations: string[];
-  segmentFields?: LeadFlowJsonObject[];
   guidance?: string[];
 }): LeadFlowBusinessModeTemplateCatalogItem {
+  const segmentFields = SEGMENT_FIELDS[input.key] ?? [];
   return {
     key: input.key,
     name: input.name,
@@ -706,12 +807,12 @@ function template(input: {
       secondary: input.goals.slice(1),
       measurementWindowDays: 30,
     },
-    qualificationFields: qualificationFields(input.fields),
+    qualificationFields: templateQualificationFields(input.key),
     agentPromptTemplate: prompt(input.promptSystem, input.promptUser),
-    clientPromptSchema: input.segmentFields?.length
+    clientPromptSchema: segmentFields.length
       ? {
           ...clientPromptSchema,
-          fields: [...clientPromptSchema.fields, ...input.segmentFields],
+          fields: [...clientPromptSchema.fields, ...segmentFields],
         }
       : clientPromptSchema,
     inboxRules: defaultInboxRules,
@@ -725,10 +826,10 @@ function template(input: {
       locale: 'pt-BR',
       initialRelease: true,
       contextDefaults: getContextDefaults(input.key),
+      fieldCatalog: templateFieldCatalog(input.key),
       conversationPlaybook: conversationPlaybook({
         key: input.key,
         goals: input.goals,
-        fields: input.fields,
         recommendedApps: input.recommendedApps,
         guidance: input.guidance,
       }) as unknown as LeadFlowJsonObject,
@@ -753,7 +854,6 @@ export const LEADFLOW_BUSINESS_MODE_TEMPLATES: LeadFlowBusinessModeTemplateCatal
         'Fechado',
       ],
       goals: ['agendar diagnostico', 'enviar proposta', 'capturar briefing'],
-      fields: ['Tipo de projeto', 'Orcamento estimado', 'Prazo desejado'],
       promptSystem:
         'Atue como consultor comercial, entenda o contexto do lead e conduza para um diagnostico objetivo.',
       promptUser:
@@ -775,7 +875,6 @@ export const LEADFLOW_BUSINESS_MODE_TEMPLATES: LeadFlowBusinessModeTemplateCatal
         'Concluido',
       ],
       goals: ['agendar atendimento', 'estimar servico', 'confirmar endereco'],
-      fields: ['Servico desejado', 'Bairro ou cidade', 'Janela de horario'],
       promptSystem:
         'Atue com objetividade, colete dados essenciais do servico e reduza friccao para agendamento.',
       promptUser:
@@ -797,11 +896,6 @@ export const LEADFLOW_BUSINESS_MODE_TEMPLATES: LeadFlowBusinessModeTemplateCatal
         'Conversao',
       ],
       goals: ['marcar avaliacao', 'entender procedimento', 'reduzir faltas'],
-      fields: [
-        'Procedimento de interesse',
-        'Objetivo do paciente',
-        'Disponibilidade',
-      ],
       promptSystem:
         'Atue com acolhimento e responsabilidade, sem diagnosticar ou prometer resultados clinicos.',
       promptUser:
@@ -823,11 +917,6 @@ export const LEADFLOW_BUSINESS_MODE_TEMPLATES: LeadFlowBusinessModeTemplateCatal
         'Finalizado',
       ],
       goals: ['confirmar reserva', 'capturar pedido', 'direcionar evento'],
-      fields: [
-        'Tipo de solicitacao',
-        'Data e horario',
-        'Quantidade de pessoas',
-      ],
       promptSystem:
         'Atue com rapidez e clareza para reservas, pedidos e duvidas sobre cardapio ou eventos.',
       promptUser:
@@ -853,7 +942,6 @@ export const LEADFLOW_BUSINESS_MODE_TEMPLATES: LeadFlowBusinessModeTemplateCatal
         'qualificar perfil',
         'capturar preferencia de imovel',
       ],
-      fields: ['Tipo de imovel', 'Faixa de investimento', 'Regiao desejada'],
       promptSystem:
         'Atue como assistente imobiliario consultivo, focando perfil, regiao, faixa e proximo passo.',
       promptUser:
@@ -875,7 +963,6 @@ export const LEADFLOW_BUSINESS_MODE_TEMPLATES: LeadFlowBusinessModeTemplateCatal
         'Matriculado',
       ],
       goals: ['indicar curso', 'agendar conversa', 'iniciar matricula'],
-      fields: ['Curso de interesse', 'Nivel atual', 'Objetivo de aprendizagem'],
       promptSystem:
         'Atue como consultor educacional, conectando objetivo do aluno ao programa mais adequado.',
       promptUser:
@@ -897,11 +984,6 @@ export const LEADFLOW_BUSINESS_MODE_TEMPLATES: LeadFlowBusinessModeTemplateCatal
         'Fechamento',
       ],
       goals: ['agendar visita', 'avaliar veiculo', 'simular proposta'],
-      fields: [
-        'Modelo ou servico',
-        'Ano ou faixa desejada',
-        'Forma de pagamento',
-      ],
       promptSystem:
         'Atue como consultor automotivo objetivo, coletando dados de veiculo, perfil e intencao.',
       promptUser:
@@ -923,11 +1005,6 @@ export const LEADFLOW_BUSINESS_MODE_TEMPLATES: LeadFlowBusinessModeTemplateCatal
         'Compra',
       ],
       goals: ['reservar produto', 'direcionar loja', 'capturar preferencia'],
-      fields: [
-        'Produto desejado',
-        'Unidade ou cidade',
-        'Preferencia de retirada',
-      ],
       promptSystem:
         'Atue como vendedor de loja, confirmando interesse, disponibilidade e melhor canal de compra.',
       promptUser:
@@ -953,11 +1030,6 @@ export const LEADFLOW_BUSINESS_MODE_TEMPLATES: LeadFlowBusinessModeTemplateCatal
         'responder duvida de produto',
         'iniciar pedido',
       ],
-      fields: [
-        'Produto de interesse',
-        'Duvida principal',
-        'Preferencia de entrega',
-      ],
       promptSystem:
         'Atue como assistente de compra digital, removendo duvidas e conduzindo para pedido.',
       promptUser:
@@ -979,7 +1051,6 @@ export const LEADFLOW_BUSINESS_MODE_TEMPLATES: LeadFlowBusinessModeTemplateCatal
         'Confirmado',
       ],
       goals: ['enviar cotacao', 'confirmar reserva', 'capturar datas'],
-      fields: ['Tipo de experiencia', 'Data desejada', 'Numero de pessoas'],
       promptSystem:
         'Atue como consultor de experiencias, equilibrando encantamento, logistica e viabilidade.',
       promptUser:
@@ -1005,7 +1076,6 @@ export const LEADFLOW_BUSINESS_MODE_TEMPLATES: LeadFlowBusinessModeTemplateCatal
         'identificar area',
         'solicitar documentos basicos',
       ],
-      fields: ['Area do atendimento', 'Prazo ou urgencia', 'Resumo do caso'],
       promptSystem:
         'Atue como triagem profissional, sem oferecer aconselhamento juridico, fiscal ou promessas.',
       promptUser:
@@ -1030,11 +1100,6 @@ export const LEADFLOW_BUSINESS_MODE_TEMPLATES: LeadFlowBusinessModeTemplateCatal
         'agendar aula experimental',
         'indicar plano',
         'capturar objetivo',
-      ],
-      fields: [
-        'Objetivo principal',
-        'Nivel atual',
-        'Disponibilidade de horarios',
       ],
       promptSystem:
         'Atue como consultor de bem-estar motivador, sem prescrever treino ou dieta individualizada.',
@@ -1061,19 +1126,12 @@ export const LEADFLOW_BUSINESS_MODE_TEMPLATES: LeadFlowBusinessModeTemplateCatal
         'agendar exame de vista',
         'receber a receita',
       ],
-      fields: [
-        'Necessidade',
-        'Situacao da receita',
-        'Tipo de lente',
-        'Preferencia de armacao',
-      ],
       promptSystem:
         'Atue como consultor optico: entenda a necessidade, receba a receita e encaminhe um orcamento conferido pela equipe. Nao diagnostique, nao indique grau, nao substitua o exame e nao trate a receita como parecer clinico.',
       promptUser:
         'Identifique se e oculos de grau, solar, lentes de contato, exame ou ajuste/conserto; peca a receita (foto, PDF ou formulario, se houver); colete preferencias de armacao e lente.',
       recommendedApps: ['whatsapp', 'forms', 'appointments', 'contacts'],
       supportedIntegrations: ['whatsapp', 'webchat'],
-      segmentFields: OPTICAL_SEGMENT_FIELDS,
       guidance: OPTICAL_GUIDANCE,
     }),
   ];

@@ -5,6 +5,7 @@ import { InboxMessageEntity } from '../../../inbox/entities/inbox-message.entity
 import { hasBasicContactData } from '../../../contacts/contact-basic-data';
 import type { CrmOpportunityEntity } from '../../entities/crm-opportunity.entity';
 import { CrmStageEntity } from '../../entities/crm-stage.entity';
+import { readBusinessContextValue } from '../../../leadflow-settings/catalog/business-mode-fields.catalog';
 import { CrmOpportunityFieldCatalogService } from '../../services/crm-opportunity-field-catalog.service';
 import {
   LeadScoreFeatureKey,
@@ -211,9 +212,10 @@ export class LeadScoreFeatureLoaderService {
 /** Mirrors how transition policies address opportunity fields. */
 function readField(opportunity: CrmOpportunityEntity, field: string): unknown {
   if (field.startsWith('businessContext.')) {
-    return opportunity.businessContext?.[
-      field.slice('businessContext.'.length)
-    ];
+    return readBusinessContextValue(
+      opportunity.businessContext,
+      field.slice('businessContext.'.length),
+    );
   }
   return (opportunity as unknown as Record<string, unknown>)[field];
 }

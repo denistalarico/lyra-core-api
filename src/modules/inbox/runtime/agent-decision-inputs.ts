@@ -186,7 +186,11 @@ export function businessModeInstructionFor(
     ? {
         prompt: template.agentPromptTemplate,
         conversionGoals: template.conversionGoals,
-        qualificationFields: template.qualificationFields,
+        // Only the facts the model may extract; the CRM-only fields (confirmed
+        // dates, totals) stay out of the prompt.
+        qualificationFields: template.qualificationFields.filter(
+          (field) => field.agentExtractable !== false,
+        ),
         handoffRules: template.handoffRules,
         recommendedApps: template.recommendedApps,
         conversationPlaybook,
