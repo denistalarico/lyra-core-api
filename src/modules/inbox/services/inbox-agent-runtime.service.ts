@@ -1,3 +1,4 @@
+import { closeConversationRecord } from './close-conversation-record';
 import {
   BadRequestException,
   ConflictException,
@@ -325,21 +326,6 @@ type DispositionClosure =
     };
 
 /** Ends the conversation: no more AI, and a new message opens a fresh cycle. */
-function closeConversationRecord(
-  conversation: InboxConversationEntity,
-  status: 'closed' | 'resolved',
-  reason: string,
-  occurredAt: Date,
-): void {
-  conversation.status = status;
-  conversation.closedAt = occurredAt;
-  conversation.ownershipState = 'closed';
-  conversation.ownershipChangedAt = occurredAt;
-  conversation.ownershipReason = reason;
-  conversation.ownershipVersion += 1;
-  conversation.aiEnabled = false;
-}
-
 export function projectConversationEvidence(
   messages: InboxMessageEntity[],
   media: InboxMediaAssetEntity[],

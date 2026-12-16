@@ -55,6 +55,7 @@ interface GateConfig {
   enabled: boolean;
   tenants: Set<string>;
   maxPerHour: number;
+  markLost: boolean;
 }
 
 /**
@@ -109,8 +110,12 @@ export class LeadFlowAutomationExecutionGate {
     }
     // Every planned action must be permitted. A recipe that pairs an allowed
     // action with a disallowed one does not get partial execution.
-    const allActionsAllowed = input.actionKeys.every((action) =>
-      CANARY_ACTION_ALLOWLIST.has(action),
+    // Losing a lead is terminal, so it takes its own switch on top of the
+    // canary: without it the cadence only records what it would have done.
+    const allActionsAllowed = input.actionKeys.every(
+      (action) =>
+        CANARY_ACTION_ALLOWLIST.has(action) ||
+        (action === 'mark_opportunity_lost' && this.config.markLost),
     );
     if (input.actionKeys.length === 0 || !allActionsAllowed) {
       return { allowed: false, reason: 'action_not_allowed' };
@@ -160,6 +165,8 @@ function scopeKey(tenantId: string, workspaceId: string): string {
  *   pairs allowed to execute. Empty means no one, even if the switch is on.
  * `LEADFLOW_AUTOMATION_EXECUTION_MAX_PER_HOUR` — per-automation cap; a sane,
  *   low default so a misconfigured recipe cannot storm the pipeline.
+ * `LEADFLOW_AUTOMATION_MARK_LOST_ENABLED` — lets `mark_opportunity_lost` run,
+ *   off unless exactly 'true'.
  */
 function readConfig(env: NodeJS.ProcessEnv): GateConfig {
   const enabled = env.LEADFLOW_AUTOMATION_EXECUTION_ENABLED === 'true';
@@ -172,5 +179,6 @@ function readConfig(env: NodeJS.ProcessEnv): GateConfig {
   const parsedMax = Number(env.LEADFLOW_AUTOMATION_EXECUTION_MAX_PER_HOUR);
   const maxPerHour =
     Number.isFinite(parsedMax) && parsedMax > 0 ? Math.floor(parsedMax) : 20;
-  return { enabled, tenants, maxPerHour };
+  const markLost = env.LEADFLOW_AUTOMATION_MARK_LOST_ENABLED === 'true';
+  return { enabled, tenants, maxPerHour, markLost };
 }

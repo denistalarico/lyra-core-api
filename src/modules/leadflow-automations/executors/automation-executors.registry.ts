@@ -32,6 +32,19 @@ function stageTransitionAvailability(): AutomationExecutorAvailability {
   };
 }
 
+/** The no-response loss at the end of the follow-up cadence (§8A.5). */
+function markLostAvailability(): AutomationExecutorAvailability {
+  return {
+    actionKey: 'mark_opportunity_lost',
+    available: true,
+    reason: null,
+    dependency: null,
+    owningDomain: 'leadflow.crm',
+    description:
+      'Marca como Perdido (Parou de responder) o lead que não respondeu a nenhuma tentativa de follow-up.',
+  };
+}
+
 /**
  * Availability of the lead-distribution action. Like the stage transition, a
  * real executor exists (`AssignOpportunityOwnerExecutor`) and its capability is
@@ -301,6 +314,7 @@ const COMPUTED_AVAILABILITY: Record<
   () => AutomationExecutorAvailability
 > = {
   move_opportunity_stage: stageTransitionAvailability,
+  mark_opportunity_lost: markLostAvailability,
   assign_opportunity_owner: leadDistributionAvailability,
   request_handoff: ownershipCommandAvailability,
   notify_user: notifyUserAvailability,

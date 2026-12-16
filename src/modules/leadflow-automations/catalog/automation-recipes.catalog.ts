@@ -266,7 +266,13 @@ const ESSENTIAL_SEEDS: RecipeSeed[] = [
     // now wakes at the earliest enabled attempt, and only falls back to this.
     triggerConfig: { delayHours: 22 },
     conditionConfig: {},
-    actionConfig: { maxAttempts: 4 },
+    // What happens when every attempt goes unanswered (§8A.5). Rows provisioned
+    // without these keys keep the lead open.
+    actionConfig: {
+      maxAttempts: 4,
+      onExhausted: 'keep_open',
+      exhaustedGraceHours: 24,
+    },
     messageConfig: {
       baseMessage:
         'Olá! Podemos continuar seu atendimento? Se ainda tiver interesse, responda a esta mensagem.',

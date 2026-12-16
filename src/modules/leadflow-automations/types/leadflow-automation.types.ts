@@ -49,6 +49,7 @@ export type LeadFlowAutomationAction =
   | 'schedule_appointment_reminder'
   | 'notify_user'
   | 'move_opportunity_stage'
+  | 'mark_opportunity_lost'
   | 'assign_opportunity_owner'
   | 'transfer_opportunity_pipeline'
   | 'copy_opportunity'

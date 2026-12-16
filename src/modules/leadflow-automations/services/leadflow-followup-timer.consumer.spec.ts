@@ -23,6 +23,9 @@ describe('LeadFlowFollowupTimerConsumer', () => {
   const resolveHandoffRecipients = jest.fn();
   const agentsFindOne = jest.fn();
   const linkedSmsReplied = jest.fn();
+  const markLost = jest.fn();
+  const conversationsFind = jest.fn();
+  const messagesFind = jest.fn();
   const linkedSmsQuery = {
     innerJoin: () => linkedSmsQuery,
     where: () => linkedSmsQuery,
@@ -36,9 +39,10 @@ describe('LeadFlowFollowupTimerConsumer', () => {
     { evaluate: gateEvaluate } as never,
     { execute: send } as never,
     { findOne: automationsFindOne } as never,
-    { findOne: conversationsFindOne } as never,
+    { findOne: conversationsFindOne, find: conversationsFind } as never,
     {
       findOne: messagesFindOne,
+      find: messagesFind,
       exist: messagesExist,
       createQueryBuilder: () => linkedSmsQuery,
     } as never,
@@ -49,6 +53,7 @@ describe('LeadFlowFollowupTimerConsumer', () => {
     { publish } as never,
     { resolveHandoffRecipients } as never,
     { findOne: agentsFindOne } as never,
+    { execute: markLost } as never,
   );
 
   beforeEach(() => {
@@ -1245,6 +1250,182 @@ describe('LeadFlowFollowupTimerConsumer', () => {
       expect.objectContaining({ fireAt: '2026-07-28T10:00:00.000Z' }),
     );
   });
+
+  describe('end of the cadence (§8A.5)', () => {
+    const automation = (actionConfig: Record<string, unknown>) => ({
+      id: 'automation-1',
+      contextType: 'client',
+      agencyClientId: 'client-1',
+      companyContextId: 'company-a',
+      recipeKey: 'followup_idle_lead',
+      status: LeadFlowAutomationStatus.Active,
+      publishedVersionId: 'version-1',
+      actionConfig,
+    });
+    const sentAttempt = (at: string) => ({
+      stepKey: 'd1',
+      result: 'sent',
+      channel: 'whatsapp',
+      at,
+      runId: 'run-1',
+    });
+    const card = (attempts: unknown[], overrides = {}) => ({
+      id: 'opportunity-1',
+      status: 'open',
+      autonomyMode: 'automatic',
+      followMode: 'automatic',
+      rowVersion: 4,
+      metadata: { followUp: { attempts } },
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      automationsFindOne.mockResolvedValue(
+        automation({ onExhausted: 'mark_lost', exhaustedGraceHours: 24 }),
+      );
+      opportunitiesFindOne.mockResolvedValue(
+        card([sentAttempt('2026-07-27T12:00:00.000Z')]),
+      );
+      conversationsFind.mockResolvedValue([]);
+      messagesFind.mockResolvedValue([]);
+      markLost.mockResolvedValue({
+        status: 'confirmed',
+        effectConfirmed: true,
+      });
+    });
+
+    const lastStep = () => {
+      const envelope = deliveryEnvelope();
+      envelope.payload.automationRecipeKey = 'followup_idle_lead';
+      envelope.payload.opportunityId = 'opportunity-1';
+      envelope.payload.stepKey = 'd1';
+      envelope.payload.followupSteps = [
+        { stepKey: 'd1', enabled: true, delayMinutes: 1320, channels: [] },
+      ];
+      return envelope;
+    };
+
+    it.each([
+      [{ onExhausted: 'mark_lost', exhaustedGraceHours: 48 }, 1],
+      [{ onExhausted: 'keep_open' }, 0],
+      [{}, 0],
+    ])(
+      'after the last step with %j arms %i timer(s)',
+      async (config, armed) => {
+        automationsFindOne.mockResolvedValue(automation(config));
+        const envelope = lastStep();
+
+        await consumer.handleTimer(envelope);
+
+        expect(schedule).toHaveBeenCalledTimes(armed);
+        if (!armed) return;
+        expect(schedule).toHaveBeenCalledWith(
+          expect.objectContaining({
+            fireAt: '2026-07-29T12:00:00.000Z',
+            payload: expect.objectContaining({ kind: 'followup_exhaustion' }),
+          }),
+        );
+      },
+    );
+
+    it('marks the silent lead lost and records it', async () => {
+      await consumer.handleTimer(exhaustionEnvelope());
+
+      expect(markLost).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({ sentAttempts: 1, dryRun: false }),
+          revalidation: expect.objectContaining({ expectedVersion: 4 }),
+        }),
+      );
+      expect(outboxInsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventName: 'leadflow.automations.followup.exhausted',
+          payload: expect.objectContaining({ result: 'marked_lost' }),
+        }),
+      );
+    });
+
+    it('only records what it would do with the gate closed', async () => {
+      gateEvaluate.mockResolvedValue({
+        allowed: false,
+        reason: 'action_not_allowed',
+      });
+      markLost.mockResolvedValue({
+        status: 'confirmed',
+        effectConfirmed: false,
+      });
+
+      await consumer.handleTimer(exhaustionEnvelope());
+
+      expect(markLost).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({ dryRun: true }),
+        }),
+      );
+      expect(outboxInsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            result: 'shadow',
+            reason: 'action_not_allowed',
+          }),
+        }),
+      );
+    });
+
+    it.each([
+      ['the lead replied', () => messagesExist.mockResolvedValue(true)],
+      [
+        'someone else wrote since',
+        () => messagesFind.mockResolvedValue([{ id: 'm', metadata: {} }]),
+      ],
+      [
+        'no attempt reached the lead',
+        () => opportunitiesFindOne.mockResolvedValue(card([])),
+      ],
+      [
+        'the card follow-up is off',
+        () =>
+          opportunitiesFindOne.mockResolvedValue(
+            card([sentAttempt('2026-07-27T12:00:00.000Z')], {
+              followMode: 'disabled',
+            }),
+          ),
+      ],
+      [
+        'the option was switched off',
+        () =>
+          automationsFindOne.mockResolvedValue(
+            automation({ onExhausted: 'keep_open' }),
+          ),
+      ],
+    ])('keeps the lead open when %s', async (_label, arrange) => {
+      arrange();
+
+      await consumer.handleTimer(exhaustionEnvelope());
+
+      expect(markLost).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['2026-07-29T00:00:00.000Z', {}, '2026-07-30T00:00:00.000Z'],
+      [
+        '2026-07-27T12:00:00.000Z',
+        { result: 'manual_pending', expiresAt: '2026-08-02T12:00:00.000Z' },
+        '2026-08-02T12:00:00.000Z',
+      ],
+    ])('waits when the last attempt is %s %j', async (at, extra, fireAt) => {
+      opportunitiesFindOne.mockResolvedValue(
+        card([{ ...sentAttempt(at), ...extra }]),
+      );
+
+      await consumer.handleTimer(exhaustionEnvelope());
+
+      expect(markLost).not.toHaveBeenCalled();
+      expect(schedule).toHaveBeenCalledWith(
+        expect.objectContaining({ fireAt }),
+      );
+    });
+  });
 });
 
 function idleEnvelope() {
@@ -1267,6 +1448,24 @@ function idleEnvelope() {
       idleHours: 24,
     },
   } as never;
+}
+
+function exhaustionEnvelope(): TimerFireEnvelope & {
+  payload: Record<string, unknown>;
+} {
+  return {
+    ...deliveryEnvelope(),
+    timerId: 'timer-exhausted',
+    timerKey: 'followup:automation-1:opportunity-1:exhausted',
+    firedAt: '2026-07-29T12:00:00.000Z',
+    payload: {
+      kind: 'followup_exhaustion',
+      automationId: 'automation-1',
+      conversationId: 'conversation-1',
+      opportunityId: 'opportunity-1',
+      baselineAt: '2026-07-26T12:00:00.000Z',
+    },
+  };
 }
 
 function deliveryEnvelope(): TimerFireEnvelope & {

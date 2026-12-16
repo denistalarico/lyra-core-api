@@ -76,6 +76,26 @@ describe('LeadFlowAutomationExecutionGate', () => {
     expect(decision).toEqual({ allowed: false, reason: 'action_not_allowed' });
   });
 
+  it.each([
+    [undefined, false],
+    ['1', false],
+    ['true', true],
+  ])(
+    'marks a lead lost only with its own switch (%s)',
+    async (value, allowed) => {
+      const { gate } = build({
+        LEADFLOW_AUTOMATION_EXECUTION_ENABLED: 'true',
+        LEADFLOW_AUTOMATION_EXECUTION_TENANTS: CANARY,
+        LEADFLOW_AUTOMATION_MARK_LOST_ENABLED: value,
+      });
+
+      const decision = await gate.evaluate(
+        input({ actionKeys: ['mark_opportunity_lost'] }),
+      );
+      expect(decision.allowed).toBe(allowed);
+    },
+  );
+
   it('refuses when the automation has no planned actions', async () => {
     const { gate } = build({
       LEADFLOW_AUTOMATION_EXECUTION_ENABLED: 'true',

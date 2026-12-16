@@ -1475,6 +1475,70 @@ export class CrmOpportunityCommandService {
     }
   }
 
+  /**
+   * The follow-up cadence ran out and the lead never answered (§8A.5). The
+   * caller checked the silence; this applies the guards of the card. With
+   * `apply: false` it only says whether the card would be marked (shadow).
+   */
+  async recordNoResponseLossWithinTransaction(
+    manager: EntityManager,
+    conversation: InboxConversationEntity,
+    input: {
+      opportunityId: string;
+      expectedVersion: number;
+      automationId: string;
+      note: string;
+      idempotencyKey: string;
+      apply: boolean;
+    },
+  ): Promise<'marked' | 'eligible' | 'protected'> {
+    const opportunity = await this.findAutomaticClosureCandidate(
+      manager,
+      conversation,
+    );
+    if (
+      opportunity?.id !== input.opportunityId ||
+      opportunity.rowVersion !== input.expectedVersion
+    ) {
+      return 'protected';
+    }
+    if (!input.apply) return 'eligible';
+    try {
+      await this.applyStatusWithinTransaction(
+        manager,
+        {
+          tenantId: conversation.tenantId,
+          workspaceId: conversation.workspaceId,
+        },
+        opportunity.id,
+        'lost',
+        'no_response',
+        {
+          actor: { type: 'system' },
+          expectedVersion: input.expectedVersion,
+          idempotencyKey: input.idempotencyKey,
+          reason: 'automatic_stage_advance',
+          metadata: {
+            closedBy: 'automation',
+            automationId: input.automationId,
+          },
+        },
+        input.note,
+        true,
+      );
+      return 'marked';
+    } catch (error) {
+      // No published edge to the lost stage, or the card moved: left as it is.
+      if (
+        error instanceof ConflictException ||
+        error instanceof NotFoundException
+      ) {
+        return 'protected';
+      }
+      throw error;
+    }
+  }
+
   private async applyStatusWithinTransaction(
     manager: EntityManager,
     ctx: RequestContext,

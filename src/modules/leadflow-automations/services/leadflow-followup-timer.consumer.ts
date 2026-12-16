@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
-import { IsNull, MoreThan, Not, Repository } from 'typeorm';
+import { In, IsNull, MoreThan, Not, Repository } from 'typeorm';
 import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
 import {
   readOpportunityFollowUp,
@@ -41,6 +41,7 @@ import {
 } from '../catalog/followup-plan.catalog';
 import { LeadFlowAutomationEntity } from '../entities';
 import { LeadFlowAutomationStatus } from '../enums/leadflow-automation-status.enum';
+import { MarkOpportunityLostExecutor } from '../executors/mark-opportunity-lost.executor';
 import { SendMessageExecutor } from '../executors/send-message.executor';
 import type {
   LeadFlowFollowupChannel,
@@ -64,11 +65,13 @@ export const LEADFLOW_FOLLOWUP_TIMER_CONSUMER =
   'leadflow.automations.followup' as const;
 
 /**
- * Owns the two timer payloads used by Fase 6:
+ * Owns the three timer payloads of the follow-up:
  * - `idle_detection`: revalidates the conversation and emits the canonical
  *   `conversation.idle` event;
  * - `followup_delivery`: revalidates reply/handoff/stage/autonomy, requests the
- *   Inbox message effect, and schedules the next D+N attempt only after success.
+ *   Inbox message effect, and schedules the next D+N attempt only after success;
+ * - `followup_exhaustion`: the plan ran out and the automation says to mark the
+ *   unanswered lead as lost after a grace period (§8A.5).
  *
  * On Instagram/Messenger d3/d7 are never sent from here (D-IX-9): the attempt
  * becomes `manual_pending` and the lead's owner is reminded to send it with one
@@ -104,6 +107,7 @@ export class LeadFlowFollowupTimerConsumer
     private readonly ownership: ConversationOwnershipService,
     @InjectRepository(LeadFlowAgentEntity, 'agency')
     private readonly agents: Repository<LeadFlowAgentEntity>,
+    private readonly markLost: MarkOpportunityLostExecutor,
   ) {}
 
   onModuleInit(): void {
@@ -118,6 +122,10 @@ export class LeadFlowFollowupTimerConsumer
     }
     if (kind === 'followup_delivery') {
       await this.deliverFollowup(envelope);
+      return;
+    }
+    if (kind === 'followup_exhaustion') {
+      await this.exhaustFollowup(envelope);
       return;
     }
     throw new Error('followup_timer_payload_invalid');
@@ -635,7 +643,17 @@ export class LeadFlowFollowupTimerConsumer
       ? nextPlanStep(plan, currentKey)
       : legacyNextStep(envelope.payload, attemptIndex);
     if (!next) {
-      if (opportunityId) await this.clearNextFollowUp(envelope, opportunityId);
+      if (!opportunityId) return;
+      await this.clearNextFollowUp(envelope, opportunityId);
+      if (canonical && marksLostWhenExhausted(automation)) {
+        await this.scheduleExhaustion({
+          envelope,
+          automation,
+          conversationId,
+          opportunityId,
+          baselineAt,
+        });
+      }
       return;
     }
 
@@ -690,6 +708,246 @@ export class LeadFlowFollowupTimerConsumer
         { nextFollowUpAt: fireAt },
       );
     }
+  }
+
+  private async scheduleExhaustion(input: {
+    envelope: TimerFireEnvelope;
+    automation: LeadFlowAutomationEntity;
+    conversationId: string;
+    opportunityId: string;
+    baselineAt: Date;
+  }): Promise<void> {
+    const { envelope, automation, opportunityId, baselineAt } = input;
+    await this.scheduler.schedule({
+      tenantId: envelope.tenantId,
+      workspaceId: envelope.workspaceId,
+      timerKey: `followup:${automation.id}:${opportunityId}:${baselineAt.toISOString()}:exhausted`,
+      dedupeScope: automation.id,
+      fireAt: new Date(
+        Date.parse(envelope.firedAt) + exhaustedGraceMs(automation),
+      ).toISOString(),
+      purpose: 'automation_followup',
+      consumerKey: this.consumerKey,
+      payload: {
+        kind: 'followup_exhaustion',
+        automationId: automation.id,
+        conversationId: input.conversationId,
+        opportunityId,
+        baselineAt: baselineAt.toISOString(),
+      },
+    });
+  }
+
+  /**
+   * The cadence ran out. The lead is only lost if they really stayed silent:
+   * at least one attempt reached them, the grace period after the last one
+   * passed, nobody wrote on either side since, and nobody is on the case.
+   */
+  private async exhaustFollowup(envelope: TimerFireEnvelope): Promise<void> {
+    const automationId = stringField(envelope.payload.automationId);
+    const conversationId = stringField(envelope.payload.conversationId);
+    const opportunityId = stringField(envelope.payload.opportunityId);
+    const baselineAt = dateField(envelope.payload.baselineAt);
+    if (!automationId || !conversationId || !opportunityId || !baselineAt) {
+      throw new Error('followup_exhaustion_payload_invalid');
+    }
+    const automation = await this.activeAutomation(
+      envelope,
+      automationId,
+      FOLLOWUP_IDLE_LEAD_RECIPE_KEY,
+    );
+    // Read at fire time: switching the option off drops the pending losses.
+    if (!automation || !marksLostWhenExhausted(automation)) return;
+
+    const opportunity = await this.opportunities.findOne({
+      where: {
+        id: opportunityId,
+        tenantId: envelope.tenantId,
+        workspaceId: envelope.workspaceId,
+        ...companyScopeWhere(automation),
+      },
+    });
+    if (
+      !opportunity ||
+      opportunity.status !== 'open' ||
+      opportunity.autonomyMode !== 'automatic'
+    ) {
+      return;
+    }
+    const followUp = readOpportunityFollowUp(opportunity);
+    if (followUp.mode === 'disabled') return;
+
+    const conversation = await this.conversations.findOne({
+      where: {
+        id: conversationId,
+        tenantId: envelope.tenantId,
+        workspaceId: envelope.workspaceId,
+        ...companyScopeWhere(automation),
+      },
+    });
+    if (
+      !conversation ||
+      (await this.isSilenced(conversation)) ||
+      isHandoff(conversation) ||
+      (await isAttendedBySupport(
+        { agents: this.agents, messages: this.messages },
+        conversation,
+      ))
+    ) {
+      return;
+    }
+
+    const firedAt = Date.parse(envelope.firedAt);
+    // A step still waiting for a person is not exhausted until its window ends.
+    const manualDeadline = Math.max(
+      0,
+      ...followUp.attempts
+        .filter((item) => item.result === 'manual_pending')
+        .map((item) => Date.parse(item.expiresAt ?? '') || 0),
+    );
+    if (manualDeadline > firedAt) {
+      await this.deferAttempt(envelope, new Date(manualDeadline));
+      return;
+    }
+    const sent = followUp.attempts
+      .filter((item) => item.result === 'sent')
+      .map((item) => Date.parse(item.at))
+      .filter((at) => at >= baselineAt.getTime());
+    // Nothing reached the lead: there is no silence to hold against them.
+    if (sent.length === 0) return;
+    const dueAt = Math.max(...sent) + exhaustedGraceMs(automation);
+    if (dueAt > firedAt + 60 * 1_000) {
+      await this.deferAttempt(envelope, new Date(dueAt));
+      return;
+    }
+
+    if (
+      (await this.leadWroteSince(envelope, conversation, baselineAt)) ||
+      (await this.someoneElseWroteSince(
+        envelope,
+        automationId,
+        conversationId,
+        baselineAt,
+      ))
+    ) {
+      return;
+    }
+
+    const gate = await this.gate.evaluate({
+      tenantId: envelope.tenantId,
+      workspaceId: envelope.workspaceId,
+      automationId,
+      actionKeys: ['mark_opportunity_lost'],
+    });
+    const result = await this.markLost.execute({
+      tenantId: envelope.tenantId,
+      workspaceId: envelope.workspaceId,
+      automationId,
+      runId: envelope.timerId,
+      attemptNumber: 1,
+      actionKey: 'mark_opportunity_lost',
+      correlationId: envelope.timerId,
+      idempotencyKey: `followup:exhausted:${envelope.timerId}`,
+      actorRef: `automation:${automationId}`,
+      policyRef: `followup:${automation.publishedVersionId ?? automation.id}`,
+      payload: {
+        conversationId,
+        opportunityId,
+        baselineAt: baselineAt.toISOString(),
+        sentAttempts: sent.length,
+        dryRun: !gate.allowed,
+      },
+      revalidation: {
+        contextSchemaVersion: 1,
+        capturedAt: envelope.firedAt,
+        subjects: {
+          inbox_conversation: conversationId,
+          crm_opportunity: opportunityId,
+        },
+        expectedVersion: opportunity.rowVersion,
+      },
+    });
+    if (result.status === 'failed') {
+      throw new Error('followup_exhaustion_failed');
+    }
+    await this.recordEvent({
+      envelope,
+      conversationId,
+      eventName: 'leadflow.automations.followup.exhausted',
+      idempotencyKey: `followup.exhausted:${envelope.timerId}`,
+      payload: {
+        automationId,
+        timerId: envelope.timerId,
+        opportunityId,
+        sentAttempts: sent.length,
+        result:
+          result.status !== 'confirmed'
+            ? 'refused'
+            : result.effectConfirmed
+              ? 'marked_lost'
+              : 'shadow',
+        reason:
+          result.errorCode ?? (gate.allowed ? null : (gate.reason ?? null)),
+      },
+    });
+  }
+
+  /**
+   * A reply anywhere counts: this conversation, another one of the same contact
+   * in this company, or one the cadence itself opened on another channel.
+   */
+  private async leadWroteSince(
+    envelope: TimerFireEnvelope,
+    conversation: InboxConversationEntity,
+    since: Date,
+  ): Promise<boolean> {
+    const others = conversation.contactId
+      ? await this.conversations.find({
+          where: {
+            tenantId: envelope.tenantId,
+            workspaceId: envelope.workspaceId,
+            contactId: conversation.contactId,
+            agencyClientId: conversation.agencyClientId ?? IsNull(),
+            companyContextId: conversation.companyContextId ?? IsNull(),
+          },
+          select: { id: true },
+        })
+      : [];
+    const replied = await this.messages.exist({
+      where: {
+        tenantId: envelope.tenantId,
+        workspaceId: envelope.workspaceId,
+        conversationId: In([conversation.id, ...others.map((item) => item.id)]),
+        direction: 'inbound',
+        occurredAt: MoreThan(since),
+      },
+    });
+    return (
+      replied ||
+      (await this.repliedOnLinkedSms(envelope, conversation.id, since))
+    );
+  }
+
+  /** A person, the agent or another automation: the case is being worked. */
+  private async someoneElseWroteSince(
+    envelope: TimerFireEnvelope,
+    automationId: string,
+    conversationId: string,
+    since: Date,
+  ): Promise<boolean> {
+    const outbound = await this.messages.find({
+      where: {
+        tenantId: envelope.tenantId,
+        workspaceId: envelope.workspaceId,
+        conversationId,
+        direction: 'outbound',
+        occurredAt: MoreThan(since),
+      },
+      select: { id: true, metadata: true },
+    });
+    return outbound.some(
+      (item) => stringField(item.metadata?.automationId) !== automationId,
+    );
   }
 
   /**
@@ -1067,11 +1325,29 @@ export class LeadFlowFollowupTimerConsumer
     result: LeadFlowFollowupChannelResult;
     reference: string | null;
   }): Promise<void> {
-    const idempotencyKey =
-      `followup.result:${input.envelope.timerId}:${input.stepKey}:${input.channel}`.slice(
-        0,
-        180,
-      );
+    await this.recordEvent({
+      envelope: input.envelope,
+      conversationId: input.conversationId,
+      eventName: 'leadflow.automations.followup.channel_result',
+      idempotencyKey: `followup.result:${input.envelope.timerId}:${input.stepKey}:${input.channel}`,
+      payload: {
+        automationId: input.automationId,
+        timerId: input.envelope.timerId,
+        stepKey: input.stepKey,
+        channel: input.channel,
+        result: input.result,
+        reference: input.reference,
+      },
+    });
+  }
+
+  private async recordEvent(input: {
+    envelope: TimerFireEnvelope;
+    conversationId: string;
+    eventName: string;
+    idempotencyKey: string;
+    payload: Record<string, unknown>;
+  }): Promise<void> {
     try {
       await this.outbox.insert(
         this.outbox.create({
@@ -1079,17 +1355,10 @@ export class LeadFlowFollowupTimerConsumer
           workspaceId: input.envelope.workspaceId,
           aggregateType: 'inbox_conversation',
           aggregateId: input.conversationId,
-          eventName: 'leadflow.automations.followup.channel_result',
+          eventName: input.eventName,
           eventVersion: 1,
-          idempotencyKey,
-          payload: {
-            automationId: input.automationId,
-            timerId: input.envelope.timerId,
-            stepKey: input.stepKey,
-            channel: input.channel,
-            result: input.result,
-            reference: input.reference,
-          },
+          idempotencyKey: input.idempotencyKey.slice(0, 180),
+          payload: input.payload,
           publishedAt: null,
         }) as never,
       );
@@ -1138,6 +1407,16 @@ function companyScopeWhere(automation: LeadFlowAutomationEntity): {
         ? 'agency'
         : 'legacy_unassigned',
   };
+}
+
+/** Absent on rows provisioned before §8A.5: they keep the lead open. */
+function marksLostWhenExhausted(automation: LeadFlowAutomationEntity): boolean {
+  return automation.actionConfig?.onExhausted === 'mark_lost';
+}
+
+function exhaustedGraceMs(automation: LeadFlowAutomationEntity): number {
+  const hours = numberField(automation.actionConfig?.exhaustedGraceHours);
+  return (hours !== null && hours > 0 ? hours : 24) * 60 * 60 * 1_000;
 }
 
 /** The next enabled attempt after `currentKey`, in cadence order. */

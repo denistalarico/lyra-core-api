@@ -109,7 +109,11 @@ function harness(
           if (entity === CrmOpportunityEntity) {
             return {
               create: (value: CrmOpportunityEntity) => value,
-              find: async ({ where }: { where: Partial<CrmOpportunityEntity> }) =>
+              find: async ({
+                where,
+              }: {
+                where: Partial<CrmOpportunityEntity>;
+              }) =>
                 draft.opportunities.filter(
                   (item) =>
                     item.inboxConversationId === where.inboxConversationId &&
@@ -149,7 +153,9 @@ function harness(
             };
           }
           if (entity === InboxAutonomyControlEntity) {
-            return { findOneBy: async () => ({ crmEnabled: options.crmEnabled }) };
+            return {
+              findOneBy: async () => ({ crmEnabled: options.crmEnabled }),
+            };
           }
           if (entity === CrmStageEntity) {
             return {
@@ -274,76 +280,84 @@ describe('CrmOpportunityCommandService', () => {
     { autonomyMode: 'automatic', crmEnabled: true, status: 'lost' },
     { autonomyMode: 'manual', crmEnabled: true, status: 'open' },
     { autonomyMode: 'automatic', crmEnabled: false, status: 'open' },
-  ])('records a refusal with $autonomyMode autonomy and CRM enabled=$crmEnabled', async ({ autonomyMode, crmEnabled, status }) => {
-    const conversation = Object.assign(new InboxConversationEntity(), {
-      ...ctx,
-      id: 'conversation',
-      channelId: 'channel',
-      companyContextId: 'company',
-      scopeKind: 'company',
-    });
-    const message = Object.assign(new InboxMessageEntity(), {
-      ...ctx,
-      id: 'refusal',
-      channelId: conversation.channelId,
-      conversationId: conversation.id,
-      direction: 'inbound',
-      senderType: 'contact',
-      messageType: 'text',
-      content: 'Não tenho interesse.',
-    });
-    const current = opportunity({
-      inboxConversationId: conversation.id,
-      companyContextId: conversation.companyContextId,
-      autonomyMode,
-      nextFollowUpAt: new Date(),
-    });
-    const lostStage = stage({
-      type: 'lost',
-      isLostStage: true,
-      isWonStage: false,
-    });
-    const { service, transaction, committed } = harness({
-      crmEnabled,
-      initial: [
-        current,
-        opportunity({
-          id: 'other-company',
-          inboxConversationId: conversation.id,
-          companyContextId: 'other',
-        }),
-      ],
-      stages: [lostStage],
-    });
-
-    const recordRefusal = (manager: unknown) =>
-      service.recordCommercialRefusalWithinTransaction(
-        manager as never,
-        conversation,
-        message,
-      );
-    await transaction(recordRefusal);
-    await transaction(recordRefusal);
-
-    expect(committed.opportunities.map((item) => item.status)).toEqual([
-      status,
-      'open',
-    ]);
-    if (status === 'lost') {
-      expect(committed.opportunities[0]).toMatchObject({
-        stageId: lostStage.id,
-        lostReason: 'Sem interesse',
-        nextFollowUpAt: null,
+  ])(
+    'records a refusal with $autonomyMode autonomy and CRM enabled=$crmEnabled',
+    async ({ autonomyMode, crmEnabled, status }) => {
+      const conversation = Object.assign(new InboxConversationEntity(), {
+        ...ctx,
+        id: 'conversation',
+        channelId: 'channel',
+        companyContextId: 'company',
+        scopeKind: 'company',
       });
-      expect(
-        committed.events.filter((event) => event.eventType === 'opportunity_lost'),
-      ).toEqual([
-        expect.objectContaining({ actorType: 'system', causationId: message.id }),
+      const message = Object.assign(new InboxMessageEntity(), {
+        ...ctx,
+        id: 'refusal',
+        channelId: conversation.channelId,
+        conversationId: conversation.id,
+        direction: 'inbound',
+        senderType: 'contact',
+        messageType: 'text',
+        content: 'Não tenho interesse.',
+      });
+      const current = opportunity({
+        inboxConversationId: conversation.id,
+        companyContextId: conversation.companyContextId,
+        autonomyMode,
+        nextFollowUpAt: new Date(),
+      });
+      const lostStage = stage({
+        type: 'lost',
+        isLostStage: true,
+        isWonStage: false,
+      });
+      const { service, transaction, committed } = harness({
+        crmEnabled,
+        initial: [
+          current,
+          opportunity({
+            id: 'other-company',
+            inboxConversationId: conversation.id,
+            companyContextId: 'other',
+          }),
+        ],
+        stages: [lostStage],
+      });
+
+      const recordRefusal = (manager: unknown) =>
+        service.recordCommercialRefusalWithinTransaction(
+          manager as never,
+          conversation,
+          message,
+        );
+      await transaction(recordRefusal);
+      await transaction(recordRefusal);
+
+      expect(committed.opportunities.map((item) => item.status)).toEqual([
+        status,
+        'open',
       ]);
-    } else {
-      expect(committed.events).toHaveLength(0);
-    }
-  });
+      if (status === 'lost') {
+        expect(committed.opportunities[0]).toMatchObject({
+          stageId: lostStage.id,
+          lostReason: 'Sem interesse',
+          nextFollowUpAt: null,
+        });
+        expect(
+          committed.events.filter(
+            (event) => event.eventType === 'opportunity_lost',
+          ),
+        ).toEqual([
+          expect.objectContaining({
+            actorType: 'system',
+            causationId: message.id,
+          }),
+        ]);
+      } else {
+        expect(committed.events).toHaveLength(0);
+      }
+    },
+  );
 
   it('never marks lost a lead with a commitment or a handoff (§11.3)', async () => {
     const conversation = Object.assign(new InboxConversationEntity(), {
@@ -388,6 +402,99 @@ describe('CrmOpportunityCommandService', () => {
     expect(committed.events).toHaveLength(0);
   });
 
+  describe('recordNoResponseLossWithinTransaction (§8A.5)', () => {
+    const conversation = () =>
+      Object.assign(new InboxConversationEntity(), {
+        ...ctx,
+        id: 'conversation',
+        channelId: 'channel',
+        companyContextId: 'company',
+        scopeKind: 'company',
+      });
+    const card = (overrides: Record<string, unknown> = {}) =>
+      opportunity({
+        id: 'card',
+        inboxConversationId: 'conversation',
+        companyContextId: 'company',
+        autonomyMode: 'automatic',
+        rowVersion: 3,
+        nextFollowUpAt: new Date(),
+        ...overrides,
+      });
+    const run = async (
+      options: { apply?: boolean; expectedVersion?: number } & Partial<
+        Parameters<typeof harness>[0]
+      > = {},
+    ) => {
+      const { apply = true, expectedVersion = 3, ...setup } = options;
+      const built = harness({
+        initial: [card()],
+        stages: [stage({ type: 'lost', isLostStage: true, isWonStage: false })],
+        ...setup,
+      });
+      let outcome: unknown;
+      await built.transaction(async (manager: unknown) => {
+        outcome = await built.service.recordNoResponseLossWithinTransaction(
+          manager as never,
+          conversation(),
+          {
+            opportunityId: 'card',
+            expectedVersion,
+            automationId: 'automation',
+            note: 'Sem resposta após 2 tentativas de follow-up.',
+            idempotencyKey: 'followup:exhausted:timer',
+            apply,
+          },
+        );
+      });
+      return { outcome, committed: built.committed };
+    };
+
+    it('marks the card lost as "no_response", naming the automation', async () => {
+      const { outcome, committed } = await run();
+
+      expect(outcome).toBe('marked');
+      expect(committed.opportunities[0]).toMatchObject({
+        status: 'lost',
+        lostReason: 'no_response',
+        nextFollowUpAt: null,
+        metadata: {
+          lossNote: 'Sem resposta após 2 tentativas de follow-up.',
+        },
+      });
+      expect(
+        committed.events.find(
+          (event) => event.eventType === 'opportunity_lost',
+        ),
+      ).toMatchObject({
+        actorType: 'system',
+        metadata: expect.objectContaining({
+          closedBy: 'automation',
+        }) as unknown,
+      });
+    });
+
+    it('writes nothing in shadow', async () => {
+      const { outcome, committed } = await run({ apply: false });
+
+      expect(outcome).toBe('eligible');
+      expect(committed.opportunities[0].status).toBe('open');
+      expect(committed.events).toHaveLength(0);
+    });
+
+    it.each([
+      ['a commitment', { commitment: true }],
+      ['the CRM automation off', { crmEnabled: false }],
+      ['a card changed since it was read', { expectedVersion: 2 }],
+      ['a manual card', { initial: [card({ autonomyMode: 'manual' })] }],
+    ])('leaves the card alone with %s', async (_label, setup) => {
+      const { outcome, committed } = await run(setup);
+
+      expect(outcome).toBe('protected');
+      expect(committed.opportunities[0].status).toBe('open');
+    });
+  });
+
   describe('recordAgentDispositionLossWithinTransaction (§8A.3)', () => {
     const conversation = () =>
       Object.assign(new InboxConversationEntity(), {
@@ -414,12 +521,13 @@ describe('CrmOpportunityCommandService', () => {
       });
     const lostStage = () =>
       stage({ type: 'lost', isLostStage: true, isWonStage: false });
-    const record = (service: CrmOpportunityCommandService) => (manager: unknown) =>
-      service.recordAgentDispositionLossWithinTransaction(
-        manager as never,
-        conversation(),
-        input,
-      );
+    const record =
+      (service: CrmOpportunityCommandService) => (manager: unknown) =>
+        service.recordAgentDispositionLossWithinTransaction(
+          manager as never,
+          conversation(),
+          input,
+        );
 
     it('marks the card lost with the catalog reason, the note and the evidence', async () => {
       const { service, transaction, committed } = harness({
@@ -437,7 +545,9 @@ describe('CrmOpportunityCommandService', () => {
         metadata: expect.objectContaining({ lossNote: input.note }),
       });
       expect(
-        committed.events.filter((event) => event.eventType === 'opportunity_lost'),
+        committed.events.filter(
+          (event) => event.eventType === 'opportunity_lost',
+        ),
       ).toEqual([
         expect.objectContaining({
           actorType: 'system',
@@ -455,18 +565,25 @@ describe('CrmOpportunityCommandService', () => {
       // The card is no longer open: there is nothing left to close.
       expect(await transaction(record(service))).toBe('unmarked');
       expect(
-        committed.events.filter((event) => event.eventType === 'opportunity_lost'),
+        committed.events.filter(
+          (event) => event.eventType === 'opportunity_lost',
+        ),
       ).toHaveLength(1);
     });
 
     it.each([
       ['a card in manual mode', { initial: { autonomyMode: 'manual' } }],
       ['a company with CRM automation off', { options: { crmEnabled: false } }],
-      ['a lead with a commitment or a handoff', { options: { commitment: true } }],
+      [
+        'a lead with a commitment or a handoff',
+        { options: { commitment: true } },
+      ],
     ])('leaves %s to a person', async (_name, setup) => {
       const { service, transaction, committed } = harness({
         ...((setup as { options?: object }).options ?? {}),
-        initial: [card((setup as { initial?: Record<string, unknown> }).initial)],
+        initial: [
+          card((setup as { initial?: Record<string, unknown> }).initial),
+        ],
         stages: [lostStage()],
       });
       expect(await transaction(record(service))).toBe('unmarked');
@@ -531,7 +648,11 @@ describe('CrmOpportunityCommandService', () => {
         ctx,
         lead.id,
         { strategy: 'by_channel', channelMap: { whatsapp: 'user-b' } },
-        { actor: { type: 'automation' }, expectedVersion: 3, idempotencyKey: 'dist-1' },
+        {
+          actor: { type: 'automation' },
+          expectedVersion: 3,
+          idempotencyKey: 'dist-1',
+        },
       );
 
       expect(result).toMatchObject({
@@ -1178,15 +1299,17 @@ describe('CrmOpportunityCommandService', () => {
         followMode: isStopped ? 'disabled' : 'automatic',
         metadata: {
           operatingMode: 'agency',
-          ...(isStopped ? {
-            followUp: {
-              stopped: {
-                at: '2026-07-01T00:00:00.000Z',
-                reason: 'refusal_recognized',
-                previousMode: 'automatic',
-              },
-            },
-          } : {}),
+          ...(isStopped
+            ? {
+                followUp: {
+                  stopped: {
+                    at: '2026-07-01T00:00:00.000Z',
+                    reason: 'refusal_recognized',
+                    previousMode: 'automatic',
+                  },
+                },
+              }
+            : {}),
         },
       });
       const targetPipeline = pipeline();
@@ -1329,7 +1452,9 @@ describe('CrmOpportunityCommandService — autonomy mode (D3)', () => {
         expectedVersion: 3,
         reason: 'governed_stage_advance',
       }),
-    ).rejects.toMatchObject({ response: { reasonCode: 'opportunity_is_manual' } });
+    ).rejects.toMatchObject({
+      response: { reasonCode: 'opportunity_is_manual' },
+    });
 
     expect(committed.opportunities[0]).toMatchObject({
       stageId: initial.stageId,
@@ -1385,7 +1510,9 @@ describe('CrmOpportunityCommandService — autonomy mode (D3)', () => {
       manualStageOverride: true,
     });
 
-    expect(transitionPolicies.assertTransitionAllowedWithinTransaction).not.toHaveBeenCalled();
+    expect(
+      transitionPolicies.assertTransitionAllowedWithinTransaction,
+    ).not.toHaveBeenCalled();
     expect(result.opportunity).toMatchObject({
       stageId: openStage().id,
       autonomyMode: 'manual',
@@ -1428,7 +1555,9 @@ describe('CrmOpportunityCommandService — autonomy mode (D3)', () => {
     ).rejects.toMatchObject({
       response: { reasonCode: 'transition_policy_missing' },
     });
-    expect(transitionPolicies.assertTransitionAllowedWithinTransaction).toHaveBeenCalledTimes(1);
+    expect(
+      transitionPolicies.assertTransitionAllowedWithinTransaction,
+    ).toHaveBeenCalledTimes(1);
   });
 
   it('does not flip or emit for a non-LeadFlow (Agency Sales) human move', async () => {
@@ -1570,7 +1699,10 @@ describe('CrmOpportunityCommandService — follow-up stopped by the server (§8A
   });
 
   it.each([
-    ['an automation', { reactivateFollowUp: true, actor: { type: 'automation' as const } }],
+    [
+      'an automation',
+      { reactivateFollowUp: true, actor: { type: 'automation' as const } },
+    ],
     ['an ordinary edit', {}],
   ])('keeps the marker on %s', async (_name, options) => {
     const initial = stoppedCard();

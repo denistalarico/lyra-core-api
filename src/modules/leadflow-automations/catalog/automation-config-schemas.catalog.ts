@@ -259,6 +259,21 @@ const FIELD_SPECS: Record<string, LeadFlowAutomationFieldSpec> = {
     max: 10,
     inheritable: true,
   },
+  'actions.onExhausted': {
+    key: 'onExhausted',
+    type: 'enum',
+    label: 'Se o lead não responder a nenhuma tentativa',
+    surface: 'essential',
+    values: ['keep_open', 'mark_lost'],
+  },
+  'actions.exhaustedGraceHours': {
+    key: 'exhaustedGraceHours',
+    type: 'number',
+    label: 'Horas após o último envio para marcar como Perdido',
+    surface: 'essential',
+    min: 1,
+    max: 720,
+  },
   'actions.moveToStageRef': {
     key: 'moveToStageRef',
     type: 'string',

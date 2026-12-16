@@ -36,6 +36,7 @@ import { LeadFlowAutomationEvaluationService } from './services/leadflow-automat
 import { LeadFlowAutomationExecutionGate } from './services/leadflow-automation-execution-gate.service';
 import { LeadFlowAutomationExecutionService } from './services/leadflow-automation-execution.service';
 import { MoveOpportunityStageExecutor } from './executors/move-opportunity-stage.executor';
+import { MarkOpportunityLostExecutor } from './executors/mark-opportunity-lost.executor';
 import { AssignOpportunityOwnerExecutor } from './executors/assign-opportunity-owner.executor';
 import { RequestHandoffExecutor } from './executors/request-handoff.executor';
 import { NotifyUserExecutor } from './executors/notify-user.executor';
@@ -150,6 +151,7 @@ import { LeadFlowAppointmentLifecycleSchedulerService } from './services/leadflo
     LeadFlowAutomationExecutionGate,
     LeadFlowAutomationExecutionService,
     MoveOpportunityStageExecutor,
+    MarkOpportunityLostExecutor,
     AssignOpportunityOwnerExecutor,
     RequestHandoffExecutor,
     NotifyUserExecutor,
