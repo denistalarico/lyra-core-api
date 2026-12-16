@@ -7,6 +7,7 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
+  IsObject,
   IsOptional,
   IsString,
   Max,
@@ -64,6 +65,22 @@ export class SimulatedFlowStateDto {
   knownFields?: string[];
 }
 
+/** A made-up past purchase of the simulated contact. */
+export class SimulatedHistoryDto {
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(3650)
+  daysAgo?: number;
+
+  /**
+   * Card fields, as in `businessContext` (e.g. `orderItems`). They pass through
+   * the same allowlist as a real history; other keys never reach the model.
+   */
+  @IsObject()
+  fields!: Record<string, unknown>;
+}
+
 export class SimulateAgentDecisionDto {
   @IsArray()
   @ArrayMinSize(1)
@@ -83,6 +100,14 @@ export class SimulateAgentDecisionDto {
   @ValidateNested()
   @Type(() => SimulatedFlowStateDto)
   flowState?: SimulatedFlowStateDto;
+
+  /** Past purchases, to preview how the agent uses the customer history. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(5)
+  @ValidateNested({ each: true })
+  @Type(() => SimulatedHistoryDto)
+  history?: SimulatedHistoryDto[];
 
   /**
    * Subjects the simulated conversation already redirected (the previous

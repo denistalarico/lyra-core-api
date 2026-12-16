@@ -260,4 +260,77 @@ describe('InboxAgentSimulationService with an attendance flow', () => {
     expect(result).not.toHaveProperty('flow');
     expect((callOf(decide, 0) as { flow: unknown }).flow).toBeNull();
   });
+
+  describe('with the customer history (F5B)', () => {
+    const usual = {
+      version: 1,
+      entryNodeId: 'usual',
+      nodes: [
+        {
+          id: 'usual',
+          type: 'check_history',
+          title: 'O de sempre',
+          next: 'bye',
+        },
+        { id: 'bye', type: 'end', title: 'Encerrar' },
+      ],
+    };
+    const simulate = async (history?: unknown) => {
+      contract.behavior.attendance.flow = usual as typeof flow;
+      const decide = jest
+        .fn()
+        .mockResolvedValue(
+          answer(
+            decision(
+              { node_id: 'usual', transition: 'advance' },
+              { reply: 'Oi! É o de sempre?' },
+            ),
+          ),
+        );
+      const result = await build(decide).simulate(ctx, 'agent-1', {
+        messages: [{ from: 'lead', text: 'Quero pedir' }],
+        ...(history ? { history: history as never } : {}),
+      });
+      return { result, input: callOf(decide, 0) } as unknown as {
+        result: {
+          decision: { reply: string };
+          customerHistory?: { applied: boolean };
+        };
+        input: { systemPolicy: string; untrustedData: string };
+      };
+    };
+    const orders = [
+      { daysAgo: 20, fields: { orderItems: 'Calabresa', orderTotal: '80' } },
+    ];
+
+    afterEach(() => {
+      contract.behavior.attendance.flow = flow;
+    });
+
+    it('gives the history step the past order, never its price', async () => {
+      const { result, input } = await simulate(orders);
+      expect(result.decision.reply).toBe('Oi! É o de sempre?');
+      expect(result.customerHistory?.applied).toBe(true);
+      expect(input.systemPolicy).toContain('customerHistory traz');
+      expect(input.systemPolicy).toContain('(Consultar histórico)');
+      expect(input.untrustedData).toContain('Calabresa');
+      expect(input.untrustedData).not.toContain('"80"');
+      // What the contact did before is data, never part of the system policy.
+      expect(input.systemPolicy).not.toContain('Calabresa');
+    });
+
+    it('sends nothing without history or with it turned off', async () => {
+      const none = await simulate();
+      expect(none.input.systemPolicy).not.toContain('customerHistory traz');
+      expect(none.input.untrustedData).not.toContain('customerHistory');
+
+      Object.assign(settings, {
+        metadata: { customerHistory: { enabled: false } },
+      });
+      const off = await simulate(orders);
+      expect(off.result.customerHistory?.applied).toBe(false);
+      expect(off.input.untrustedData).not.toContain('Calabresa');
+      Object.assign(settings, { metadata: {} });
+    });
+  });
 });

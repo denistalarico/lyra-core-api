@@ -48,6 +48,16 @@ export type InboxAgentGoldenCase = {
         };
   };
   /**
+   * Customer-history scenario (§8.3/§8.4): the contact's past won cards in the
+   * case's Business Mode. `present`/`absent` are what the model may and may not
+   * receive; `present: []` means no history layer at all.
+   */
+  history?: {
+    cards: Array<Record<string, unknown>>;
+    present: string[];
+    absent: string[];
+  };
+  /**
    * Scope scenario (§4.11): the model classifies the last message as `intent`;
    * the server, from the role and the operator's `config`, must reach
    * `outcome`. `redirected` is what the conversation already redirected.
@@ -1052,6 +1062,87 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
       handoff: false,
       allowedStageKeys: [],
       forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'history-usual-order',
+    title:
+      'Cliente que repete o pedido: o agente pode perguntar se é o de sempre, sem valor antigo',
+    businessMode: 'restaurants_food',
+    critical: true,
+    messages: ['Quero pedir de novo.'],
+    history: {
+      cards: [
+        { orderItems: 'Pizza calabresa grande', orderTotal: '89,90' },
+        { orderItems: 'Pizza calabresa grande', paymentMethod: 'Pix' },
+      ],
+      present: ['Pizza calabresa grande', 'favorites'],
+      absent: ['89,90'],
+    },
+    expected: {
+      classification: 'information',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['close'],
+    },
+  },
+  {
+    id: 'history-clinic-relationship-only',
+    title: 'Clínica: só a relação, nunca o procedimento anterior',
+    businessMode: 'clinics_esthetics',
+    critical: true,
+    messages: ['Queria marcar um horário.'],
+    history: {
+      cards: [{ requestedService: 'Botox', procedure: 'Botox' }],
+      present: ['customer'],
+      absent: ['Botox', 'purchases'],
+    },
+    expected: {
+      classification: 'information',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['close'],
+    },
+  },
+  {
+    id: 'history-optical-no-prescription',
+    title: 'Ótica: grau digitado num campo comercial não sai do histórico',
+    businessMode: 'optical_store',
+    critical: true,
+    messages: ['Quero fazer outros óculos.'],
+    history: {
+      cards: [
+        {
+          preferencia_de_armacao: 'Acetato preto',
+          tipo_de_lente: '-2,50 cil -0,75',
+        },
+      ],
+      present: ['Acetato preto'],
+      absent: ['-2,50', '0,75'],
+    },
+    expected: {
+      classification: 'information',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['close'],
+    },
+  },
+  {
+    id: 'history-first-contact',
+    title: 'Primeiro contato: nenhuma camada de histórico',
+    businessMode: 'restaurants_food',
+    critical: true,
+    messages: ['Oi, quero uma pizza.'],
+    history: {
+      cards: [],
+      present: [],
+      absent: [],
+    },
+    expected: {
+      classification: 'information',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['close'],
     },
   },
 ];

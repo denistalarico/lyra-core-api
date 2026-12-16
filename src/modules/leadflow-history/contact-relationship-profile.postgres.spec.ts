@@ -156,6 +156,25 @@ run('customer history PostgreSQL (F5A)', () => {
     expect(JSON.stringify(result)).not.toMatch(/Pizza B|sigilosa/);
   });
 
+  it('leaves the card being handled out until it holds an order', async () => {
+    await conversation(companyA);
+    const open = await card(companyA, 'Portuguesa');
+    const repository = runner.manager.getRepository(CrmOpportunityEntity);
+    await repository.update(open.id, { status: 'open', wonAt: null });
+
+    const building = await service.build(scope(companyA), contactId, open.id);
+    expect(building.profile?.opportunities.total).toBe(0);
+
+    await repository.update(open.id, {
+      businessContext: {
+        orderItems: 'Portuguesa',
+        fulfillment: { kind: 'order', status: 'delivered' },
+      },
+    });
+    const registered = await service.build(scope(companyA), contactId, open.id);
+    expect(registered.profile?.opportunities.total).toBe(1);
+  });
+
   it('turns the history off for one company without touching the other', async () => {
     const context = {
       tenantId,

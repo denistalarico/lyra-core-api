@@ -19,6 +19,9 @@ import {
   playbookWithAddons,
   selectConversationPlaybook,
 } from '../runtime/agent-decision-inputs';
+import { customerHistoryPromptContext } from '../runtime/agent-customer-history';
+import { isCustomerHistoryEnabled } from '../../leadflow-history/catalog/customer-history-policy.catalog';
+import { buildRelationshipProfile } from '../../leadflow-history/relationship-profile';
 import { resolveFlowState } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { readFormsAddonEnabled } from '../../forms/forms-addon.state';
 import {
@@ -70,6 +73,41 @@ import {
   decisionRepairInstruction,
   isAppointmentHandoffMode,
 } from './inbox-agent-runtime.service';
+
+/** The made-up purchases, read exactly as the live profile reads won cards. */
+function simulatedHistory(
+  businessMode: string,
+  entries: NonNullable<SimulateAgentDecisionDto['history']>,
+  companyContext: Record<string, unknown> | null | undefined,
+) {
+  const cards = entries.map((entry) => {
+    const at = new Date(Date.now() - (entry.daysAgo ?? 30) * 86_400_000);
+    return {
+      status: 'won',
+      wonAt: at,
+      createdAt: at,
+      businessContext: entry.fields,
+    };
+  });
+  const dates = cards.map((card) => card.wonAt.getTime());
+  const identity = companyContext?.identity as
+    | { timezone?: unknown }
+    | undefined;
+  return customerHistoryPromptContext(
+    buildRelationshipProfile({
+      businessMode,
+      linkedClient: false,
+      conversations: {
+        count: 1,
+        firstAt: new Date(Math.min(...dates)),
+        lastAt: new Date(),
+      },
+      opportunities: cards,
+      appointments: { nextAt: null, lastAttendedAt: null },
+    }),
+    identity?.timezone,
+  );
+}
 
 /**
  * Dry run of one agent decision over a made-up conversation.
@@ -221,6 +259,19 @@ export class InboxAgentSimulationService {
           { mode: 'handoff_team', at: 'simulation', decisionId: 'simulation' },
         ]),
     );
+    // The company's switch applies here too, so a preview never shows what the
+    // live agent would not receive.
+    const historyEnabled =
+      Boolean(dto.history?.length) &&
+      settings !== null &&
+      isCustomerHistoryEnabled(settings.metadata, businessMode);
+    const customerHistory = historyEnabled
+      ? simulatedHistory(
+          businessMode,
+          dto.history ?? [],
+          settings?.companyContextPublished,
+        )
+      : null;
     const ownership = { state: 'ai_active', version: 1 };
     const contact = { id: null, displayName: leadName };
     const prompt = this.promptBuilder.build({
@@ -258,6 +309,7 @@ export class InboxAgentSimulationService {
       companyContextHash: settings?.companyContextPublishedHash ?? null,
       operationalRules,
       stageTransitionCatalog: null,
+      customerHistory,
     });
 
     const summary = {
@@ -277,6 +329,13 @@ export class InboxAgentSimulationService {
       promptHash: prompt.promptHash,
       layers: prompt.layers,
       budget: prompt.budget,
+      ...(dto.history?.length
+        ? {
+            customerHistory: historyEnabled
+              ? { applied: true as const, context: customerHistory }
+              : { applied: false as const, reason: 'disabled' as const },
+          }
+        : {}),
       ...(dto.includePrompt || dto.promptOnly
         ? {
             prompt: {

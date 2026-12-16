@@ -79,6 +79,7 @@ import { LeadFlowAgentEntity } from '../leadflow-agents/entities/leadflow-agent.
 import { AgentActivationPolicyService } from './services/agent-activation-policy.service';
 import { ContactRelationshipResolver } from './services/contact-relationship.resolver';
 import { LeadFlowAgentsModule } from '../leadflow-agents/leadflow-agents.module';
+import { LeadFlowHistoryModule } from '../leadflow-history/leadflow-history.module';
 import { InboxOutboxAdminController } from './inbox-outbox-admin.controller';
 import { InboxGovernedAutonomyPolicyService } from './runtime/inbox-governed-autonomy-policy.service';
 import { InboxGovernedActionWorker } from './services/inbox-governed-action.worker';
@@ -146,6 +147,7 @@ import { InboxContactBlockService } from './services/inbox-contact-block.service
     PlatformWhatsAppNotificationModule,
     FilesModule,
     LeadFlowAgentsModule,
+    LeadFlowHistoryModule,
     CrmModule,
     TypeOrmModule.forFeature(
       [

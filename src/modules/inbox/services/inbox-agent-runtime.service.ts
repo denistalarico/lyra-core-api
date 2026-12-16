@@ -36,6 +36,8 @@ import {
   previousLeadFlowCycleContext,
   readLeadFlowCycle,
 } from './leadflow-service-cycle';
+import { ContactRelationshipProfileService } from '../../leadflow-history/contact-relationship-profile.service';
+import { loadCustomerHistory } from '../runtime/agent-customer-history';
 import { hasProtectedLeadCommitment } from '../../crm/services/crm-lead-commitment';
 import {
   isExplicitLeadFlowCommercialRefusal,
@@ -422,6 +424,8 @@ export class InboxAgentRuntimeService {
     private readonly transitionPolicies?: CrmStageTransitionPolicyService,
     @Optional()
     private readonly ownership?: ConversationOwnershipService,
+    @Optional()
+    private readonly customerHistory?: ContactRelationshipProfileService,
   ) {}
 
   async claimAndProcess(workerId: string) {
@@ -834,6 +838,15 @@ export class InboxAgentRuntimeService {
           effectiveBusinessMode,
           allowedServices,
         ),
+        customerHistory: await loadCustomerHistory(this.customerHistory, {
+          conversation,
+          settings,
+          currentOpportunityId: activeOpportunityCandidate?.id,
+          onError: () =>
+            this.logger.warn(
+              `Customer history unavailable on batch ${batch.id}.`,
+            ),
+        }),
       });
       const correlationId = randomUUID();
       let providerResult: AgentDecisionResult | null = null;

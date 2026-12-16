@@ -11,6 +11,7 @@ import {
 } from '../../common/context/company-aware-scope';
 import type { RequestContext } from '../../common/context/request-context.interface';
 import { assertLeadFlowContactCompany } from '../contacts/leadflow-contact-company-scope';
+import { readFulfillment } from '../crm/catalog/fulfillment-status.catalog';
 import { ContactRelationshipResolver } from '../inbox/services/contact-relationship.resolver';
 import { ContactRelationship } from '../leadflow-agents/catalog/contact-relationship.catalog';
 import {
@@ -92,6 +93,11 @@ export class ContactRelationshipProfileService {
   async build(
     scope: CompanyAwareScope,
     contactId: string,
+    /**
+     * The card being handled now. It is not history until it holds an order or
+     * a reservation the team registered.
+     */
+    currentOpportunityId?: string | null,
   ): Promise<ContactHistoryResponse> {
     const [contact] = await this.dataSource.query<{ lifecycle: string }[]>(
       `SELECT lifecycle_stage AS lifecycle FROM contacts
@@ -133,8 +139,10 @@ export class ContactRelationshipProfileService {
     );
     // ponytail: counts and favorites come from the newest 200 cards of one
     // contact; aggregate in SQL if a single contact ever goes past that.
-    const opportunities = await this.dataSource.query<HistoryOpportunity[]>(
-      `SELECT opportunity.status, opportunity.won_at AS "wonAt",
+    const opportunities = await this.dataSource.query<
+      (HistoryOpportunity & { id: string })[]
+    >(
+      `SELECT opportunity.id, opportunity.status, opportunity.won_at AS "wonAt",
               opportunity.created_at AS "createdAt",
               opportunity.business_context AS "businessContext"
          FROM crm_opportunities opportunity
@@ -171,7 +179,11 @@ export class ContactRelationshipProfileService {
         businessMode,
         linkedClient: await this.isLinkedClient(scope, contactId),
         conversations,
-        opportunities,
+        opportunities: opportunities.filter(
+          (card) =>
+            card.id !== currentOpportunityId ||
+            readFulfillment(card.businessContext),
+        ),
         appointments,
       }),
     };

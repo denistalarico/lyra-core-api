@@ -104,7 +104,7 @@ export type AttendanceStepTypeSpec = {
   canCollect: boolean;
   /** `handoff` and `end` close the branch they sit in. */
   terminal: boolean;
-  /** The step can be passed over in a single reply (greeting, merged ahead). */
+  /** The step can be passed over in a single reply (greeting, no history). */
   mergeable: boolean;
   /** Not usable yet (needs a capability that does not exist). */
   available: boolean;
@@ -183,12 +183,12 @@ const STEP_TYPES: AttendanceStepTypeSpec[] = [
     color: 'indigo',
     description: 'Sugere "o de sempre" a partir do histórico do cliente.',
     prompt:
-      'Use o histórico do contato só para sugerir e pedir confirmação; nunca afirme sem o contato confirmar.',
+      'Se customerHistory trouxer pedido, compra ou reserva anterior, sugira repetir numa pergunta curta (ex.: "É o de sempre?") e siga só com o que o contato confirmar. Sem isso, não mencione histórico e passe para a etapa seguinte.',
     canCollect: false,
     terminal: false,
-    mergeable: false,
-    // Needs the customer history (F5).
-    available: false,
+    // Passed over in the same reply when there is no history to ask about.
+    mergeable: true,
+    available: true,
   },
   {
     type: 'request_media',
@@ -330,6 +330,13 @@ export const ATTENDANCE_STEP_TEMPLATES: AttendanceStepTemplate[] = [
     templateKey: 'general.confirm_summary',
     type: 'confirm_summary',
     title: 'Resumir e confirmar',
+  },
+  {
+    templateKey: 'general.check_history',
+    type: 'check_history',
+    title: 'Consultar histórico',
+    instruction:
+      'Pergunte se o contato quer o mesmo da última vez. Só funciona com o histórico do cliente ligado para a empresa.',
   },
   { templateKey: 'general.invite', type: 'invite', title: 'Convite' },
   {

@@ -1,3 +1,4 @@
+import { legalFlowMoves } from './attendance-flow.graph';
 import { getCatalogConversationPlaybook } from '../../leadflow-settings/catalog/business-mode-templates.catalog';
 import { LeadFlowBusinessMode } from '../../leadflow-settings/enums/leadflow-business-mode.enum';
 import {
@@ -39,7 +40,7 @@ describe('attendance flow catalog', () => {
     }
     expect(ATTENDANCE_STEP_TYPES.handoff.terminal).toBe(true);
     expect(ATTENDANCE_STEP_TYPES.end.terminal).toBe(true);
-    expect(ATTENDANCE_STEP_TYPES.check_history.available).toBe(false);
+    expect(ATTENDANCE_STEP_TYPES.check_history.available).toBe(true);
   });
 
   it('collects only canonical keys of the Business Mode playbook', () => {
@@ -186,10 +187,33 @@ describe('normalizeAttendanceFlow', () => {
     };
     unknownType.nodes[0].type = 'teleport';
     invalid(unknownType, /unknown type/);
+  });
 
-    const history = clone();
-    history.nodes.find((n) => n.id === 'info')!.type = 'check_history';
-    invalid(history, /not available yet/);
+  it('lets a history step be asked or passed over in the same reply', () => {
+    const flow = normalizeAttendanceFlow(
+      {
+        version: 1,
+        entryNodeId: 'greet',
+        nodes: [
+          { id: 'greet', type: 'greeting', title: 'Abertura', next: 'usual' },
+          {
+            id: 'usual',
+            type: 'check_history',
+            templateKey: 'general.check_history',
+            title: 'O de sempre',
+            next: 'bye',
+          },
+          { id: 'bye', type: 'end', title: 'Encerrar' },
+        ],
+      },
+      { businessMode: 'restaurants_food' },
+    );
+    const from = { nodeId: 'greet', visited: [], turnsInNode: 1 };
+    expect(
+      legalFlowMoves(flow, from)
+        .filter((move) => move.transition !== 'handoff')
+        .map((move) => move.nodeId),
+    ).toEqual(['usual', 'bye', 'greet']);
   });
 
   it('refuses repeated field keys and over-limit text', () => {

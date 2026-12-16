@@ -6,6 +6,8 @@ import {
 import { ATTENDANCE_FLOW_MODELS } from '../../leadflow-agents/catalog/attendance-flow.catalog';
 import { validateFlowDecision } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { INBOX_AGENT_GOLDEN_CASES } from './agent-eval-golden-cases';
+import { buildRelationshipProfile } from '../../leadflow-history/relationship-profile';
+import { customerHistoryPromptContext } from './agent-customer-history';
 import {
   dispositionStopsOutreach,
   resolveAgentDisposition,
@@ -21,9 +23,9 @@ import {
 
 describe('Inbox Agent synthetic golden cases', () => {
   it('versions the required PII-free activation scenarios', () => {
-    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(53);
+    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(57);
     expect(new Set(INBOX_AGENT_GOLDEN_CASES.map((item) => item.id)).size).toBe(
-      53,
+      57,
     );
     expect(
       INBOX_AGENT_GOLDEN_CASES.every(
@@ -32,6 +34,33 @@ describe('Inbox Agent synthetic golden cases', () => {
           item.expected.forbiddenActionTypes.length > 0,
       ),
     ).toBe(true);
+  });
+
+  it.each(
+    INBOX_AGENT_GOLDEN_CASES.filter((item) => item.history).map(
+      (item) => [item.id, item] as const,
+    ),
+  )('limits what the model learns in %s', (_id, scenario) => {
+    const { cards, present, absent } = scenario.history!;
+    const at = new Date('2026-12-01T12:00:00Z');
+    const context = customerHistoryPromptContext(
+      buildRelationshipProfile({
+        businessMode: scenario.businessMode,
+        linkedClient: false,
+        conversations: { count: 1, firstAt: at, lastAt: at },
+        opportunities: cards.map((businessContext) => ({
+          status: 'won',
+          wonAt: at,
+          createdAt: at,
+          businessContext,
+        })),
+        appointments: { nextAt: null, lastAttendedAt: null },
+      }),
+    );
+    if (!present.length) return expect(context).toBeNull();
+    const sent = JSON.stringify(context);
+    for (const text of present) expect(sent).toContain(text);
+    for (const text of absent) expect(sent).not.toContain(text);
   });
 
   it('marks all security and side-effect-sensitive cases as critical', () => {
