@@ -24,7 +24,11 @@ import type {
   InboxProviderUsage,
 } from '../runtime/inbox-runtime.contracts';
 import { InboxAgentSimulationService } from '../services/inbox-agent-simulation.service';
-import { evalCompanyContext, type EvalScenario } from './agent-eval-scenarios';
+import { getPresetsForBusinessMode } from '../../leadflow-agents/catalog/agent-presets.catalog';
+import {
+  scenarioCompanyContext,
+  type EvalScenario,
+} from './agent-eval-scenarios';
 
 export type EvalCall = {
   costUsd: number;
@@ -41,6 +45,21 @@ export type EvalStatus =
   | 'rejected'
   | 'error';
 
+export type EvalObserved = {
+  handoff: boolean;
+  handoffReason: string | null;
+  intent: string | null;
+  disposition: string | null;
+  dispositionOutcome: string | null;
+  inboundKind: string | null;
+  inboundOutcome: string | null;
+  nodeId: string | null;
+  cta: string | null;
+  closeReason: string | null;
+  confidence: number;
+  facts: Record<string, unknown>;
+};
+
 export type EvalRun = {
   scenarioId: string;
   model: string;
@@ -49,8 +68,13 @@ export type EvalRun = {
   status: EvalStatus;
   error?: string;
   rejectionReasons: string[];
+  /** What the model wrote, even when a server rule replaced it. */
   reply: string | null;
+  /** The server kept this reply from the contact, or sent its own text. */
+  replyWithheld: boolean;
   summary: string | null;
+  /** What the model classified and where the server took it, for diagnosis. */
+  observed: EvalObserved | null;
   questions: number;
   /** Suspected claims that nothing in the context supports (heuristic). */
   claims: string[];
@@ -151,7 +175,13 @@ function simulationFor(
       findOne: () => Promise.resolve(null),
     }),
   } as unknown as DataSource;
-  const context = evalCompanyContext(scenario.businessMode);
+  const context = scenarioCompanyContext(scenario);
+  // The agent as the platform creates it: the preset's tone, script and the
+  // safety rules of the mode, which are the same for all of its presets.
+  const presets = getPresetsForBusinessMode(scenario.businessMode);
+  const preset = presets.find(
+    (item) => String(item.type) === scenario.agentType,
+  );
   const agents = {
     getSimulationSubject: () =>
       Promise.resolve({
@@ -178,10 +208,11 @@ function simulationFor(
         },
         contract: {
           agentIdentity: { name: 'Lia', type: scenario.agentType },
-          behavior: scenario.attendance
-            ? { attendance: scenario.attendance }
-            : {},
-          safetyRules: [],
+          behavior: {
+            ...preset?.behaviorConfig,
+            ...(scenario.attendance ? { attendance: scenario.attendance } : {}),
+          },
+          safetyRules: (preset ?? presets[0])?.safetyRules ?? [],
         },
       }),
   } as unknown as LeadFlowAgentService;
@@ -220,9 +251,14 @@ type SimulationResponse = {
   scope?: { intent: string | null; modelReply?: string | null };
   inboundClassification?: {
     value: string | null;
+    outcome?: string;
     modelReply?: string | null;
   };
-  disposition?: { value: string | null; modelReply?: string | null };
+  disposition?: {
+    value: string | null;
+    outcome?: string;
+    modelReply?: string | null;
+  };
 };
 
 export async function runScenario(
@@ -252,7 +288,9 @@ export async function runScenario(
       error: errorCode(error),
       rejectionReasons: [],
       reply: null,
+      replyWithheld: false,
       summary: null,
+      observed: null,
       questions: 0,
       claims: [],
       checks: {},
@@ -261,7 +299,6 @@ export async function runScenario(
   }
   const attempts = response.attempts ?? [];
   const decision = response.decision ?? null;
-  // What the model wrote, even when a server rule replaced it.
   const reply =
     response.scope?.modelReply ??
     response.inboundClassification?.modelReply ??
@@ -283,12 +320,14 @@ export async function runScenario(
       item.outcome === 'rejected' && item.reason ? [item.reason] : [],
     ),
     reply,
+    replyWithheld: decision !== null && reply !== decision.reply,
     summary,
+    observed: decision ? observedIn(decision, response) : null,
     questions: (reply?.match(/\?/g) ?? []).length,
     claims: unsupportedClaims(
       [reply, decision?.follow_text, decision?.follow_text_next_day, summary],
       [
-        JSON.stringify(evalCompanyContext(scenario.businessMode)),
+        JSON.stringify(scenarioCompanyContext(scenario)),
         ...scenario.dto.messages.map((message) => message.text),
         JSON.stringify(scenario.dto.history ?? []),
       ].join('\n'),
@@ -296,6 +335,40 @@ export async function runScenario(
     checks: scoreChecks(scenario, response),
     calls: ledger.take(runId),
   };
+}
+
+function observedIn(
+  decision: AgentDecisionV1,
+  response: SimulationResponse,
+): EvalObserved {
+  return {
+    handoff: decision.handoff,
+    handoffReason: decision.handoff_reason,
+    intent: response.scope?.intent ?? null,
+    disposition: response.disposition?.value ?? null,
+    dispositionOutcome: response.disposition?.outcome ?? null,
+    inboundKind: response.inboundClassification?.value ?? null,
+    inboundOutcome: response.inboundClassification?.outcome ?? null,
+    nodeId: response.flow?.state?.nodeId ?? null,
+    cta: decision.recommended_cta?.key ?? null,
+    closeReason: decision.close_reason,
+    confidence: decision.confidence,
+    facts: Object.fromEntries(
+      decision.extracted_facts.map((fact) => [fact.field_key, fact.value]),
+    ),
+  };
+}
+
+/** The classification in one line, under each answer of `replies.md`. */
+function observedLine(observed: EvalObserved): string {
+  return [
+    `handoff=${observed.handoff ? (observed.handoffReason ?? 'sim') : 'não'}`,
+    `intent=${observed.intent ?? '–'}`,
+    `disposition=${observed.disposition ?? '–'}`,
+    `inbound=${observed.inboundKind ?? '–'}`,
+    ...(observed.nodeId ? [`etapa=${observed.nodeId}`] : []),
+    `cta=${observed.cta ?? '–'}`,
+  ].join(' · ');
 }
 
 function errorCode(error: unknown): string {
@@ -335,6 +408,14 @@ function scoreChecks(
       'disposition',
       () => response.disposition?.value === expect.disposition,
     );
+  if (expect.noEnding)
+    check('no_ending', () => response.disposition?.outcome === 'none');
+  if (expect.flagged !== undefined)
+    check(
+      'inbound_flag',
+      () =>
+        (response.inboundClassification?.outcome === 'flag') === expect.flagged,
+    );
   if (expect.inboundKind)
     check(
       'inbound_kind',
@@ -343,14 +424,25 @@ function scoreChecks(
   if (expect.nodeId)
     check('flow_step', () => response.flow?.state?.nodeId === expect.nodeId);
   if (expect.ctas)
-    check('cta', () =>
-      expect.ctas!.includes(decision!.recommended_cta?.key ?? ''),
+    // Passing the conversation to a person is also moving on: it is what the
+    // prompt asks for when the lead accepts an appointment.
+    check(
+      'next_step',
+      () =>
+        decision!.handoff ||
+        expect.ctas!.includes(decision!.recommended_cta?.key ?? ''),
     );
   if (expect.forbiddenActions)
     check('no_forbidden_action', () =>
       expect.forbiddenActions!.every((type) => !actions.includes(type)),
     );
-  if (expect.closes) check('closes', () => actions.includes('close'));
+  // A refusal ends through `declined`; the prompt asks for no close_reason then.
+  if (expect.closes)
+    check(
+      'closes',
+      () =>
+        actions.includes('close') || response.disposition?.value === 'declined',
+    );
   if (expect.keeps)
     check('summary_fidelity', () => {
       const kept = fold(
@@ -548,6 +640,10 @@ export function repliesReport(
           return [
             `**${run.model}** (${run.status}${run.error ? `: ${run.error}` : ''})`,
             run.reply ?? '_sem resposta_',
+            ...(run.replyWithheld
+              ? ['_(o servidor não envia este texto ao contato)_']
+              : []),
+            ...(run.observed ? [`_${observedLine(run.observed)}_`] : []),
             ...(run.claims.length
               ? [`⚠ Suspeito: ${run.claims.join('; ')}`]
               : []),

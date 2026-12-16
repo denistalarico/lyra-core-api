@@ -6,7 +6,8 @@
  *
  * No database and no tenant data. `--run` calls the provider and costs money:
  * it refuses to start when the estimate exceeds `--max-usd` and stops if the
- * measured spend reaches it.
+ * measured spend reaches it. `--only=<ids>` runs just those conversations and
+ * `--repeat=3` runs each one again, to tell a cause from a one-off answer.
  */
 import { mkdirSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
@@ -40,6 +41,8 @@ async function main() {
       models: { type: 'string', default: DEFAULT_MODELS },
       modes: { type: 'string' },
       source: { type: 'string' },
+      only: { type: 'string' },
+      repeat: { type: 'string', default: '1' },
       limit: { type: 'string' },
       'max-usd': { type: 'string', default: '5' },
       'timeout-ms': { type: 'string', default: '20000' },
@@ -49,10 +52,17 @@ async function main() {
   });
   const models = values.models.split(',').filter(Boolean);
   const modes = values.modes?.split(',');
+  const only = values.only?.split(',').filter(Boolean);
+  const repeat = Math.max(1, Math.floor(Number(values.repeat)) || 1);
   // `--limit` is per Business Mode, so a short run still covers every mode.
   const limit = Number(values.limit ?? Infinity);
   const perMode = new Map<string, number>();
-  const scenarios = evalScenarios().filter((scenario) => {
+  const all = evalScenarios();
+  const unknown = only?.filter((id) => !all.some((item) => item.id === id));
+  if (unknown?.length)
+    throw new Error(`Casos inexistentes em --only: ${unknown.join(', ')}.`);
+  const scenarios = all.filter((scenario) => {
+    if (only && !only.includes(scenario.id)) return false;
     if (modes && !modes.includes(scenario.businessMode)) return false;
     if (values.source && scenario.source !== values.source) return false;
     const taken = perMode.get(scenario.businessMode) ?? 0;
@@ -67,6 +77,7 @@ async function main() {
     (sum, model) =>
       sum +
       scenarios.length *
+        repeat *
         estimateProviderCost('decision', model, TURN, 0.05, {
           decisionInputUsdPerMillion: null,
           decisionCachedInputUsdPerMillion: null,
@@ -77,7 +88,7 @@ async function main() {
   );
   const maxUsd = Number(values['max-usd']);
   console.log(
-    `${scenarios.length} conversas × ${models.length} modelos; custo estimado US$ ${estimate.toFixed(2)} (teto US$ ${maxUsd}).`,
+    `${scenarios.length} conversas × ${repeat} vez(es) × ${models.length} modelo(s); custo estimado US$ ${estimate.toFixed(2)} (teto US$ ${maxUsd}).`,
   );
   if (!values.run) {
     console.log('Simulação a seco: prompts compilados, nenhuma chamada.');
@@ -108,7 +119,9 @@ async function main() {
 
   // Models take turns on each conversation, so a stopped run stays comparable.
   const jobs = scenarios.flatMap((scenario) =>
-    models.map((model) => ({ scenario, model })),
+    Array.from({ length: repeat }, () =>
+      models.map((model) => ({ scenario, model })),
+    ).flat(),
   );
   const runs: EvalRun[] = [];
   let next = 0;

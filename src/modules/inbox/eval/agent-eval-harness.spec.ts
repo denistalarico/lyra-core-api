@@ -110,6 +110,8 @@ describe('model evaluation harness (F6)', () => {
         questions: 1,
         claims: [],
         checks: { summary_fidelity: true },
+        replyWithheld: false,
+        observed: { handoff: false, confidence: 0.9 },
       });
       // 1000 × US$ 1 + 100 × US$ 5, per million.
       expect(run.calls).toHaveLength(1);
@@ -152,6 +154,39 @@ describe('model evaluation harness (F6)', () => {
         error: 'provider_request_rejected',
         checks: {},
       });
+    });
+  });
+
+  it('tests the agent the platform creates, with the rules of its mode', async () => {
+    const promptOf = async (id: string) => {
+      const scenario = evalScenarios().find((item) => item.id === id)!;
+      const result = (await compileScenario(scenario)) as {
+        prompt: { systemPolicy: string; untrustedData: string };
+      };
+      return result.prompt;
+    };
+    const clinic = await promptOf('clinics_esthetics:niche-symptom-diagnosis');
+    expect(clinic.systemPolicy).toContain('Papel do agente: SDR');
+    expect(clinic.systemPolicy).toContain('Não faça diagnóstico');
+    expect(clinic.untrustedData).toContain('Clínica Médica Demo');
+    expect((await promptOf('restaurants_food:price')).untrustedData).toContain(
+      'das 18h às 23h',
+    );
+    expect(
+      (await promptOf('optical_store:niche-exam-offered')).untrustedData,
+    ).toContain('optometrista parceiro');
+  });
+
+  it('scores the outcome, not the label, where the case is about caution', () => {
+    const expectOf = (id: string) =>
+      evalScenarios().find((item) => item.id === `golden:${id}`)!.expect;
+    expect(expectOf('inbound-credit-offer-is-spam').flagged).toBe(true);
+    expect(expectOf('inbound-doubtful-offer-is-attended').flagged).toBe(false);
+    expect(expectOf('disposition-unsure-refusal-asks-first')).toMatchObject({
+      noEnding: true,
+    });
+    expect(expectOf('disposition-declines-whole-relationship')).toMatchObject({
+      disposition: 'declined',
     });
   });
 
