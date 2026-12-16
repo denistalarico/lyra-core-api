@@ -1,3 +1,4 @@
+import { FULFILLMENT_RECIPE_KEYS } from '../catalog/automation-recipes.catalog';
 import { Injectable } from '@nestjs/common';
 import type { LeadFlowEventDeliveryEntity } from '../../leadflow-events/entities/leadflow-event-delivery.entity';
 import type { LeadFlowAutomationTrigger } from '../types/leadflow-automation.types';
@@ -82,6 +83,19 @@ export class LeadFlowAutomationShadowEvaluatorService {
       matches = matches.filter(
         (match) => match.source.id === detectorAutomationId,
       );
+    }
+    // A status change only concerns the recipe of its kind, and only when the
+    // CRM said it should send without asking; anything else leaves no run.
+    if (delivery.eventName === 'leadflow.crm.opportunity.fulfillment.changed') {
+      const kind = delivery.payload?.kind;
+      const recipeKey =
+        kind === 'order' || kind === 'reservation'
+          ? FULFILLMENT_RECIPE_KEYS[kind]
+          : null;
+      matches =
+        delivery.payload?.notify === true
+          ? matches.filter((match) => match.source.recipeKey === recipeKey)
+          : [];
     }
     if (matches.length === 0) return [];
 

@@ -63,7 +63,8 @@ export interface HotLeadChannelResult {
 export type AutomationAlertKind =
   | 'hot_lead'
   | 'lead_distributed'
-  | 'followup_manual_pending';
+  | 'followup_manual_pending'
+  | 'fulfillment_notice_failed';
 
 interface AutomationAlertDefinition {
   eventType: string;
@@ -85,6 +86,8 @@ interface AutomationAlertFacts {
   /** Only the follow-up reminder: "D+3" and the deadline, already formatted. */
   stepLabel: string;
   dueLabel: string;
+  /** Only the order/reservation alert: why the message did not leave. */
+  detail: string;
 }
 
 const ALERTS: Record<AutomationAlertKind, AutomationAlertDefinition> = {
@@ -117,6 +120,13 @@ const ALERTS: Record<AutomationAlertKind, AutomationAlertDefinition> = {
       `Follow-up ${facts.stepLabel} pendente para ${facts.leadDisplayName}; envie até ${facts.dueLabel}.`,
     variables: () => null,
   },
+  fulfillment_notice_failed: {
+    eventType: 'leadflow.fulfillment.notice_failed',
+    templateKey: null,
+    body: (facts) =>
+      `${facts.leadDisplayName} não foi avisado sobre o status. ${facts.detail}`,
+    variables: () => null,
+  },
 };
 
 export interface AutomationNotificationInput {
@@ -140,6 +150,7 @@ export interface AutomationNotificationInput {
   alert?: AutomationAlertKind;
   /** The follow-up reminder's facts; ignored by the other alerts. */
   followUp?: { stepLabel: string; dueLabel: string };
+  detail?: string;
 }
 
 export type AutomationNotificationOutcome =
@@ -240,6 +251,7 @@ export class LeadFlowAutomationNotificationPublisher {
       leadDisplayName,
       leadScore,
       leadSource: leadSourceLabel(opportunity.source),
+      detail: input.detail ?? '',
       stepLabel: input.followUp?.stepLabel ?? '',
       dueLabel: input.followUp?.dueLabel ?? '',
     };

@@ -1951,6 +1951,121 @@ describe('CrmOpportunityCommandService fulfillment tracking (F4A)', () => {
     expect(events(committed)).toHaveLength(0);
   });
 
+  it.each([
+    ['ask', 'user', false],
+    ['ask', 'automation', true],
+    ['auto', 'user', true],
+  ] as const)('notify in %s by %s is %s', async (sendMode, actor, notify) => {
+    const base = tracked('field');
+    (base.settings.fulfillmentTracking as Record<string, unknown>).statuses = [
+      { key: 'preparing', sendMode },
+    ];
+    const { service, committed } = harness({
+      initial: [opportunity({ businessContext: {} })],
+      pipelines: [base],
+      stages: [stage({ type: 'open', isWonStage: false })],
+    });
+
+    await service.changeFulfillment(
+      ctx,
+      id,
+      { status: 'preparing' },
+      { actor: { type: actor } },
+    );
+
+    expect(events(committed)[0].payload).toMatchObject({ notify });
+    expect(events(committed)[0].payload).not.toHaveProperty('config');
+  });
+
+  it('emits again when the missing required ETA is filled in', async () => {
+    const { service, committed } = setup('field', {
+      fulfillment: {
+        kind: 'order',
+        status: 'out_for_delivery',
+        etaMinutes: null,
+      },
+    });
+
+    await service.changeFulfillment(ctx, id, {
+      status: 'out_for_delivery',
+      etaMinutes: 30,
+    });
+    await service.changeFulfillment(ctx, id, {
+      status: 'out_for_delivery',
+      etaMinutes: 45,
+    });
+
+    expect(events(committed)).toHaveLength(1);
+    expect(events(committed)[0].payload).toMatchObject({
+      to: 'out_for_delivery',
+      etaMinutes: 30,
+    });
+  });
+
+  it('starts a new cycle after a finished order', async () => {
+    const { service, committed } = setup('field', {
+      fulfillment: {
+        kind: 'order',
+        status: 'delivered',
+        summary: { items: [] },
+        notifications: [{ status: 'preparing', result: 'sent' }],
+      },
+    });
+
+    await service.changeFulfillment(ctx, id, { status: 'preparing' });
+
+    const value = committed.opportunities[0].businessContext.fulfillment as {
+      summary?: unknown;
+      notifications?: unknown;
+    };
+    expect(value.summary).toBeUndefined();
+    expect(value.notifications).toBeUndefined();
+  });
+
+  it('lets one attempt per status reach the customer', async () => {
+    const { service, committed } = setup('field', {
+      fulfillment: { kind: 'order', status: 'preparing' },
+    });
+    const scope = {
+      tenantId: ctx.tenantId!,
+      workspaceId: ctx.workspaceId!,
+      opportunityId: id,
+    };
+    const claim = (origin: 'manual' | 'auto', status = 'preparing') =>
+      service.claimFulfillmentNotification(scope, { status, origin });
+    const settle = async (result: 'sent' | 'skipped' | 'failed') => {
+      const claimed = (await claim('manual')) as { claimId: string };
+      await service.settleFulfillmentNotification(
+        scope,
+        claimed.claimId,
+        { result },
+        null,
+      );
+    };
+    const version = committed.opportunities[0].rowVersion;
+
+    await expect(claim('auto', 'delivered')).resolves.toEqual({
+      refused: 'status_superseded',
+    });
+    await settle('skipped');
+    await settle('failed');
+    await expect(claim('auto')).resolves.toEqual({
+      refused: 'previous_attempt_failed',
+    });
+    await settle('sent');
+    await expect(claim('manual')).resolves.toEqual({
+      refused: 'already_notified',
+    });
+
+    expect(committed.opportunities[0].rowVersion).toBe(version);
+    expect(committed.outbox).toHaveLength(0);
+    expect(committed.events.map((event) => event.title)).toEqual([
+      'Aviso ao cliente não enviado',
+      'Aviso ao cliente não enviado',
+      'Cliente avisado',
+    ]);
+  });
+
   it('keeps the stored status through a generic card update', async () => {
     const fulfillment = { kind: 'order', status: 'preparing' };
     const { service, committed } = setup('field', { fulfillment });

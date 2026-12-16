@@ -169,6 +169,7 @@ export class InstagramOutboundService {
         type: 'automation',
         automationId: input.automationId,
         outreach: input.outreach,
+        transactional: input.transactional,
       },
     );
     assertAutomationSendConfirmed(result.message);
@@ -643,6 +644,7 @@ export class InstagramOutboundService {
     }
     if (
       actor.type === 'automation' &&
+      !actor.transactional &&
       (conversation.ownershipState !== 'ai_active' || !conversation.aiEnabled)
     ) {
       throw new ConflictException(

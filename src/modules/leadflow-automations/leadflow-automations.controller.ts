@@ -125,6 +125,12 @@ export class LeadFlowAutomationsController {
     return this.automationService.syncGovernedStageAdvance(ctx, pipelineId);
   }
 
+  @Post('fulfillment-tracking/sync')
+  @RequirePermission('leadflow.crm.stage.manage.manager_or_admin')
+  syncFulfillmentTracking(@RequestContextData() ctx: RequestContext) {
+    return this.automationService.syncFulfillmentTracking(ctx);
+  }
+
   /** Versioned defaults for the active agency/client Settings context. */
   @Get('settings')
   @RequirePermission(LEADFLOW_AUTOMATIONS_PERMISSIONS.view)

@@ -32,8 +32,13 @@ import {
 } from '../../inbox/services/leadflow-contact-opt-out';
 import { automaticLossSource } from './crm-automatic-loss';
 import {
+  fulfillmentNotificationBlock,
   fulfillmentStatusLabel,
+  isTerminalFulfillmentStatus,
   keepFulfillment,
+  shouldAutoNotify,
+  type FulfillmentNotification,
+  type FulfillmentStatusConfig,
   readFulfillment,
   readFulfillmentTracking,
   type Fulfillment,
@@ -431,12 +436,17 @@ export class CrmOpportunityCommandService {
       const saved = await manager
         .getRepository(CrmOpportunityEntity)
         .save(opportunity);
-      if (statusChanged) {
+      // Filling in a missing required ETA is what releases the held message.
+      const etaReleasesNotice =
+        !statusChanged &&
+        config.requireEta &&
+        (current?.etaMinutes ?? null) === null;
+      if (statusChanged || etaReleasesNotice) {
         await this.appendFulfillmentChange(
           manager,
           ctx,
           saved,
-          change,
+          { ...change, config },
           'field',
           options,
         );
@@ -490,7 +500,10 @@ export class CrmOpportunityCommandService {
     ) {
       return null;
     }
-    return this.writeFulfillment(opportunity, tracking.kind, status, null);
+    return {
+      ...this.writeFulfillment(opportunity, tracking.kind, status, null),
+      config: tracking.statuses.find((item) => item.key === status),
+    };
   }
 
   private writeFulfillment(
@@ -502,8 +515,15 @@ export class CrmOpportunityCommandService {
     const current = readFulfillment(opportunity.businessContext);
     // Another kind is another order or reservation: its summary does not carry.
     const previous = current?.kind === kind ? current : null;
+    // A finished order or reservation that moves again is a new one: what was
+    // sent and summarised about the last one does not carry over.
+    const newCycle =
+      previous !== null &&
+      isTerminalFulfillmentStatus(kind, previous.status) &&
+      !isTerminalFulfillmentStatus(kind, status);
     const next: Fulfillment = {
       ...previous,
+      ...(newCycle ? { summary: undefined, notifications: undefined } : {}),
       kind,
       status,
       statusUpdatedAt:
@@ -528,35 +548,172 @@ export class CrmOpportunityCommandService {
       from: string | null;
       to: string;
       etaMinutes: number | null;
+      config?: FulfillmentStatusConfig;
     },
     origin: 'field' | 'stage',
     options: CrmCommandOptions,
   ): Promise<void> {
     const label = (key: string) => fulfillmentStatusLabel(change.kind, key);
+    const { config, ...transition } = change;
+    const actorType = options.actor?.type ?? 'user';
+    const etaOnly = change.from === change.to;
     await this.appendHistory(manager, ctx, {
       ...options,
       opportunity,
       eventType: 'fulfillment_changed',
-      title:
-        change.kind === 'order'
+      title: etaOnly
+        ? 'Prazo previsto informado'
+        : change.kind === 'order'
           ? 'Status do pedido alterado'
           : 'Status da reserva alterado',
-      description: change.from
-        ? `${label(change.from)} → ${label(change.to)}`
-        : label(change.to),
+      description:
+        change.from && !etaOnly
+          ? `${label(change.from)} → ${label(change.to)}`
+          : label(change.to),
       beforeData: { fulfillmentStatus: change.from },
       afterData: {
         fulfillmentStatus: change.to,
         etaMinutes: change.etaMinutes,
       },
-      // `actorType` lets F4B ask before a manual send and send on its own
-      // for an agent or automation move (D5).
+      // `notify` is decided here, with the configuration in force at the
+      // moment of the change; a manual change in `ask` waits for the person.
       payload: {
-        ...change,
+        ...transition,
         origin,
-        actorType: options.actor?.type ?? 'user',
+        actorType,
+        notify: shouldAutoNotify(config, actorType),
       },
     });
+  }
+
+  /**
+   * Reserves the right to tell the customer about a status, under the card lock,
+   * so a double click, a redelivered event and the dialog cannot both send.
+   * `rowVersion` is left alone: the record is not an edit the team competes with.
+   */
+  async claimFulfillmentNotification(
+    scope: { tenantId: string; workspaceId: string; opportunityId: string },
+    input: { status: string; origin: 'manual' | 'auto' },
+  ): Promise<
+    | { claimId: string }
+    | {
+        refused:
+          | 'status_superseded'
+          | NonNullable<ReturnType<typeof fulfillmentNotificationBlock>>;
+      }
+  > {
+    return this.dataSource.transaction(async (manager) => {
+      const opportunity = await this.lockForNotification(manager, scope);
+      const current = readFulfillment(opportunity.businessContext);
+      if (!current || current.status !== input.status) {
+        return { refused: 'status_superseded' as const };
+      }
+      const blocked = fulfillmentNotificationBlock(
+        current.notifications,
+        input.status,
+        input.origin,
+      );
+      if (blocked) return { refused: blocked };
+      const claimId = randomUUID();
+      await this.saveNotifications(manager, opportunity, current, [
+        ...(current.notifications ?? []),
+        {
+          id: claimId,
+          status: input.status,
+          at: new Date().toISOString(),
+          origin: input.origin,
+          result: 'sending',
+        },
+      ]);
+      return { claimId };
+    });
+  }
+
+  async settleFulfillmentNotification(
+    scope: { tenantId: string; workspaceId: string; opportunityId: string },
+    claimId: string,
+    outcome: Pick<
+      FulfillmentNotification,
+      'result' | 'reason' | 'channel' | 'messageId'
+    >,
+    actorUserId: string | null,
+  ): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const opportunity = await this.lockForNotification(manager, scope);
+      const current = readFulfillment(opportunity.businessContext);
+      const entry = current?.notifications?.find((item) => item.id === claimId);
+      // A new cycle may have cleared the card while the message was leaving.
+      if (current && entry) {
+        await this.saveNotifications(
+          manager,
+          opportunity,
+          current,
+          current.notifications!.map((item) =>
+            item.id === claimId ? { ...item, ...outcome } : item,
+          ),
+        );
+      }
+      if (!current) return;
+      // History only: no domain event, so it cannot trigger another automation.
+      await manager.getRepository(CrmOpportunityEventEntity).save({
+        tenantId: scope.tenantId,
+        workspaceId: scope.workspaceId,
+        opportunityId: opportunity.id,
+        actorType: actorUserId ? 'user' : 'automation',
+        actorUserId,
+        eventType: 'fulfillment_notified',
+        title:
+          outcome.result === 'sent'
+            ? 'Cliente avisado'
+            : 'Aviso ao cliente não enviado',
+        description: fulfillmentStatusLabel(
+          current.kind,
+          entry?.status ?? current.status,
+        ),
+        beforeData: {},
+        afterData: { ...outcome },
+        metadata: {},
+        eventVersion: 1,
+        correlationId: claimId,
+      });
+    });
+  }
+
+  private async lockForNotification(
+    manager: EntityManager,
+    scope: { tenantId: string; workspaceId: string; opportunityId: string },
+  ) {
+    const opportunity = await manager
+      .getRepository(CrmOpportunityEntity)
+      .findOne({
+        where: {
+          id: scope.opportunityId,
+          tenantId: scope.tenantId,
+          workspaceId: scope.workspaceId,
+          deletedAt: IsNull(),
+        },
+        lock: { mode: 'pessimistic_write' },
+      });
+    if (!opportunity) {
+      throw new NotFoundException('CRM opportunity not found.');
+    }
+    return opportunity;
+  }
+
+  private async saveNotifications(
+    manager: EntityManager,
+    opportunity: CrmOpportunityEntity,
+    fulfillment: Fulfillment,
+    notifications: FulfillmentNotification[],
+  ): Promise<void> {
+    opportunity.businessContext = {
+      ...opportunity.businessContext,
+      fulfillment: {
+        ...fulfillment,
+        notifications: notifications.slice(-30),
+      },
+    };
+    await manager.getRepository(CrmOpportunityEntity).save(opportunity);
   }
 
   /**

@@ -14,7 +14,11 @@ import { SendMessageExecutor } from '../executors/send-message.executor';
 import { AddOpportunityTagExecutor } from '../executors/add-opportunity-tag.executor';
 import { RequestCsatExecutor } from '../executors/request-csat.executor';
 import { GenerateDailySummaryExecutor } from '../executors/generate-daily-summary.executor';
-import { GOVERNED_STAGE_ADVANCE_RECIPE_KEY } from '../catalog/automation-recipes.catalog';
+import {
+  GOVERNED_STAGE_ADVANCE_RECIPE_KEY,
+  isFulfillmentRecipe,
+} from '../catalog/automation-recipes.catalog';
+import { LeadFlowFulfillmentNotificationService } from './leadflow-fulfillment-notification.service';
 import {
   enabledFollowupSteps,
   toStoredFollowupSteps,
@@ -106,6 +110,8 @@ export class LeadFlowAutomationExecutionService {
     @Optional() sendMessageExecutor?: SendMessageExecutor,
     @Optional() requestCsatExecutor?: RequestCsatExecutor,
     @Optional() generateDailySummaryExecutor?: GenerateDailySummaryExecutor,
+    @Optional()
+    private readonly fulfillment?: LeadFlowFulfillmentNotificationService,
   ) {
     // The productive executors this phase wires. The gate's action allowlist is
     // the authority on what may run; this map is what *can*.
@@ -152,7 +158,26 @@ export class LeadFlowAutomationExecutionService {
       automationId: automation.id,
       actionKeys,
     });
+    // An order or reservation notice is aimed at the card; its conversation is
+    // the card's own, resolved when it is sent.
+    const fulfillment = isFulfillmentRecipe(automation.recipeKey)
+      ? this.fulfillment
+      : undefined;
     if (!decision.allowed) {
+      if (fulfillment) {
+        await fulfillment.recordNotSent(
+          this.buildRequest(
+            input,
+            {
+              opportunityId: delivery.aggregateId,
+              conversationId: null,
+              appointmentId: null,
+            },
+            'send_message',
+          ),
+          decision.reason,
+        );
+      }
       return { executed: false, reason: decision.reason };
     }
 
@@ -192,7 +217,10 @@ export class LeadFlowAutomationExecutionService {
         return { executed: false, reason: 'no_opportunity_in_envelope' };
       }
     }
-    if (actionKeys.some((key) => CONVERSATION_ACTIONS.has(key))) {
+    if (
+      !fulfillment &&
+      actionKeys.some((key) => CONVERSATION_ACTIONS.has(key))
+    ) {
       if (!subject.conversationId) {
         return { executed: false, reason: 'no_conversation_in_envelope' };
       }
@@ -207,7 +235,7 @@ export class LeadFlowAutomationExecutionService {
 
     const effects: LeadFlowAutomationLiveEffect[] = [];
     for (const actionKey of actionKeys) {
-      const executor = this.executors.get(actionKey);
+      const executor = fulfillment ?? this.executors.get(actionKey);
       if (!executor) {
         // The gate allowlist should prevent this; refuse loudly rather than
         // silently dropping a planned action.
@@ -335,6 +363,19 @@ export class LeadFlowAutomationExecutionService {
             typeof message.templateLanguage === 'string'
               ? message.templateLanguage
               : 'pt_BR',
+        },
+      };
+    }
+
+    if (isFulfillmentRecipe(automation.recipeKey)) {
+      return {
+        policyPrefix: 'fulfillment',
+        payload: {
+          opportunityId: subject.opportunityId,
+          status:
+            typeof delivery.payload?.to === 'string'
+              ? delivery.payload.to
+              : null,
         },
       };
     }

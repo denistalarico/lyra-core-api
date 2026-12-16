@@ -71,6 +71,8 @@ export type SendSmsAutomationMessageInput = {
   connectionRef?: string | null;
   /** A follow-up cadence message: dropped if the lead must not be chased. */
   outreach?: boolean;
+  /** Order/reservation notice: ownership of the thread does not hold it. */
+  transactional?: boolean;
 };
 
 type SendSmsMediaInput = {
@@ -96,6 +98,7 @@ type SmsActor =
       type: 'automation';
       automationId: string;
       outreach?: boolean;
+      transactional?: boolean;
       /** Where the cadence started; a stop there holds the SMS too. */
       originConversationId?: string;
     }
@@ -185,6 +188,7 @@ export class SmsOutboundService {
         type: 'automation',
         automationId: input.automationId,
         outreach: input.outreach,
+        transactional: input.transactional,
         originConversationId: origin.id,
       },
     });
@@ -686,6 +690,7 @@ export class SmsOutboundService {
     }
     if (
       actor.type === 'automation' &&
+      !actor.transactional &&
       (conversation.ownershipState !== 'ai_active' || !conversation.aiEnabled)
     ) {
       throw new ConflictException(

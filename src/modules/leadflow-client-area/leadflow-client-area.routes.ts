@@ -113,13 +113,19 @@ for (const [kind, path] of [
 }
 crm('stage', 'PATCH', '/stages/reorder');
 crm('stage', 'PATCH', '/stages/:id/fold');
-for (const path of ['opportunity-fields', 'loss-reasons', 'fulfillment-statuses'])
+for (const path of [
+  'opportunity-fields',
+  'loss-reasons',
+  'fulfillment-statuses',
+])
   crm('catalog', 'GET', `/${path}`);
 crm('opportunity', 'GET', '/opportunities');
 crm('opportunity', 'POST', '/opportunities');
 crm('opportunity', 'GET', '/opportunities/:id');
 crm('opportunity', 'PATCH', '/opportunities/:id');
 crm('opportunity', 'PATCH', '/opportunities/reorder');
+crm('opportunity', 'GET', '/opportunities/:id/fulfillment/notification');
+crm('opportunity', 'POST', '/opportunities/:id/fulfillment/notification');
 for (const [path, method] of [
   ['stage', 'PATCH'],
   ['status', 'PATCH'],

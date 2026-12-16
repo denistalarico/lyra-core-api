@@ -1,8 +1,14 @@
 import {
+  readFulfillmentTracking,
+  type FulfillmentKind,
+} from '../../crm/catalog/fulfillment-status.catalog';
+import { CrmService } from '../../crm/crm.service';
+import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
   Inject,
+  Optional,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -30,7 +36,9 @@ import type { PermissionContext } from '../../permissions';
 import { appointmentMessageCopy } from '../catalog/appointment-message-copy.catalog';
 import {
   FOLLOWUP_IDLE_LEAD_RECIPE_KEY,
+  FULFILLMENT_RECIPE_KEYS,
   GOVERNED_STAGE_ADVANCE_RECIPE_KEY,
+  isFulfillmentRecipe,
   NOTIFICATION_CHANNEL_RECIPE_KEYS,
   type LeadFlowAutomationRecipeCatalogItem,
 } from '../catalog/automation-recipes.catalog';
@@ -181,6 +189,7 @@ export class LeadFlowAutomationService {
     private readonly configService: ConfigService,
     @Inject(PLATFORM_WHATSAPP_NOTIFICATION_CONFIG)
     private readonly platformWhatsAppConfig: PlatformWhatsAppNotificationConfigProvider,
+    @Optional() private readonly crmService?: CrmService,
   ) {}
 
   async list(ctx: RequestContext): Promise<LeadFlowAutomationListResponse> {
@@ -442,6 +451,79 @@ export class LeadFlowAutomationService {
       automationId: automation.id,
       status: automation.status,
     };
+  }
+
+  /**
+   * Keeps the two notice automations aligned with CRM > Configurações >
+   * Acompanhamento, like the stage advance above: a kind tracked by any pipeline
+   * of this context is published and active, otherwise it is paused.
+   */
+  async syncFulfillmentTracking(ctx: RequestContext): Promise<{
+    items: Array<{
+      kind: FulfillmentKind;
+      enabled: boolean;
+      automationId: string | null;
+      status: LeadFlowAutomationStatus | null;
+    }>;
+  }> {
+    const active = await this.resolveActiveContext(ctx);
+    const pipelines = await this.crmService!.listPipelines(ctx);
+    const tracked = new Set(
+      pipelines.map(
+        (pipeline) => readFulfillmentTracking(pipeline.settings)?.kind,
+      ),
+    );
+    const items: Awaited<
+      ReturnType<LeadFlowAutomationService['syncFulfillmentTracking']>
+    >['items'] = [];
+
+    for (const kind of ['order', 'reservation'] as const) {
+      const recipeKey = FULFILLMENT_RECIPE_KEYS[kind];
+      let automation = await this.automationsRepository.findOne({
+        where: { ...this.scopeWhere(ctx, active), recipeKey },
+        order: { updatedAt: 'DESC' },
+      });
+
+      if (!tracked.has(kind)) {
+        if (automation?.status === LeadFlowAutomationStatus.Active) {
+          await this.transition(
+            ctx,
+            automation,
+            LeadFlowAutomationStatus.Paused,
+          );
+          automation.status = LeadFlowAutomationStatus.Paused;
+        }
+      } else {
+        if (
+          !automation ||
+          automation.status === LeadFlowAutomationStatus.Archived
+        ) {
+          const created = await this.provision(ctx, { recipeKey });
+          automation = await this.automationsRepository.findOneOrFail({
+            where: { id: created.id },
+          });
+        }
+        if (!automation.publishedVersionId) {
+          await this.publish(ctx, automation.id);
+          automation = await this.automationsRepository.findOneOrFail({
+            where: { id: automation.id },
+          });
+        }
+        if (automation.status !== LeadFlowAutomationStatus.Active) {
+          await this.activate(ctx, automation.id);
+          automation.status = LeadFlowAutomationStatus.Active;
+        }
+      }
+
+      items.push({
+        kind,
+        enabled: tracked.has(kind),
+        automationId: automation?.id ?? null,
+        status: automation?.status ?? null,
+      });
+    }
+
+    return { items };
   }
 
   async getById(
@@ -839,6 +921,11 @@ export class LeadFlowAutomationService {
       'actions',
       recipe.defaultActionConfig,
     );
+    // An order notice answers a purchase: `false` is its contract, not a blank
+    // for the workspace's business hours to fill.
+    if (isFulfillmentRecipe(recipe.key)) {
+      automation.conditionConfig.businessHoursOnly = false;
+    }
     // The niche writes the first draft. It is a default and nothing more: the
     // text lands on the instance and the operator owns it from there, so
     // changing the copy catalog never rewrites an automation already in use.
@@ -1292,7 +1379,8 @@ export class LeadFlowAutomationService {
     const templateApproved = Boolean(
       resolvePlatformWhatsAppTemplate(whatsappTemplateKey),
     );
-    const platformWhatsAppAvailable = templateApproved && platformWhatsApp.enabled;
+    const platformWhatsAppAvailable =
+      templateApproved && platformWhatsApp.enabled;
     const platformWhatsAppReason = !templateApproved
       ? `${WHATSAPP_TEMPLATE_LABELS[whatsappTemplateKey] ?? 'Template'} ainda não aprovado pela Meta.`
       : !platformWhatsApp.enabled

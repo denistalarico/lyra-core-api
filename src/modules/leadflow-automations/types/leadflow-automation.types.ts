@@ -26,6 +26,7 @@ export type LeadFlowAutomationTrigger =
   | 'opportunity.created'
   | 'opportunity.updated'
   | 'opportunity.stage_changed'
+  | 'opportunity.fulfillment_changed'
   | 'opportunity.score_changed'
   | 'opportunity.hot_lead_detected'
   | 'opportunity.won'

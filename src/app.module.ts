@@ -46,6 +46,7 @@ import { LeadFlowSettingsModule } from './modules/leadflow-settings';
 import { PlatformSettingsModule } from './modules/platform-settings/platform-settings.module';
 import { LeadFlowAgentsModule } from './modules/leadflow-agents/leadflow-agents.module';
 import { LeadFlowAutomationsModule } from './modules/leadflow-automations/leadflow-automations.module';
+import { LeadFlowFulfillmentModule } from './modules/leadflow-fulfillment/leadflow-fulfillment.module';
 import { LeadFlowEventsModule } from './modules/leadflow-events/leadflow-events.module';
 import { LeadFlowBriefingModule } from './modules/leadflow-briefing/leadflow-briefing.module';
 import { HealthModule } from './modules/health/health.module';
@@ -135,6 +136,7 @@ import { ClientAreaAgencyModule } from './modules/client-area/agency/client-area
     PlatformSettingsModule,
     LeadFlowAgentsModule,
     LeadFlowAutomationsModule,
+    LeadFlowFulfillmentModule,
     LeadFlowEventsModule,
     LeadFlowBriefingModule,
     LeadFlowAnalyticsModule,

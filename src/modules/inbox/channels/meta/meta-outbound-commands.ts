@@ -17,6 +17,8 @@ export type SendMetaAutomationMessageInput = {
   connectionRef?: string | null;
   /** A follow-up cadence message: dropped if the lead must not be chased. */
   outreach?: boolean;
+  /** Order/reservation notice: ownership of the thread does not hold it. */
+  transactional?: boolean;
 };
 
 /**
@@ -44,7 +46,12 @@ export type MetaTextActor =
       decisionId: string;
       policyVersion: string;
     }
-  | { type: 'automation'; automationId: string; outreach?: boolean }
+  | {
+      type: 'automation';
+      automationId: string;
+      outreach?: boolean;
+      transactional?: boolean;
+    }
   | {
       type: 'followup';
       automationId: string | null;

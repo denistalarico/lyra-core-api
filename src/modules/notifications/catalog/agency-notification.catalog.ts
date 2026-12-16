@@ -293,6 +293,14 @@ export const AGENCY_NOTIFICATION_CATALOG: readonly NotificationDefinition[] = [
     NotificationRecipientStrategy.EXPLICIT_USERS,
     { defaultPriority: NotificationPriority.HIGH },
   ),
+  // F4B: an order or reservation notice that did not leave.
+  standard(
+    'leadflow.fulfillment.notice_failed',
+    'sales',
+    NotificationCategory.STATUS,
+    NotificationRecipientStrategy.EXPLICIT_USERS,
+    { defaultPriority: NotificationPriority.HIGH },
+  ),
   standard(
     'leadflow.daily_opportunity_summary.ready',
     'sales',

@@ -49,6 +49,7 @@ import { InstagramOutboundController } from '../inbox/channels/instagram/instagr
 import { FacebookMessengerOutboundController } from '../inbox/channels/facebook-messenger/facebook-messenger-outbound.controller';
 import { SmsOutboundController } from '../inbox/channels/sms/sms-outbound.controller';
 import { CrmController } from '../crm/crm.controller';
+import { LeadFlowFulfillmentNotificationController } from '../leadflow-fulfillment/leadflow-fulfillment-notification.controller';
 import { AgencyContactsController } from '../agency/agency-contacts.controller';
 import { LeadFlowAgendaController } from '../leadflow-agenda/leadflow-agenda.controller';
 import { LeadFlowAgendaSettingsController } from '../leadflow-settings/leadflow-agenda-settings.controller';
@@ -107,6 +108,7 @@ const controllers = [
   FacebookMessengerOutboundController,
   SmsOutboundController,
   CrmController,
+  LeadFlowFulfillmentNotificationController,
   AgencyContactsController,
   LeadFlowAgendaController,
   LeadFlowAgendaSettingsController,
@@ -425,6 +427,9 @@ describe('CA11 actual product controllers through the real HTTP bridge', () => {
       expect(Array.isArray(catalog.models)).toBe(true);
       return;
     }
+    // A pure catalog: no service call to inspect. The company's Business Mode
+    // is bound by the scope adapter (leadflow-client-area-scope.spec).
+    if (route.path === '/crm/fulfillment-statuses') return;
     if (route.path.endsWith('/lead-score')) {
       expect(calls[0]?.[0]).toEqual({
         tenantId: tenant,

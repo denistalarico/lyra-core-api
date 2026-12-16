@@ -60,6 +60,8 @@ export type SendWhatsAppAutomationMessageInput = {
   idempotencyKey: string;
   /** A follow-up cadence message: dropped if the lead must not be chased. */
   outreach?: boolean;
+  /** Order/reservation notice: ownership of the thread does not hold it. */
+  transactional?: boolean;
   text?: string | null;
   templateRef?: string | null;
   templateLanguage?: string | null;
@@ -99,6 +101,8 @@ type WhatsAppTextActor =
       type: 'automation';
       automationId: string;
       outreach?: boolean;
+      /** Order/reservation notice: ownership of the thread does not hold it. */
+      transactional?: boolean;
     };
 
 type SendWhatsAppMediaInput = {
@@ -229,8 +233,8 @@ export class WhatsAppOutboundService {
       );
     }
     if (
-      conversation.ownershipState !== 'ai_active' ||
-      !conversation.aiEnabled
+      !input.transactional &&
+      (conversation.ownershipState !== 'ai_active' || !conversation.aiEnabled)
     ) {
       throw new ConflictException(
         'Automatic message blocked by current conversation ownership.',
@@ -268,6 +272,7 @@ export class WhatsAppOutboundService {
           type: 'automation',
           automationId: input.automationId,
           outreach: input.outreach,
+          transactional: input.transactional,
         },
       );
       this.assertAutomationSendConfirmed(result.message);
@@ -360,6 +365,7 @@ export class WhatsAppOutboundService {
     }
     if (
       actor.type === 'automation' &&
+      !actor.transactional &&
       (conversation.ownershipState !== 'ai_active' || !conversation.aiEnabled)
     ) {
       throw new ConflictException(

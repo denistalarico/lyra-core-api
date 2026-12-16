@@ -25,6 +25,7 @@ import { LeadFlowWebhookDispatcherService } from './webhooks/leadflow-webhook-di
 import { LeadFlowWebhookEventIngressService } from './webhooks/leadflow-webhook-event-ingress.service';
 import { LeadFlowWebhookGate } from './webhooks/leadflow-webhook-gate.service';
 import { LeadFlowAutomationsController } from './leadflow-automations.controller';
+import { LeadFlowFulfillmentNotificationService } from './services/leadflow-fulfillment-notification.service';
 import { LeadFlowAutomationConfigSchemaService } from './services/leadflow-automation-config-schema.service';
 import { LeadFlowAutomationCrmActionService } from './services/leadflow-automation-crm-action.service';
 import { LeadFlowAutomationContextService } from './services/leadflow-automation-context.service';
@@ -158,6 +159,7 @@ import { LeadFlowAppointmentLifecycleSchedulerService } from './services/leadflo
     ScheduleFollowupExecutor,
     ScheduleAppointmentReminderExecutor,
     SendMessageExecutor,
+    LeadFlowFulfillmentNotificationService,
     AddOpportunityTagExecutor,
     RequestCsatExecutor,
     GenerateDailySummaryExecutor,
@@ -194,6 +196,7 @@ import { LeadFlowAppointmentLifecycleSchedulerService } from './services/leadflo
     LeadFlowAutomationService,
     LeadFlowAutomationRuntimeConfigService,
     LeadFlowAutomationCrmActionService,
+    LeadFlowFulfillmentNotificationService,
   ],
 })
 export class LeadFlowAutomationsModule {}

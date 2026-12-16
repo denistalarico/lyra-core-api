@@ -304,6 +304,36 @@ describe('WhatsAppOutboundService automation window', () => {
     );
   });
 
+  it('lets an order notice leave while a person attends, nothing else', async () => {
+    const service = build(new Date(Date.now() - 60 * 60 * 1_000));
+    conversation.ownershipState = 'human_active';
+    const sendText = jest
+      .spyOn(service as never, 'sendTextForActor' as never)
+      .mockResolvedValue({
+        message: { id: 'message-text', status: 'sent' },
+      } as never);
+    const send = (transactional?: boolean) =>
+      service.sendAutomationMessage({
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        conversationId: 'conversation',
+        automationId: 'automation',
+        idempotencyKey: 'fulfillment-1',
+        text: 'Seu pedido saiu.',
+        transactional,
+      });
+
+    await expect(send()).rejects.toThrow('conversation ownership');
+    await send(true);
+    conversation.ownershipState = 'ai_active';
+
+    expect(sendText).toHaveBeenCalledTimes(1);
+    expect(sendText).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ transactional: true }),
+    );
+  });
+
   it('carries the ordered parameters through to the template send', async () => {
     const service = build(new Date(Date.now() - 25 * 60 * 60 * 1_000));
     const sendTemplate = jest

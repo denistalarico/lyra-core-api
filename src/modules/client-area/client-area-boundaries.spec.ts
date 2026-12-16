@@ -281,6 +281,8 @@ describe('CA7 production route boundaries and Agency preservation', () => {
        "leadflow-analytics/leadflow-analytics.controller.ts:getOverview",
        "leadflow-analytics/leadflow-analytics.controller.ts:getRecommendations",
        "leadflow-analytics/leadflow-analytics.controller.ts:getTimeseries",
+       "leadflow-fulfillment/leadflow-fulfillment-notification.controller.ts:preview",
+       "leadflow-fulfillment/leadflow-fulfillment-notification.controller.ts:send",
        "leadflow-settings/leadflow-agency-settings.controller.ts:createSettings",
        "leadflow-settings/leadflow-agency-settings.controller.ts:getSettings",
        "leadflow-settings/leadflow-agency-settings.controller.ts:previewCompanyContext",

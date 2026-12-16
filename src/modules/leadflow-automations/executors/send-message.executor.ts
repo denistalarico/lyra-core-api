@@ -77,6 +77,8 @@ export class SendMessageExecutor implements AutomationExecutor {
     const channel = nullableString(request.payload.channel) ?? 'whatsapp';
     // Set by the follow-up cadence only; appointment messages are not chasing.
     const outreach = request.payload.outreach === true || undefined;
+    // Order and reservation notices (F4B): not tied to who holds the thread.
+    const transactional = request.payload.transactional === true || undefined;
     if (channel === 'instagram_direct' || channel === 'facebook_messenger') {
       return this.executeMetaSocial(request, channel, conversationId);
     }
@@ -129,7 +131,10 @@ export class SendMessageExecutor implements AutomationExecutor {
         // The order the variables appear in the operator's own text is the
         // order the template was built in — that is what the guide on the
         // configuration screen tells them to do.
-        templateParameters: rendered?.templateParameters ?? [],
+        templateParameters:
+          rendered?.templateParameters ??
+          stringList(request.payload.templateParameters),
+        transactional,
         connectionRef: nullableString(request.payload.connectionRef),
         outreach,
       });
@@ -196,6 +201,7 @@ export class SendMessageExecutor implements AutomationExecutor {
         text,
         connectionRef: nullableString(request.payload.connectionRef),
         outreach: request.payload.outreach === true || undefined,
+        transactional: request.payload.transactional === true || undefined,
       });
       return {
         status: 'confirmed',
@@ -244,6 +250,7 @@ export class SendMessageExecutor implements AutomationExecutor {
         text,
         connectionRef: nullableString(request.payload.connectionRef),
         outreach: request.payload.outreach === true || undefined,
+        transactional: request.payload.transactional === true || undefined,
       });
       return {
         status: 'confirmed',
@@ -289,6 +296,12 @@ function refused(errorCode: string): AutomationEffectResult {
     errorMessage: 'A mensagem automática não foi permitida no estado atual.',
     reference: null,
   };
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : [];
 }
 
 function stringField(value: unknown): string | null {

@@ -52,6 +52,7 @@ export const LEADFLOW_AUTOMATION_TRIGGER_KINDS: Record<
   'opportunity.created': 'event',
   'opportunity.updated': 'event',
   'opportunity.stage_changed': 'event',
+  'opportunity.fulfillment_changed': 'event',
   'opportunity.score_changed': 'event',
   'opportunity.hot_lead_detected': 'event',
   'opportunity.won': 'event',
@@ -117,6 +118,8 @@ export interface LeadFlowAutomationRecipeCatalogItem {
 
 const {
   ClinicsEsthetics,
+  EcommerceLight,
+  RetailStore,
   RestaurantsFood,
   RealEstate,
   EducationCourses,
@@ -238,6 +241,29 @@ function buildRecipe(seed: RecipeSeed): LeadFlowAutomationRecipeCatalogItem {
       ...(seed.schedulePolicy ?? {}),
     },
     safetyRules: [...BASE_SAFETY_RULES, ...(seed.extraSafetyRules ?? [])],
+  };
+}
+
+/** What the order and the reservation notices share. */
+function fulfillmentSeed() {
+  return {
+    requiredDependencies: [
+      LeadFlowAutomationDependency.EventFanOut,
+      LeadFlowAutomationDependency.MessageGeneration,
+    ],
+    category: LeadFlowAutomationCategory.Lifecycle,
+    tier: 'essential' as const,
+    trigger: 'opportunity.fulfillment_changed' as const,
+    primaryAction: 'send_message' as const,
+    limitsLabel:
+      'Mudança manual em "perguntar" espera a confirmação. Fora da janela do canal só sai por template aprovado; contato bloqueado ou que pediu para parar não recebe.',
+    // Transactional: it answers what the customer ordered, at any hour, whether
+    // or not a person is attending.
+    conditionConfig: {
+      businessHoursOnly: false,
+      stopIfReplied: false,
+      stopIfHandoff: false,
+    },
   };
 }
 
@@ -489,6 +515,27 @@ const ESSENTIAL_SEEDS: RecipeSeed[] = [
     // stage this advances to. Null until configured, so the automation stays in
     // "requires configuration" rather than guessing a destination.
     crmPolicy: { moveStageOnComplete: null, moveStageReasonCode: null },
+  },
+  // F4B. Which statuses speak, with what text and whether the team is asked
+  // first is configured per pipeline in CRM > Configurações > Acompanhamento;
+  // the instance is only the switch and the history.
+  {
+    ...fulfillmentSeed(),
+    key: 'order_status_updates',
+    name: 'Avisos de status do pedido',
+    description:
+      'Avisa o cliente quando o status do pedido muda, com o texto configurado no CRM.',
+    businessModeKeys: [RestaurantsFood, RetailStore, EcommerceLight],
+    whenLabel: 'Quando o status do pedido muda, pelo card ou pela etapa.',
+  },
+  {
+    ...fulfillmentSeed(),
+    key: 'reservation_updates',
+    name: 'Avisos de reserva',
+    description:
+      'Avisa o cliente quando a reserva é confirmada, recusada ou muda de status, com o texto configurado no CRM.',
+    businessModeKeys: [RestaurantsFood, EventsTourism, ClinicsEsthetics],
+    whenLabel: 'Quando o status da reserva muda, pelo card ou pela etapa.',
   },
 ];
 
@@ -748,6 +795,16 @@ export const APPOINTMENT_MESSAGE_RECIPE_KEYS: readonly string[] = [
   'appointment_confirmation',
   'appointment_no_show_recovery',
 ];
+
+/** The recipe that notifies each kind of tracking (F4B). */
+export const FULFILLMENT_RECIPE_KEYS = {
+  order: 'order_status_updates',
+  reservation: 'reservation_updates',
+} as const;
+
+export function isFulfillmentRecipe(recipeKey: string): boolean {
+  return Object.values<string>(FULFILLMENT_RECIPE_KEYS).includes(recipeKey);
+}
 
 export function isAppointmentMessageRecipe(recipeKey: string): boolean {
   return APPOINTMENT_MESSAGE_RECIPE_KEYS.includes(recipeKey);

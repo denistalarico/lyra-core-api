@@ -38,14 +38,86 @@ export type FulfillmentTrackingSettings = {
   stageMap: Record<string, string>;
 };
 
+export type FulfillmentNotificationResult =
+  | 'sending'
+  | 'sent'
+  | 'skipped'
+  | 'failed';
+
+/** One attempt to tell the customer about a status (F4B). */
+export type FulfillmentNotification = {
+  id: string;
+  status: string;
+  at: string;
+  origin: 'manual' | 'auto';
+  result: FulfillmentNotificationResult;
+  reason?: string | null;
+  channel?: string | null;
+  messageId?: string | null;
+};
+
 export type Fulfillment = {
   kind: FulfillmentKind;
   status: string;
   statusUpdatedAt: string;
   etaMinutes: number | null;
   summary?: Record<string, unknown>;
-  notifications?: Record<string, unknown>[];
+  notifications?: FulfillmentNotification[];
 };
+
+const SENDING_TIMEOUT_MS = 5 * 60 * 1_000;
+
+/**
+ * One message per `(card, status)`. `skipped` never reached the provider and may
+ * be tried again; after a `failed` or abandoned attempt the delivery is
+ * uncertain, so only a person may repeat it.
+ */
+export function fulfillmentNotificationBlock(
+  notifications: FulfillmentNotification[] | undefined,
+  status: string,
+  origin: 'manual' | 'auto',
+  now = Date.now(),
+):
+  | 'already_notified'
+  | 'notification_in_progress'
+  | 'previous_attempt_failed'
+  | null {
+  const attempts = (notifications ?? []).filter(
+    (item) => item.status === status,
+  );
+  if (attempts.some((item) => item.result === 'sent'))
+    return 'already_notified';
+  const pending = attempts.filter((item) => item.result === 'sending');
+  if (pending.some((item) => now - Date.parse(item.at) < SENDING_TIMEOUT_MS)) {
+    return 'notification_in_progress';
+  }
+  return origin === 'auto' &&
+    (pending.length > 0 || attempts.some((item) => item.result === 'failed'))
+    ? 'previous_attempt_failed'
+    : null;
+}
+
+/**
+ * Whether the automation sends on its own: always when the status is `auto`,
+ * and also in `ask` when no person made the change (D5).
+ */
+export function shouldAutoNotify(
+  config: FulfillmentStatusConfig | undefined,
+  actorType: string,
+): boolean {
+  return Boolean(
+    config?.enabled && (config.sendMode === 'auto' || actorType !== 'user'),
+  );
+}
+
+export function isTerminalFulfillmentStatus(
+  kind: FulfillmentKind,
+  key: string,
+): boolean {
+  return FULFILLMENT_STATUS_CATALOG[kind].some(
+    (item) => item.key === key && item.terminal,
+  );
+}
 
 const status = (
   key: string,

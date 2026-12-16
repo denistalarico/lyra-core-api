@@ -278,6 +278,11 @@ export const LEADFLOW_EVENT_CATALOG: LeadFlowEventCatalogItem[] = [
       etaMinutes: field('number', false, 'Prazo previsto em minutos.'),
       origin: field('string', true, 'field ou stage.'),
       actorType: field('string', true, 'user, ai, automation ou system.'),
+      notify: field(
+        'boolean',
+        true,
+        'Se o aviso ao cliente sai sozinho (mudança manual em "perguntar" não sai).',
+      ),
     },
   }),
   buildEvent({
@@ -953,6 +958,13 @@ export const LEADFLOW_AUTOMATION_TRIGGER_EVENT_MAPPINGS: LeadFlowEventTriggerMap
       trigger: 'opportunity.stage_changed',
       eventName: 'leadflow.crm.opportunity.stage.changed',
       status: 'mapped',
+    },
+    {
+      trigger: 'opportunity.fulfillment_changed',
+      eventName: 'leadflow.crm.opportunity.fulfillment.changed',
+      status: 'mapped',
+      notes:
+        'Status de pedido ou reserva (campo ou etapa). Só avisa quando o evento traz notify.',
     },
     {
       trigger: 'opportunity.score_changed',
