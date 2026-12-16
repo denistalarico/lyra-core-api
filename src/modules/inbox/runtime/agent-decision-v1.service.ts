@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -53,6 +53,24 @@ const SECONDARY_CONTEXT_SECTIONS = [
 ];
 /** Recent turns kept while lower-value context is still being trimmed. */
 const RECENT_MESSAGES_KEPT = 12;
+
+/**
+ * Above this the Business Mode layer is replaced by a marker, so the agent runs
+ * without the rules of its niche. The ready-made agents reach 8,600 characters;
+ * the rest is room for the fields an operator adds to the script or the flow.
+ */
+const BUSINESS_MODE_LAYER_MAX_CHARACTERS = 16_000;
+
+/**
+ * What to say first when a message shows immediate risk; a handoff alone leaves
+ * the contact waiting without knowing what not to do. General conduct only.
+ */
+const PHYSICAL_RISK_GUIDANCE =
+  'Exceção de segurança, em qualquer resposta ou handoff: se a mensagem indicar risco imediato no local (cheiro de queimado, faísca, choque, fogo, vazamento de gás), diga primeiro, em uma frase, a conduta segura e geral: não mexer nem religar, afastar-se e, se houver fogo, fumaça, gás ou alguém ferido, ligar para os Bombeiros (193). Não ensine reparo nem afirme a causa.';
+
+/** Sent only with `LEADFLOW_HEALTH_RISK_GUIDANCE_ENABLED=true`: the text needs a health professional's approval first. */
+const HEALTH_RISK_GUIDANCE =
+  'Exceção de saúde, em qualquer resposta ou handoff: se a mensagem indicar risco à saúde, diga primeiro, em uma frase, só a conduta geral do caso: dor no peito, falta de ar, desmaio ou perda súbita da visão, ligar para o SAMU (192); visão embaçada de repente, procurar atendimento médico ainda hoje; dúvida sobre dobrar, mudar ou parar um remédio, não alterar a dose sem falar com o médico ou farmacêutico. Não diagnostique, não avalie a gravidade e não oriente além disso.';
 
 export type CommercialActionPlanItem = {
   key: string;
@@ -206,8 +224,13 @@ export class AgentDecisionV1Service {
 
 @Injectable()
 export class AgentDecisionPromptBuilder {
-  readonly version = 'leadflow-prompt-compiler-v13';
-  readonly budgetCharacters = 24_000;
+  private readonly logger = new Logger(AgentDecisionPromptBuilder.name);
+  readonly version = 'leadflow-prompt-compiler-v14';
+  /**
+   * The fixed instructions alone take 18,000 to 26,000 characters; what is left
+   * is the company's registration and the conversation.
+   */
+  readonly budgetCharacters = 48_000;
 
   build(input: {
     businessMode: string;
@@ -279,6 +302,10 @@ export class AgentDecisionPromptBuilder {
       'Quando agent_operator trouxer um fluxo de atendimento, preencha sempre o campo flow com um dos movimentos permitidos ali e conduza somente a etapa em flow.node_id. Nunca invente etapa, ramo ou transição; sem fluxo, flow deve ser null.',
       'Com fluxo, handoff=true somente com flow.transition="handoff" (e o inverso). Não afirme na conversa que a etapa mudou nem cite o fluxo ao contato.',
       'Em handoff, informe apenas que uma pessoa da equipe continuará por este mesmo canal.',
+      PHYSICAL_RISK_GUIDANCE,
+      ...(process.env.LEADFLOW_HEALTH_RISK_GUIDANCE_ENABLED === 'true'
+        ? [HEALTH_RISK_GUIDANCE]
+        : []),
       `Preencha sempre intent com o assunto principal do contato na última mensagem, usando exatamente um destes valores: ${AGENT_INTENTS.map((key) => `${key} (${AGENT_INTENT_SPEC[key].description})`).join('; ')}. Se a mensagem for ambígua, use other e faça uma única pergunta para entender o que o contato precisa.`,
       'Siga o Escopo de agent_role: o assunto que não é do seu papel você não atende, não vende e não resolve, mesmo que o contexto da empresa tenha a resposta. Nunca ofereça preço, plano ou compra em suporte, nem diagnóstico, garantia ou reembolso em vendas.',
       `Preencha sempre disposition com exatamente um destes valores: ${AGENT_DISPOSITIONS.map((key) => `${key} (${AGENT_DISPOSITION_SPEC[key]})`).join('; ')}. Na dúvida, use continue.`,
@@ -313,7 +340,7 @@ export class AgentDecisionPromptBuilder {
     ].join('\n');
     const platformLayer = this.layer(
       'platform_policy',
-      'platform-system-policy-v18',
+      'platform-system-policy-v19',
       'trusted',
       platformPolicy,
     );
@@ -345,6 +372,7 @@ export class AgentDecisionPromptBuilder {
       'trusted',
       this.limitTrustedLayer(
         input.businessModeInstruction ?? { key: input.businessMode },
+        input.businessMode,
       ),
     );
     const transitionCatalogLayer = this.layer(
@@ -592,10 +620,13 @@ export class AgentDecisionPromptBuilder {
     };
   }
 
-  private limitTrustedLayer(value: unknown) {
+  private limitTrustedLayer(value: unknown, businessMode: string) {
     const serialized =
       typeof value === 'string' ? value : this.stableStringify(value);
-    if (serialized.length <= 8_000) return value;
+    if (serialized.length <= BUSINESS_MODE_LAYER_MAX_CHARACTERS) return value;
+    this.logger.warn(
+      `business_mode layer dropped: ${businessMode} has ${serialized.length} characters (limit ${BUSINESS_MODE_LAYER_MAX_CHARACTERS}).`,
+    );
     return {
       truncated: true,
       originalHash: createHash('sha256').update(serialized).digest('hex'),

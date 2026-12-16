@@ -196,9 +196,63 @@ describe('flow in the operator layer', () => {
     expect(layer).toContain('Ramo [reservation] "Reserva"');
     // The script of the text mode stays stored but is not shown.
     expect(layer).not.toContain('Sabor [sabor]');
-    // Steps beyond the legal moves never reach the model.
-    expect(layer).not.toContain('order_payment');
-    expect(layer).not.toContain('Pagamento');
+  });
+
+  it('offers each jump with the fields it requires, and only those still open', () => {
+    const first = compileAgentOperatorLayer(profile, at('need'));
+    expect(first).toContain('Pulos permitidos só quando');
+    expect(first).toContain(
+      'flow={node_id:"order_custom",transition:"branch",branch_id:"order"}, exige orderItems →',
+    );
+    expect(first).toContain(
+      'flow={node_id:"res_notes",transition:"branch",branch_id:"reservation"}, exige requestedSchedule, partySize →',
+    );
+    // The address counts only for a delivery.
+    expect(first).toContain(
+      'flow={node_id:"order_payment",transition:"branch",branch_id:"order"}, exige orderItems, itemNotes, fulfillmentType, deliveryAddress (só se for entrega) →',
+    );
+    // Next turn, everything but the notes is known: straight to the summary.
+    const second = compileAgentOperatorLayer(
+      profile,
+      at('order_items'),
+      new Set([
+        'orderItems',
+        'fulfillmentType',
+        'deliveryAddress',
+        'paymentMethod',
+      ]),
+    );
+    expect(second).toContain(
+      'flow={node_id:"order_summary",transition:"advance",branch_id:null}, exige itemNotes,',
+    );
+    expect(second).not.toContain('"order_payment"');
+    expect(second).not.toContain('"order_fulfillment"');
+  });
+
+  it('keeps the jumps of a large flow within their room', () => {
+    const large = normalizeAgentAttendance({
+      mode: 'flow',
+      flow: {
+        version: 1,
+        entryNodeId: 'n0',
+        nodes: Array.from({ length: 24 }, (_, index) => ({
+          id: `n${index}`,
+          type: 'collect_info',
+          title: `Etapa ${index}`,
+          instruction: 'x'.repeat(ATTENDANCE_FLOW_LIMITS.instruction),
+          collects: [{ key: `campo_${index}`, label: `Campo ${index}` }],
+          ...(index < 23 ? { next: `n${index + 1}` } : {}),
+        })),
+      },
+    })!;
+    const layer = compileAgentOperatorLayer(
+      { ...profile, attendance: large },
+      null,
+    );
+    const jumps = layer.slice(layer.indexOf('Pulos permitidos'));
+    expect(jumps).toContain('node_id:"n1"');
+    expect(jumps).not.toContain('node_id:"n23"');
+    expect(jumps.length).toBeLessThan(7_000);
   });
 
   it('starts at the entry and merges the greeting with the next step', () => {

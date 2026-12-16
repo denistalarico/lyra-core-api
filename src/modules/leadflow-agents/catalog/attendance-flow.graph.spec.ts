@@ -6,6 +6,7 @@ import {
 import {
   activeFlowNodes,
   attendanceFlowWarnings,
+  conditionalFlowMoves,
   legalFlowMoves,
   nextFlowState,
   requiredFlowFields,
@@ -124,6 +125,52 @@ describe('attendance flow graph', () => {
       const moves = legalFlowMoves(flow, at('bye'));
       expect(moves).toContainEqual({ transition: 'stay', nodeId: 'bye' });
       expect(moves).toContainEqual({ transition: 'advance', nodeId: 'greet' });
+    });
+  });
+
+  describe('conditional moves', () => {
+    it('lists only jumps the server accepts with the fields, and refuses without', () => {
+      const states = [null, ...flow.nodes.map((node) => at(node.id))];
+      let checked = 0;
+      for (const state of states)
+        for (const { move: jump, requires } of conditionalFlowMoves(
+          flow,
+          state,
+        )) {
+          const decision = move(
+            jump.nodeId,
+            jump.transition,
+            jump.branchId ?? null,
+          );
+          const handoff = jump.transition === 'handoff';
+          const keys = requires
+            .filter((collect) => !collect.onlyIf)
+            .map((collect) => collect.key);
+          expect(ok(state, decision, handoff, new Set(keys))).toBeNull();
+          for (const missing of keys)
+            expect(
+              ok(
+                state,
+                decision,
+                handoff,
+                new Set(keys.filter((key) => key !== missing)),
+              ),
+            ).not.toBeNull();
+          checked += 1;
+        }
+      expect(checked).toBeGreaterThan(5);
+    });
+
+    it('leaves out what is already legal or already answered', () => {
+      const known = new Set(['orderItems', 'fulfillmentType', 'paymentMethod']);
+      // The address stays: it is unknown and the model judges if it applies.
+      expect(
+        conditionalFlowMoves(flow, at('order_items'), known).map(
+          (item) => item.move.nodeId,
+        ),
+      ).toEqual(['order_address', 'order_summary']);
+      // No jump past a branch that is not chosen yet.
+      expect(conditionalFlowMoves(flow, null)).toEqual([]);
     });
   });
 

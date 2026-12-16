@@ -1,3 +1,14 @@
+import { Logger } from '@nestjs/common';
+import { readAgentAttendance } from '../../leadflow-agents/catalog/agent-attendance.catalog';
+import { LEADFLOW_AGENT_PRESETS } from '../../leadflow-agents/catalog/agent-presets.catalog';
+import { ATTENDANCE_FLOW_MODELS } from '../../leadflow-agents/catalog/attendance-flow.catalog';
+import { LEADFLOW_BUSINESS_MODE_TEMPLATES } from '../../leadflow-settings/catalog/business-mode-templates.catalog';
+import type { LeadFlowBusinessModeTemplateEntity } from '../../leadflow-settings/entities/leadflow-business-mode-template.entity';
+import {
+  businessModeInstructionFor,
+  playbookForCapabilities,
+  selectConversationPlaybook,
+} from './agent-decision-inputs';
 import { AgentDecisionPromptBuilder } from './agent-decision-v1.service';
 
 describe('AgentDecisionPromptBuilder layered compiler', () => {
@@ -158,7 +169,7 @@ describe('AgentDecisionPromptBuilder layered compiler', () => {
         identity: { publicName: 'Demo' },
         service: { businessHours: 'seg a sex, 9h às 18h' },
         policies: 'troca em 7 dias',
-        faq: 'f'.repeat(30_000),
+        faq: 'f'.repeat(60_000),
       },
     });
     expect(result.untrustedData).toContain('recente-0:');
@@ -166,5 +177,111 @@ describe('AgentDecisionPromptBuilder layered compiler', () => {
     expect(result.untrustedData).toContain('troca em 7 dias');
     expect(result.untrustedData).toContain('"truncatedSections":["faq"]');
     expect(result.untrustedData).not.toContain('fffff');
+  });
+
+  describe('limits', () => {
+    const agents = [
+      ...LEADFLOW_AGENT_PRESETS.map((preset) => ({
+        name: preset.key,
+        mode: preset.businessModeKey,
+        type: preset.type,
+        attendance: readAgentAttendance(preset.behaviorConfig.attendance),
+      })),
+      ...ATTENDANCE_FLOW_MODELS.map((model) => ({
+        name: model.key,
+        mode: model.modes[0],
+        type: 'sales',
+        attendance: readAgentAttendance({
+          version: 2,
+          mode: 'flow',
+          instructions: '',
+          flow: model.flow,
+        }),
+      })),
+    ].flatMap((agent) => {
+      const template = LEADFLOW_BUSINESS_MODE_TEMPLATES.find(
+        (item) => String(item.key) === String(agent.mode),
+      ) as unknown as LeadFlowBusinessModeTemplateEntity | undefined;
+      return template ? [{ ...agent, template }] : [];
+    });
+    // About 5,000 characters: what a company usually registers.
+    const companyContext = {
+      identity: {
+        publicName: 'Demo',
+        summary: 'resumo '.repeat(60),
+        differentiators: 'diferencial '.repeat(25),
+        targetAudience: 'famílias '.repeat(20),
+      },
+      offers: Array.from(
+        { length: 12 },
+        (_, index) => `Item ${index + 1}: ${'descrição '.repeat(8)}`,
+      ),
+      businessHours: 'Segunda a sábado, das 9h às 18h.',
+      policies: 'política '.repeat(60),
+      contact: { address: 'Rua Exemplo, 100' },
+      faq: Array.from({ length: 10 }, (_, index) => ({
+        question: `Pergunta ${index + 1}?`,
+        answer: 'resposta '.repeat(16),
+      })),
+      links: ['https://exemplo.test'],
+    };
+
+    it.each(agents)(
+      'keeps the niche rules and a normal registration for $name',
+      ({ mode, type, attendance, template }) => {
+        const playbook = playbookForCapabilities(
+          selectConversationPlaybook(template, mode, type, attendance, null),
+          { forms: true },
+        );
+        const result = builder.build({
+          ...base,
+          businessMode: mode,
+          agent: { ...base.agent, type, attendance },
+          companyContext,
+          businessModeInstruction: businessModeInstructionFor(
+            template,
+            mode,
+            playbook,
+          ),
+          messages: Array.from({ length: 20 }, (_, index) => ({
+            direction: index % 2 ? 'outbound' : 'inbound',
+            content: `mensagem-${index} ${'x'.repeat(120)}`,
+          })),
+        });
+        expect(result.systemPolicy).toContain('"conversationPlaybook"');
+        expect(result.systemPolicy).not.toContain('"truncated":true');
+        expect(result.untrustedData).not.toContain('truncatedSections');
+        expect(result.untrustedData).toContain('mensagem-0 ');
+      },
+    );
+
+    it('says in the log when a layer is over the limit', () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const result = builder.build({
+        ...base,
+        businessModeInstruction: { prompt: 'x'.repeat(20_000) },
+      });
+      expect(result.systemPolicy).toContain('"truncated":true');
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('business_mode layer dropped: agency_services'),
+      );
+      warn.mockRestore();
+    });
+  });
+
+  it('gives the physical-risk conduct always and the health one only when approved', () => {
+    const key = 'LEADFLOW_HEALTH_RISK_GUIDANCE_ENABLED';
+    const previous = process.env[key];
+    try {
+      delete process.env[key];
+      const off = builder.build(base).systemPolicy;
+      expect(off).toContain('Bombeiros (193)');
+      expect(off).not.toContain('SAMU');
+      process.env[key] = 'true';
+      expect(builder.build(base).systemPolicy).toContain('SAMU (192)');
+    } finally {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    }
   });
 });

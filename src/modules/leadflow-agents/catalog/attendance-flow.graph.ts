@@ -2,6 +2,7 @@ import {
   ATTENDANCE_FLOW_LIMITS,
   ATTENDANCE_STEP_TYPES,
   type AttendanceFlow,
+  type AttendanceFlowCollect,
   type AttendanceFlowNode,
   type AttendanceFlowState,
 } from './attendance-flow.catalog';
@@ -144,6 +145,28 @@ function moveFor(
   };
 }
 
+type FlowStart = {
+  origin: 'advance' | 'branch';
+  startId: string;
+  branchId?: string;
+};
+
+/** Where the flow goes on from the current step (its ramos, or its successor). */
+function forwardStarts(
+  flow: AttendanceFlow,
+  current: AttendanceFlowNode | undefined,
+): FlowStart[] {
+  if (!current || current.type === 'end')
+    return [{ origin: 'advance', startId: flow.entryNodeId }];
+  if (current.type === 'branch')
+    return (current.branches ?? []).map((branch) => ({
+      origin: 'branch',
+      startId: branch.to,
+      branchId: branch.id,
+    }));
+  return current.next ? [{ origin: 'advance', startId: current.next }] : [];
+}
+
 /** Every move the model may make this turn. */
 export function legalFlowMoves(
   flow: AttendanceFlow,
@@ -152,18 +175,9 @@ export function legalFlowMoves(
 ): FlowMove[] {
   const current = flowNodeById(flow, state?.nodeId);
   const moves: FlowMove[] = [];
-  const restartsFlow = !current || current.type === 'end';
-  if (restartsFlow) {
-    for (const id of flowSkipChain(flow, flow.entryNodeId, known))
-      moves.push(moveFor(flow, 'advance', id));
-  } else if (current.type === 'branch') {
-    for (const branch of current.branches ?? [])
-      for (const id of flowSkipChain(flow, branch.to, known))
-        moves.push(moveFor(flow, 'branch', id, branch.id));
-  } else if (current.next) {
-    for (const id of flowSkipChain(flow, current.next, known))
-      moves.push(moveFor(flow, 'advance', id));
-  }
+  for (const { origin, startId, branchId } of forwardStarts(flow, current))
+    for (const id of flowSkipChain(flow, startId, known))
+      moves.push(moveFor(flow, origin, id, branchId));
   // Changing one's mind mid-way: the ramos of the branch steps above, except
   // the one the conversation is already in.
   if (current)
@@ -184,6 +198,65 @@ export function legalFlowMoves(
     seen.add(key);
     return true;
   });
+}
+
+export type ConditionalFlowMove = {
+  move: FlowMove;
+  /** Fields this decision must register for the server to accept the move. */
+  requires: AttendanceFlowCollect[];
+};
+
+/** The contact already gave what this step asks for: nothing to do there. */
+function answered(node: AttendanceFlowNode, known: KnownFlowFields): boolean {
+  if (node.type !== 'collect_info') return false;
+  const collects = node.collects ?? [];
+  const required = collects.filter((collect) => !collect.onlyIf);
+  const asked = required.length ? required : collects;
+  return asked.length > 0 && asked.every((collect) => known.has(collect.key));
+}
+
+/**
+ * Moves the server accepts only if this very decision registers the fields of
+ * the steps in between (`validateFlowDecision` counts them). They are not in
+ * `legalFlowMoves`, which knows only what came before the message; without
+ * them the model stays one step behind a contact who answers several steps at
+ * once. Nearest first.
+ */
+export function conditionalFlowMoves(
+  flow: AttendanceFlow,
+  state: AttendanceFlowState | null,
+  known: KnownFlowFields = NO_FIELDS,
+): ConditionalFlowMove[] {
+  const everyField = new Set([
+    ...known,
+    ...allFlowCollects(flow).map((collect) => collect.key),
+  ]);
+  const found: Array<ConditionalFlowMove & { depth: number }> = [];
+  for (const start of forwardStarts(flow, flowNodeById(flow, state?.nodeId))) {
+    const legal = new Set(flowSkipChain(flow, start.startId, known));
+    const requires: AttendanceFlowCollect[] = [];
+    flowSkipChain(flow, start.startId, everyField).forEach((id, depth) => {
+      const node = flowNodeById(flow, id) as AttendanceFlowNode;
+      if (!legal.has(id) && !answered(node, known))
+        found.push({
+          move: moveFor(flow, start.origin, id, start.branchId),
+          requires: [...requires],
+          depth,
+        });
+      if (node.type !== 'collect_info') return;
+      for (const collect of node.collects ?? []) {
+        const onlyIf = collect.onlyIf ?? node.onlyIf;
+        if (
+          !known.has(collect.key) &&
+          !requires.some((item) => item.key === collect.key)
+        )
+          requires.push({ ...collect, ...(onlyIf ? { onlyIf } : {}) });
+      }
+    });
+  }
+  return found
+    .sort((left, right) => left.depth - right.depth)
+    .map(({ move, requires }) => ({ move, requires }));
 }
 
 export type FlowViolation =

@@ -13,9 +13,11 @@ import {
   type AttendanceFlowState,
 } from '../../leadflow-agents/catalog/attendance-flow.catalog';
 import {
+  conditionalFlowMoves,
   flowBranchSource,
   flowNodeById,
   legalFlowMoves,
+  type FlowMove,
   type KnownFlowFields,
 } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { resolveAgentRolePolicy } from '../../leadflow-agents/catalog/agent-role-policy.catalog';
@@ -297,6 +299,10 @@ export function compileAgentOperatorLayer(
   ].join('\n');
 }
 
+function flowMoveText(move: FlowMove): string {
+  return `flow={node_id:"${move.nodeId}",transition:"${move.transition}",branch_id:${move.branchId ? `"${move.branchId}"` : 'null'}}`;
+}
+
 function describeFlowNode(
   node: AttendanceFlowNode,
   withTypeRule: boolean,
@@ -328,6 +334,9 @@ function describeFlowNode(
     parts.push(`Etapa condicional: só se ${onlyIf}; se não valer, pule-a.`);
   return parts.join(' ');
 }
+
+/** Room for the conditional jumps; past it, the farthest ones are left out. */
+const FLOW_JUMPS_MAX_CHARACTERS = 6_000;
 
 /**
  * The flow compiled for one turn: where the conversation stands and the moves
@@ -363,7 +372,7 @@ export function compileAttendanceFlowBlock(
   for (const move of moves) {
     const node = flowNodeById(flow, move.nodeId) as AttendanceFlowNode;
     const branch = flowBranchSource(flow, state?.nodeId, move.branchId)?.branch;
-    const decision = `flow={node_id:"${node.id}",transition:"${move.transition}",branch_id:${move.branchId ? `"${move.branchId}"` : 'null'}}`;
+    const decision = flowMoveText(move);
     const label =
       move.transition === 'stay'
         ? 'Ficar nesta etapa'
@@ -384,9 +393,29 @@ export function compileAttendanceFlowBlock(
     typesExplained.add(node.type);
     lines.push(`  • ${label}: ${decision}${detail}`);
   }
-  lines.push(
-    '  Se o contato já respondeu o que etapas seguintes pedem, registre tudo em extracted_facts: as etapas já preenchidas podem ser puladas quando aparecerem como movimento.',
-  );
+  const jumps: string[] = [];
+  let jumpCharacters = 0;
+  for (const { move, requires } of conditionalFlowMoves(flow, state, known)) {
+    const node = flowNodeById(flow, move.nodeId) as AttendanceFlowNode;
+    const fields = requires.map((collect) => {
+      const onlyIf = clean(collect.onlyIf, ATTENDANCE_FLOW_LIMITS.onlyIf);
+      return `${collect.key}${onlyIf ? ` (só se ${onlyIf})` : ''}`;
+    });
+    const line = `  • ${flowMoveText(move)}, exige ${fields.join(', ')} → ${describeFlowNode(node, !typesExplained.has(node.type))}`;
+    jumpCharacters += line.length;
+    if (jumpCharacters > FLOW_JUMPS_MAX_CHARACTERS) break;
+    typesExplained.add(node.type);
+    jumps.push(line);
+  }
+  if (jumps.length)
+    lines.push(
+      '  Pulos permitidos só quando o contato já respondeu todos os campos exigidos: registre cada um em extracted_facts nesta mesma decisão, com evidence_refs (uma negativa também é resposta: "sem alterações"), e vá para a etapa mais adiante cujas exigências estejam todas atendidas. Nunca pergunte o que ele já disse. Sem o registro dos campos, o servidor rejeita o pulo:',
+      ...jumps,
+    );
+  else
+    lines.push(
+      '  Registre em extracted_facts tudo o que o contato já respondeu, mesmo que seja de outra etapa.',
+    );
   return lines;
 }
 

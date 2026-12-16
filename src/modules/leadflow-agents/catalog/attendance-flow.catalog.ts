@@ -351,7 +351,7 @@ export const ATTENDANCE_STEP_TEMPLATES: AttendanceStepTemplate[] = [
     type: 'collect_info',
     title: 'Escolher itens',
     instruction:
-      'Descubra o que o contato quer pedir: item, sabor, tamanho e quantidade. Só ofereça o que estiver no cadastro.',
+      'Descubra o que o contato quer pedir: item, sabor e tamanho. "Um" ou "uma" já é quantidade 1: só pergunte a quantidade se o contato não a disser. Só ofereça o que estiver no cadastro.',
     collects: [{ key: 'orderItems', label: 'Itens do pedido' }],
     modes: RESTAURANTS,
   },
