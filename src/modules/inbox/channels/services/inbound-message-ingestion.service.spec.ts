@@ -1,9 +1,11 @@
+import { ScheduledItemEntity } from '../../../appointments/entities/scheduled-item.entity';
 import { CrmOpportunityEntity } from '../../../crm/entities/crm-opportunity.entity';
 import { ContactEntity } from '../../../contacts/entities/contact.entity';
 import { LeadFlowAgentEntity } from '../../../leadflow-agents/entities/leadflow-agent.entity';
 import { LeadFlowAutomationStatus } from '../../../leadflow-automations/enums/leadflow-automation-status.enum';
 import { LeadFlowFollowupIdleDetectorService } from '../../../leadflow-automations/services/leadflow-followup-idle-detector.service';
 import { LeadFlowEventDeliveryEntity } from '../../../leadflow-events/entities';
+import { InboxAgentDecisionEntity } from '../../entities/inbox-agent-decision.entity';
 import { InboxChannelContactIdentityEntity } from '../../entities/inbox-channel-contact-identity.entity';
 import { InboxChannelEntity } from '../../entities/inbox-channel.entity';
 import { InboxConversationEntity } from '../../entities/inbox-conversation.entity';
@@ -118,6 +120,10 @@ function createHarness(
     getMany: jest.fn().mockResolvedValue([]),
     update: jest.fn(),
   };
+  const scheduledRepository = {
+    exists: jest.fn().mockResolvedValue(false),
+  };
+  const decisionRepository = { findOne: jest.fn().mockResolvedValue(null) };
   const manager = {
     query: jest.fn().mockResolvedValue([]),
     getRepository: jest.fn((entity) => {
@@ -147,6 +153,8 @@ function createHarness(
             scopeKind: 'agency',
           }),
         };
+      if (entity === ScheduledItemEntity) return scheduledRepository;
+      if (entity === InboxAgentDecisionEntity) return decisionRepository;
       if (entity === InboxSettingsEntity) return settingsRepository;
       if (entity === LeadFlowAgentEntity) return agentRepository;
       if (entity === InboxChannelContactIdentityEntity)
@@ -181,6 +189,8 @@ function createHarness(
     notification,
     activationPolicy,
     opportunityRepository,
+    scheduledRepository,
+    decisionRepository,
     savedContact: chain.getOne,
   };
 }
@@ -843,6 +853,212 @@ describe('InboundMessageIngestionService durable invariants', () => {
       archivedAt: null,
     });
     expect(harness.state.batches).toHaveLength(1);
+  });
+});
+
+describe('InboundMessageIngestionService service cycle (§8A.6)', () => {
+  const HOUR = 3_600_000;
+  const memory = {
+    leadflowPlaybookProgress: { schemaVersion: 1, phase: 'offer' },
+    leadflowScope: { redirects: { sales_interest: {} } },
+    leadflowDisposition: { outOfScopeStreak: 1 },
+    keep: 'me',
+  };
+
+  async function ended(
+    overrides: Record<string, unknown> = {},
+    endedHoursAgo = 1,
+  ) {
+    const harness = createHarness();
+    const endedAt = new Date(Date.now() - endedHoursAgo * HOUR);
+    await harness.service.ingest({
+      ...message('before'),
+      occurredAt: new Date(endedAt.getTime() - HOUR),
+    });
+    harness.state.batches[0].status = 'completed';
+    Object.assign(harness.state.conversation!, {
+      status: 'resolved',
+      ownershipState: 'closed',
+      aiEnabled: false,
+      unreadCount: 0,
+      closedAt: endedAt,
+      metadata: { ...memory },
+      ...overrides,
+    });
+    harness.notification.publishInboundMessage.mockClear();
+    return { harness, endedAt };
+  }
+
+  it.each(['ok', 'OK! Combinado', 'Valeu, obrigado 👍🏽', '🙏'])(
+    'keeps %j after the end without reopening, answering or notifying',
+    async (content) => {
+      const { harness, endedAt } = await ended();
+
+      const result = await harness.service.ingest({
+        ...message('thanks'),
+        content,
+      });
+
+      expect(result.conversation).toMatchObject({
+        status: 'resolved',
+        ownershipState: 'closed',
+        aiEnabled: false,
+        unreadCount: 0,
+        closedAt: endedAt,
+        metadata: memory,
+      });
+      expect(result.conversation.metadata).not.toHaveProperty('cycle');
+      expect(harness.state.messages).toHaveLength(2);
+      expect(harness.state.batches).toHaveLength(1);
+      expect(harness.notification.publishInboundMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not requalify a disqualified contact over a thank-you', async () => {
+    const { harness } = await ended({
+      status: 'closed',
+      qualificationStatus: 'disqualified',
+      qualificationReason: 'commercial_refusal',
+    });
+
+    const result = await harness.service.ingest({
+      ...message('thanks'),
+      content: 'ok obrigado',
+    });
+
+    expect(result.conversation).toMatchObject({
+      status: 'closed',
+      qualificationStatus: 'disqualified',
+    });
+  });
+
+  it('keeps it even while the card is still open', async () => {
+    const { harness } = await ended();
+    harness.opportunityRepository.findOne.mockResolvedValue({ id: 'card' });
+
+    const result = await harness.service.ingest({
+      ...message('thanks'),
+      content: 'combinado',
+    });
+
+    expect(result.conversation.status).toBe('resolved');
+  });
+
+  it.each([
+    ['a question', 'ok?', 1],
+    ['a request', 'ok, quanto custa?', 1],
+    ['a greeting', 'oi, tudo bem', 1],
+    ['a thank-you past the window', 'obrigado', 25],
+  ])('opens a new cycle on %s', async (_label, content, hours) => {
+    const { harness } = await ended({}, hours);
+
+    const result = await harness.service.ingest({
+      ...message('back'),
+      content,
+    });
+
+    expect(result.conversation.status).toBe('new');
+    expect(result.conversation.metadata).toHaveProperty('cycle.index', 2);
+  });
+
+  it('starts over: memory reset and the ended service summarised', async () => {
+    const { harness, endedAt } = await ended({ status: 'closed' });
+    harness.decisionRepository.findOne.mockResolvedValue({
+      proposal: { service: 'Plano mensal' },
+    });
+    harness.opportunityRepository.findOne.mockImplementation(
+      async ({ where }) =>
+        where.status === 'lost' ? { lostReason: 'no_response' } : null,
+    );
+    const input = { ...message('back'), content: 'Oi, quero um orçamento' };
+
+    const result = await harness.service.ingest(input);
+
+    expect(result.conversation.metadata).toMatchObject({
+      keep: 'me',
+      cycle: {
+        index: 2,
+        startedAt: input.occurredAt!.toISOString(),
+        previous: [
+          {
+            closedAt: endedAt.toISOString(),
+            closure: 'closed',
+            lostReason: 'no_response',
+            summary: 'Plano mensal',
+          },
+        ],
+      },
+    });
+    expect(result.conversation.metadata).not.toHaveProperty(
+      'leadflowPlaybookProgress',
+    );
+    expect(result.conversation.metadata).not.toHaveProperty('leadflowScope');
+    expect(result.conversation.metadata).not.toHaveProperty(
+      'leadflowDisposition',
+    );
+    expect(harness.state.batches).toHaveLength(2);
+  });
+
+  it('starts the cycle at what the business wrote after the end', async () => {
+    const { harness, endedAt } = await ended();
+    const offer = {
+      id: 'offer',
+      direction: 'outbound',
+      occurredAt: new Date(endedAt.getTime() + 60_000),
+      content: 'Quer remarcar?',
+    };
+    harness.state.messages.push(offer);
+
+    const result = await harness.service.ingest({
+      ...message('answer'),
+      content: 'ok',
+    });
+
+    expect(result.conversation.status).toBe('new');
+    expect(result.conversation.metadata).toHaveProperty(
+      'cycle.startedAt',
+      offer.occurredAt.toISOString(),
+    );
+  });
+
+  it('takes a late delivery written before the opening message', async () => {
+    const { harness, endedAt } = await ended();
+    await harness.service.ingest({ ...message('second'), content: 'Oi?' });
+    const late = {
+      ...message('first'),
+      content: 'Quero outro pedido',
+      occurredAt: new Date(endedAt.getTime() + 60_000),
+    };
+
+    const result = await harness.service.ingest(late);
+
+    expect(result.conversation.metadata).toHaveProperty(
+      'cycle.startedAt',
+      late.occurredAt.toISOString(),
+    );
+  });
+
+  it.each([
+    ['an open card', {}, 'card'],
+    ['a person on the thread', { ownershipState: 'human_active' }, 'person'],
+    ['something on the agenda', {}, 'agenda'],
+  ])('continues the same cycle with %s', async (_label, overrides, reason) => {
+    const { harness } = await ended({ status: 'archived', ...overrides });
+    if (reason === 'card') {
+      harness.opportunityRepository.findOne.mockResolvedValue({ id: 'card' });
+    }
+    if (reason === 'agenda') {
+      harness.scheduledRepository.exists.mockResolvedValue(true);
+    }
+
+    const result = await harness.service.ingest({
+      ...message('back'),
+      content: 'Ainda dá tempo?',
+    });
+
+    expect(result.conversation.status).toBe('new');
+    expect(result.conversation.metadata).toMatchObject(memory);
+    expect(result.conversation.metadata).not.toHaveProperty('cycle');
   });
 });
 

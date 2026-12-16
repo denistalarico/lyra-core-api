@@ -19,7 +19,7 @@ export async function hasProtectedLeadCommitment(
   manager: EntityManager,
   conversation: InboxConversationEntity,
 ): Promise<boolean> {
-  const { tenantId, workspaceId, id, contactId, opportunityId } = conversation;
+  const { tenantId, workspaceId, id } = conversation;
   const handedOff = await manager
     .getRepository(InboxConversationEventEntity)
     .exists({
@@ -31,6 +31,15 @@ export async function hasProtectedLeadCommitment(
       },
     });
   if (handedOff) return true;
+  return hasFutureLeadCommitment(manager, conversation);
+}
+
+/** Something still to happen with this lead on the agenda. */
+export async function hasFutureLeadCommitment(
+  manager: EntityManager,
+  conversation: InboxConversationEntity,
+): Promise<boolean> {
+  const { tenantId, workspaceId, id, contactId, opportunityId } = conversation;
 
   // A link to this conversation or card is already this company's. A contact
   // may be shared, so that one is also narrowed to the company.

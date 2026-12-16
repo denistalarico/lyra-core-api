@@ -46,6 +46,7 @@ function build(
     automationSchedule?: Record<string, unknown> | null;
     ownershipState?: string;
     qualificationStatus?: string;
+    status?: string;
   } = {},
 ) {
   const execute = jest.fn().mockResolvedValue({});
@@ -76,6 +77,7 @@ function build(
     findOne: jest.fn().mockResolvedValue({
       id: 'conversation-1',
       ownershipState: overrides.ownershipState ?? 'paused',
+      status: overrides.status ?? 'open',
       qualificationStatus: overrides.qualificationStatus ?? 'qualified',
     }),
   } as unknown as Repository<InboxConversationEntity>;
@@ -165,6 +167,14 @@ describe('LeadFlowBusinessHoursClosedDetectorService', () => {
 
   it('stays quiet while the agent is answering the conversation', async () => {
     const { detector, execute } = build({ ownershipState: 'ai_active' });
+
+    await detector.observeDelivery(inbound());
+
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('does not answer a message that left the conversation ended (§8A.6)', async () => {
+    const { detector, execute } = build({ status: 'resolved' });
 
     await detector.observeDelivery(inbound());
 

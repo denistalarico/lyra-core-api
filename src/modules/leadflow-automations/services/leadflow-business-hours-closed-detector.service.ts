@@ -74,6 +74,7 @@ export class LeadFlowBusinessHoursClosedDetectorService {
         scopeKind: true,
         source: true,
         externalThreadId: true,
+        status: true,
         ownershipState: true,
         qualificationStatus: true,
         metadata: true,
@@ -84,6 +85,16 @@ export class LeadFlowBusinessHoursClosedDetectorService {
       conversation &&
       (isAutomatedContactSuppressed(conversation) ||
         (await isInboxContactBlocked(this.conversations.manager, conversation)))
+    ) {
+      return;
+    }
+
+    // A new message reopens an ended conversation. One still ended here is a
+    // thank-you or a repeated refusal (§8A.6): nobody is waiting for an answer.
+    if (
+      cause === 'unattended' &&
+      conversation &&
+      ['closed', 'resolved', 'archived'].includes(conversation.status)
     ) {
       return;
     }

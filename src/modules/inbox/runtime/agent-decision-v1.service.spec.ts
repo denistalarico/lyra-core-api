@@ -518,3 +518,44 @@ describe('AgentDecision v1 schema and policy', () => {
     });
   });
 });
+
+describe('previous service cycle in the prompt (§8A.6)', () => {
+  const build = (extra: Record<string, unknown>) =>
+    new AgentDecisionPromptBuilder().build({
+      businessMode: 'general',
+      ownership: { state: 'ai_active', version: 1 },
+      allowedActions: [],
+      workspaceConfig: {},
+      contact: {},
+      opportunity: null,
+      messages: [],
+      transcriptions: [],
+      images: [],
+      ...extra,
+    });
+  const previousCycle = {
+    endedAt: '2026-12-02T12:00:00.000Z',
+    outcome: 'resolved',
+    service: null,
+  };
+
+  it('adds an untrusted layer and greets only on the first reply', () => {
+    const first = build({ previousCycle, firstAgentReply: true });
+    const later = build({ previousCycle, firstAgentReply: false });
+
+    expect(first.layers).toContainEqual(
+      expect.objectContaining({ key: 'previous_cycle', trust: 'untrusted' }),
+    );
+    expect(first.untrustedData).toContain('"previousCycle"');
+    expect(first.systemPolicy).toContain('quem recebe de volta');
+    expect(later.systemPolicy).not.toContain('quem recebe de volta');
+    expect(later.systemPolicy).toContain('previousCycle é só contexto');
+  });
+
+  it('says nothing in a first cycle', () => {
+    const prompt = build({ previousCycle: null });
+
+    expect(prompt.systemPolicy).not.toContain('previousCycle');
+    expect(prompt.untrustedData).not.toContain('previousCycle');
+  });
+});

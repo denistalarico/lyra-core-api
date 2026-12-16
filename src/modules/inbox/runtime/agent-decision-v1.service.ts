@@ -205,7 +205,7 @@ export class AgentDecisionV1Service {
 
 @Injectable()
 export class AgentDecisionPromptBuilder {
-  readonly version = 'leadflow-prompt-compiler-v11';
+  readonly version = 'leadflow-prompt-compiler-v12';
   readonly budgetCharacters = 24_000;
 
   build(input: {
@@ -238,6 +238,12 @@ export class AgentDecisionPromptBuilder {
     refusalReview?: boolean;
     /** The message that raised the suspicion; confirming it must cite it. */
     refusalMessageId?: string | null;
+    /** The service that ended before this conversation started over (§8A.6). */
+    previousCycle?: {
+      endedAt: string | null;
+      outcome: string;
+      service: string | null;
+    } | null;
   }) {
     const platformPolicy = [
       'Você produz somente AgentDecision v1 estritamente estruturada.',
@@ -277,6 +283,11 @@ export class AgentDecisionPromptBuilder {
       'Com acknowledgement ou declined, reply deve ser null (o servidor não envia despedida), handoff=false e todos os follow-ups nulos. Com done_success, reply é a resposta final ao contato e os follow-ups são nulos. Com declined, close_reason pode ser "mistake" para engano ou número errado; nos demais casos deixe-o null. Exceção: na revisão de uma recusa suspensa (mensagem em julgamento acima), close_reason é o seu veredito e deve continuar "lost" ou "mistake" junto com disposition="declined".',
       'Com out_of_scope_topic, responda com educação o que a empresa faz e pergunte se pode ajudar; follow-ups nulos. Se o contato insistir no mesmo assunto fora do que a empresa oferece, use out_of_scope_topic de novo: o servidor encerra na segunda vez seguida.',
       `Preencha sempre inbound_kind com quem está escrevendo, usando exatamente um destes valores: ${INBOUND_KINDS.map((key) => `${key} (${INBOUND_KIND_SPEC[key]})`).join('; ')}. Na dúvida entre cliente e outra coisa, use customer ou unclear. Para marketing, spam ou automated, cite a mensagem do contato em evidence_refs. Preencha reply e os demais campos normalmente: o efeito da classificação é decidido pelo servidor. Com unclear, faça uma única pergunta curta e neutra ("Em que posso ajudar?"), sem oferecer nada.`,
+      ...(input.previousCycle
+        ? [
+            `Este contato já foi atendido antes e aquele atendimento terminou; esta é uma conversa nova. ${input.firstAgentReply ? 'Cumprimente como quem recebe de volta, numa frase curta, e atenda o que ele pede agora. ' : ''}previousCycle é só contexto: não retome o roteiro, o pedido, a oferta nem o assunto anterior, não cite como ele terminou e não afirme nada além do que está ali, a menos que o próprio contato puxe o assunto.`,
+          ]
+        : []),
       ...(input.appointmentHandoffMode
         ? [
             'Este Business Mode atende agendamentos de diagnóstico, orçamento ou reunião, e o papel deste agente encaminha agendamentos. Quando o lead confirmar interesse em agendar, proponha handoff=true imediatamente, com handoff_reason curto e não vazio.',
@@ -293,7 +304,7 @@ export class AgentDecisionPromptBuilder {
     ].join('\n');
     const platformLayer = this.layer(
       'platform_policy',
-      'platform-system-policy-v16',
+      'platform-system-policy-v17',
       'trusted',
       platformPolicy,
     );
@@ -366,6 +377,7 @@ export class AgentDecisionPromptBuilder {
           images: input.images,
         },
         currentInbound,
+        ...(input.previousCycle ? { previousCycle: input.previousCycle } : {}),
       },
       Math.max(2, this.budgetCharacters - systemPolicy.length - 45),
     );
@@ -404,6 +416,16 @@ export class AgentDecisionPromptBuilder {
         'untrusted',
         untrustedPayload.currentInbound ?? null,
       ),
+      ...(input.previousCycle
+        ? [
+            this.layer(
+              'previous_cycle',
+              'previous-cycle:v1',
+              'untrusted',
+              input.previousCycle,
+            ),
+          ]
+        : []),
     ];
     return {
       systemPolicy,

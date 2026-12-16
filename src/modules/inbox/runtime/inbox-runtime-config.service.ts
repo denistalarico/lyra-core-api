@@ -44,6 +44,16 @@ export class InboxRuntimeConfigService implements OnModuleInit {
    */
   readonly inboundClassifyMode: InboundClassifyMode =
     resolveInboundClassifyMode(process.env.LEADFLOW_INBOUND_CLASSIFY_MODE);
+  /**
+   * How long after a conversation ends an "ok, obrigado" is only kept (§8A.6):
+   * no reopening, reply or notification. `0` turns it off.
+   */
+  readonly postCloseAckWindowHours = boundedNumber(
+    'LEADFLOW_POST_CLOSE_ACK_WINDOW_HOURS',
+    24,
+    0,
+    168,
+  );
   readonly endpoint = (
     process.env.INBOX_PROVIDER_BASE_URL ?? 'https://api.openai.com/v1'
   ).replace(/\/$/, '');

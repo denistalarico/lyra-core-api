@@ -50,6 +50,13 @@ import {
   type LeadFlowOutreachStoppedState,
 } from '../../services/leadflow-outreach-stop';
 import { recognizeLeadFlowRefusal } from '../../services/leadflow-refusal.catalog';
+import { isLeadFlowAcknowledgement } from '../../services/leadflow-acknowledgement.catalog';
+import {
+  describeEndedLeadFlowCycle,
+  includeInLeadFlowCycle,
+  isLeadFlowServiceCycleOver,
+  openLeadFlowCycle,
+} from '../../services/leadflow-service-cycle';
 import {
   cancelPendingInboxBatches,
   extendInboxDebounce,
@@ -315,6 +322,56 @@ export class InboundMessageIngestionService {
           conversation.status === 'archived')
           ? conversation.status
           : null;
+      // §8A.6: what the business wrote after the end belongs to what comes next.
+      const endedAt = terminalConversationStatus
+        ? (conversation!.closedAt ?? conversation!.archivedAt ?? null)
+        : null;
+      const sentAfterEnd = endedAt
+        ? await manager.getRepository(InboxMessageEntity).findOne({
+            select: { id: true, occurredAt: true },
+            where: {
+              tenantId: input.tenantId,
+              workspaceId: input.workspaceId,
+              conversationId: conversation!.id,
+              direction: 'outbound',
+              occurredAt: MoreThan(endedAt),
+            },
+            order: { occurredAt: 'ASC' },
+          })
+        : null;
+      // A thank-you shortly after the end is kept and changes nothing. Once the
+      // business has written again, "ok" may be an answer to it.
+      const ackWindowMs =
+        (this.runtimeConfig?.postCloseAckWindowHours ?? 24) * 3_600_000;
+      const postCloseAcknowledgement = Boolean(
+        endedAt &&
+        !sentAfterEnd &&
+        !internalContact &&
+        !solicitation &&
+        !explicitOptOut &&
+        smsKeyword === null &&
+        !hasAdReferral(input) &&
+        input.messageType === 'text' &&
+        !input.attachments?.length &&
+        ackWindowMs > 0 &&
+        occurredAt.getTime() - endedAt.getTime() <= ackWindowMs &&
+        isLeadFlowAcknowledgement(input.content),
+      );
+      const keepsClosed = repeatedRefusal || postCloseAcknowledgement;
+      // Decided before anything below rewrites the state that ended.
+      const endedCycle =
+        conversation &&
+        terminalConversationStatus &&
+        !keepsClosed &&
+        !newerInbound &&
+        !internalContact &&
+        (await isLeadFlowServiceCycleOver(manager, conversation))
+          ? await describeEndedLeadFlowCycle(
+              manager,
+              conversation,
+              terminalConversationStatus,
+            )
+          : null;
       const contactRelationship = this.contactRelationshipResolver
         ? await this.contactRelationshipResolver.resolve(manager, {
             tenantId: input.tenantId,
@@ -324,12 +381,17 @@ export class InboundMessageIngestionService {
             qualificationStatus: qualification.status,
           })
         : undefined;
-      const activation = ignoredContact
+      const silencedBy = ignoredContact
+        ? 'ignored_contact'
+        : postCloseAcknowledgement
+          ? 'post_close_acknowledgement'
+          : null;
+      const activation = silencedBy
         ? {
             wouldActivate: false,
             policyVersion: 0,
-            reasonCode: 'ignored_contact',
-            exclusions: ['ignored_contact'],
+            reasonCode: silencedBy,
+            exclusions: [silencedBy],
           }
         : this.activationPolicy
           ? await this.activationPolicy.evaluate({
@@ -472,7 +534,7 @@ export class InboundMessageIngestionService {
           'inbound_filtered',
         );
       } else if (
-        !repeatedRefusal &&
+        !keepsClosed &&
         conversation.qualificationStatus !== 'qualified' &&
         qualification.status === 'qualified'
       ) {
@@ -499,7 +561,7 @@ export class InboundMessageIngestionService {
         }
       }
 
-      if (terminalConversationStatus && !repeatedRefusal && !newerInbound) {
+      if (terminalConversationStatus && !keepsClosed && !newerInbound) {
         const aiActive =
           !internalContact &&
           !explicitOptOut &&
@@ -521,6 +583,16 @@ export class InboundMessageIngestionService {
         conversation.metadata = clearLeadFlowOutreachStopped(
           conversation.metadata,
         );
+        // With nothing left in progress, the agent's memory starts over too.
+        if (endedCycle) {
+          conversation.metadata = openLeadFlowCycle(conversation.metadata, {
+            startedAt:
+              sentAfterEnd && sentAfterEnd.occurredAt < occurredAt
+                ? sentAfterEnd.occurredAt
+                : occurredAt,
+            ended: endedCycle,
+          });
+        }
         // A resolved conversation keeps its card open, so the cadence the
         // refusal had suspended on it comes back with the new cycle.
         if (terminalConversationStatus === 'resolved') {
@@ -530,7 +602,7 @@ export class InboundMessageIngestionService {
 
       const enrichedIdentity = this.createConversationIdentityMetadata(input);
       conversation.metadata = {
-        ...(conversation.metadata ?? {}),
+        ...includeInLeadFlowCycle(conversation.metadata, occurredAt),
         ...enrichedIdentity,
       };
       // The contact wrote again: a hidden conversation comes back (D22).
@@ -661,9 +733,11 @@ export class InboundMessageIngestionService {
         conversation.lastMessagePreview = this.createPreview(input.content);
         conversation.lastMessageAt = occurredAt;
       }
-      conversation.unreadCount = (conversation.unreadCount ?? 0) + 1;
+      if (!postCloseAcknowledgement) {
+        conversation.unreadCount = (conversation.unreadCount ?? 0) + 1;
+      }
       if (
-        !repeatedRefusal &&
+        !keepsClosed &&
         !newerInbound &&
         (conversation.status === 'closed' ||
           conversation.status === 'resolved' ||
@@ -732,7 +806,7 @@ export class InboundMessageIngestionService {
 
       if (
         (this.runtimeConfig?.ingestionWorkerEnabled ?? true) &&
-        !repeatedRefusal &&
+        !keepsClosed &&
         !newerInbound &&
         smsKeyword === null &&
         conversation.ownershipState === 'ai_active' &&
@@ -748,6 +822,7 @@ export class InboundMessageIngestionService {
         deduplicated: false,
         smsKeyword,
         ignoredContact,
+        postCloseAcknowledgement,
       };
     });
 
@@ -755,6 +830,7 @@ export class InboundMessageIngestionService {
     if (
       !result.deduplicated &&
       !result.ignoredContact &&
+      !result.postCloseAcknowledgement &&
       !(
         isInboundFiltered(result.conversation) &&
         result.conversation.ownershipState !== 'human_active'

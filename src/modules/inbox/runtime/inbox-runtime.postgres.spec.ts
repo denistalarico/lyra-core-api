@@ -12,6 +12,7 @@ import { InboxAgentRuntimeService } from '../services/inbox-agent-runtime.servic
 import { InboxOutboxRelayService } from '../services/inbox-outbox-relay.service';
 import { InboxProviderBudgetService } from './inbox-provider-budget.service';
 import { InboxGovernedActionWorker } from '../services/inbox-governed-action.worker';
+import { InboundMessageIngestionService } from '../channels/services/inbound-message-ingestion.service';
 import { CrmOpportunityCommandService } from '../../crm/services/crm-opportunity-command.service';
 import { describePostgresIntegration } from '../../../testing/postgres-integration';
 import { deleteFixtureTenant } from '../../../testing/fixture-tenant';
@@ -339,6 +340,117 @@ run('Inbox Runtime PostgreSQL concurrency', () => {
       model: 'mock-decision-v1',
     });
     expect(outbox.count).toBe('1');
+  });
+
+  it('starts a clean cycle after the service ended, and ignores the thank-you (§8A.6)', async () => {
+    const conversationId = await insertConversation(
+      tenantId,
+      workspaceId,
+      'closed',
+    );
+    const channelId = await channelIdForConversation(conversationId);
+    const oldMessageId = randomUUID();
+    const threadId = '5511988887777';
+    await AgencyDataSource.query(
+      `UPDATE inbox_conversations
+          SET status='resolved', closed_at=now()-interval '1 hour',
+              ai_enabled=false, external_thread_id=$2,
+              metadata='{"leadflowPlaybookProgress":{"schemaVersion":1}}'
+        WHERE id=$1`,
+      [conversationId, threadId],
+    );
+    await AgencyDataSource.query(
+      `INSERT INTO inbox_messages (id,tenant_id,workspace_id,conversation_id,direction,sender_type,content,status,occurred_at) VALUES ($1,$2,$3,$4,'inbound','contact','pedido antigo','received',now()-interval '2 hours')`,
+      [oldMessageId, tenantId, workspaceId, conversationId],
+    );
+    await AgencyDataSource.query(
+      `INSERT INTO inbox_media_assets (id,tenant_id,workspace_id,conversation_id,message_id,channel_id,kind,provider,external_media_id,mime_type,byte_size,checksum,object_key,status) VALUES ($1,$2,$3,$4,$5,$6,'image','meta',$7,'image/png',3,'old-sum','private/old','available')`,
+      [
+        randomUUID(),
+        tenantId,
+        workspaceId,
+        conversationId,
+        oldMessageId,
+        channelId,
+        randomUUID(),
+      ],
+    );
+    const ingestion = new InboundMessageIngestionService(AgencyDataSource, {
+      publishInboundMessage: jest.fn(),
+    } as never);
+    const inbound = (content: string) =>
+      ingestion.ingest({
+        tenantId,
+        workspaceId,
+        channelId,
+        channelType: 'whatsapp',
+        provider: 'meta',
+        externalThreadId: threadId,
+        externalMessageId: randomUUID(),
+        sender: { externalId: threadId },
+        messageType: 'text',
+        content,
+        occurredAt: new Date(),
+      });
+
+    const thanks = await inbound('ok, obrigado');
+    expect(thanks.conversation).toMatchObject({
+      status: 'resolved',
+      ownershipState: 'closed',
+    });
+
+    const back = await inbound('quero um novo pedido');
+    expect(back.conversation).toMatchObject({
+      status: 'new',
+      ownershipState: 'ai_active',
+      metadata: {
+        cycle: { index: 2, previous: [{ closure: 'resolved' }] },
+      },
+    });
+    expect(back.conversation.metadata).not.toHaveProperty(
+      'leadflowPlaybookProgress',
+    );
+
+    await AgencyDataSource.query(
+      `UPDATE inbox_processing_batches SET due_at=now()-interval '1 second' WHERE conversation_id=$1`,
+      [conversationId],
+    );
+    const loadImage = jest.fn();
+    const decide = jest.fn().mockResolvedValue({
+      decision: {
+        ...validDecision,
+        evidence_refs: [`message:${back.message.id}`],
+      },
+      provider: 'fake',
+      model: 'fake',
+      usage: {},
+      latencyMs: 1,
+    });
+    const runtime = new InboxAgentRuntimeService(
+      AgencyDataSource,
+      { getPrivateAsset: loadImage } as never,
+      { supportsMultimodal: () => true, decide } as never,
+      {
+        maxImagesPerRun: 3,
+        maxImageBytes: 1024,
+        autoReplyEnabled: false,
+        autoCrmEnabled: false,
+      } as never,
+      new AgentDecisionPromptBuilder(),
+      new AgentDecisionV1Service(),
+      new BusinessModeActionPlanner(AgencyDataSource),
+    );
+    await runtime.claimAndProcess('cycle-worker');
+
+    expect(decide).toHaveBeenCalledTimes(1);
+    const [{ untrustedData, allowedEvidenceRefs }] = decide.mock.calls[0] as [
+      AgentDecisionInput,
+    ];
+    expect(untrustedData).toContain('quero um novo pedido');
+    expect(untrustedData).toContain('"previousCycle"');
+    expect(untrustedData).not.toContain('pedido antigo');
+    expect(allowedEvidenceRefs).toEqual([`message:${back.message.id}`]);
+    expect(loadImage).not.toHaveBeenCalled();
   });
 
   describe('model message filter on a first contact (F8A)', () => {

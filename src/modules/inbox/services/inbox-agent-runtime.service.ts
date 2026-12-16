@@ -31,6 +31,10 @@ import {
   type LeadFlowOutreachStoppedState,
   type LeadFlowRefusalReview,
 } from './leadflow-outreach-stop';
+import {
+  previousLeadFlowCycleContext,
+  readLeadFlowCycle,
+} from './leadflow-service-cycle';
 import { hasProtectedLeadCommitment } from '../../crm/services/crm-lead-commitment';
 import {
   isExplicitLeadFlowCommercialRefusal,
@@ -543,20 +547,28 @@ export class InboxAgentRuntimeService {
         idempotencyKey: `batch:${batch.id}:decision:v1`,
       });
     if (existingDecision) return existingDecision;
-    const messages = await this.dataSource
+    // §8A.6: after a service ended, the agent reads only the current cycle.
+    const cycle = readLeadFlowCycle(conversation.metadata);
+    const messageQuery = this.dataSource
       .getRepository(InboxMessageEntity)
       .createQueryBuilder('message')
       .where(
         'message.tenant_id = :tenantId AND message.workspace_id = :workspaceId AND message.conversation_id = :conversationId',
         batch,
-      )
+      );
+    if (cycle) {
+      messageQuery.andWhere('message.occurred_at >= :cycleStartedAt', {
+        cycleStartedAt: cycle.startedAt,
+      });
+    }
+    const messages = await messageQuery
       .orderBy('message.occurred_at', 'DESC')
       .addOrderBy('message.provider_sequence', 'DESC', 'NULLS FIRST')
       .addOrderBy('message.id', 'DESC')
       .take(50)
       .getMany();
     const orderedMessages = orderContextMessages(messages);
-    const media = await this.dataSource
+    const conversationMedia = await this.dataSource
       .getRepository(InboxMediaAssetEntity)
       .find({
         where: {
@@ -565,6 +577,12 @@ export class InboxAgentRuntimeService {
           conversationId: batch.conversationId,
         },
       });
+    const cycleMessageIds = new Set(orderedMessages.map(({ id }) => id));
+    const media = cycle
+      ? conversationMedia.filter((asset) =>
+          cycleMessageIds.has(asset.messageId),
+        )
+      : conversationMedia;
     const derivatives = media.length
       ? await this.dataSource
           .getRepository(InboxMediaDerivativeEntity)
@@ -825,6 +843,11 @@ export class InboxAgentRuntimeService {
         stageTransitionCatalog,
         refusalReview: Boolean(pendingStop?.awaitingAgent),
         refusalMessageId: pendingStop?.sourceMessageId,
+        previousCycle: previousLeadFlowCycleContext(
+          conversation.metadata,
+          effectiveBusinessMode,
+          allowedServices,
+        ),
       });
       const correlationId = randomUUID();
       let providerResult: AgentDecisionResult | null = null;
