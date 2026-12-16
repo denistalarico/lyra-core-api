@@ -14,7 +14,13 @@ const delivery = (payload: Record<string, unknown> = {}) =>
     aggregateType: 'crm_opportunity',
     aggregateId: 'card',
     sourceEventId: 'event',
-    payload: { kind: 'order', to: 'preparing', notify: true, ...payload },
+    payload: {
+      kind: 'order',
+      to: 'preparing',
+      statusUpdatedAt: 'at',
+      notify: true,
+      ...payload,
+    },
     occurredAt: new Date(),
   }) as never;
 
@@ -91,7 +97,11 @@ describe('order and reservation notices in Automations (F4B)', () => {
     await expect(run()).resolves.toEqual({ executed: true, runId: 'run' });
     expect(fulfillment.execute).toHaveBeenCalledWith(
       expect.objectContaining({
-        payload: { opportunityId: 'card', status: 'preparing' },
+        payload: {
+          opportunityId: 'card',
+          status: 'preparing',
+          statusUpdatedAt: 'at',
+        },
       }),
     );
   });
@@ -103,7 +113,11 @@ describe('order and reservation notices in Automations (F4B)', () => {
     expect(fulfillment.execute).not.toHaveBeenCalled();
     expect(fulfillment.recordNotSent).toHaveBeenCalledWith(
       expect.objectContaining({
-        payload: { opportunityId: 'card', status: 'preparing' },
+        payload: {
+          opportunityId: 'card',
+          status: 'preparing',
+          statusUpdatedAt: 'at',
+        },
       }),
       'execution_disabled',
     );
@@ -165,9 +179,11 @@ describe('order and reservation notices in Automations (F4B)', () => {
             ]),
         },
         automationsRepository: {
-          findOne: ({ where }: { where: { recipeKey: string } }) =>
+          find: ({ where }: { where: { recipeKey: string } }) =>
             Promise.resolve(
-              where.recipeKey === 'reservation_updates' ? reservation : null,
+              where.recipeKey === 'reservation_updates'
+                ? [reservation, { ...reservation, id: 'older' }]
+                : [],
             ),
           findOneOrFail: () => Promise.resolve({ ...order }),
         },
@@ -183,7 +199,13 @@ describe('order and reservation notices in Automations (F4B)', () => {
 
     const result = await service.syncFulfillmentTracking({} as never);
 
-    expect(calls).toEqual(['provision', 'publish', 'activate', 'pause']);
+    expect(calls).toEqual([
+      'provision',
+      'publish',
+      'activate',
+      'pause',
+      'pause',
+    ]);
     expect(result.items.map((item) => [item.kind, item.enabled])).toEqual([
       ['order', true],
       ['reservation', false],

@@ -41,13 +41,16 @@ export interface OpportunityMessageFacts {
 
 const PATTERN = /\{\{\s*([a-zA-Z][\w]*\.[a-zA-Z][\w]*)\s*\}\}/g;
 const KEYS = new Set<string>(OPPORTUNITY_MESSAGE_VARIABLES);
+/** Braces left over after the known placeholders: a typo, never sent. */
+const BRACES = /\{\{|\}\}/;
 /** The greeting still reads without the name. */
 const OPTIONAL = new Set<string>(['contact.firstName']);
 
 export function opportunityMessageValues(
   facts: OpportunityMessageFacts,
 ): OpportunityMessageValues {
-  const { fulfillment, card } = facts;
+  const { fulfillment } = facts;
+  const card = currentCard(facts.card, fulfillment.staleCard);
   const summary = fulfillment.summary ?? {};
   const values: OpportunityMessageValues = {};
   const set = (key: OpportunityMessageVariableKey, value: string | null) => {
@@ -80,9 +83,9 @@ export function opportunityMessageValues(
 }
 
 /**
- * Renders the known variables. A required one without a value, or a placeholder
- * nobody knows, stays in the text and is listed in `missing`: nothing with a
- * hole in it is ever sent.
+ * Renders the known variables. A required one without a value, a placeholder
+ * nobody knows or a stray brace in the template is listed in `missing`: nothing
+ * with a hole in it is ever sent. Values are data and are never re-read.
  */
 export function renderOpportunityMessage(
   template: string,
@@ -95,6 +98,7 @@ export function renderOpportunityMessage(
     if (!missing.includes(key)) missing.push(key);
     return whole;
   });
+  if (BRACES.test(template.replace(PATTERN, ''))) missing.push('marcador');
   return {
     text: rendered
       .replace(/[ \t]{2,}/g, ' ')
@@ -102,6 +106,31 @@ export function renderOpportunityMessage(
       .trim(),
     missing,
   };
+}
+
+/**
+ * A text the person edited is final: nothing in it is expanded again, and any
+ * remaining `{{` holds it.
+ */
+export function literalOpportunityMessage(text: string): {
+  text: string;
+  missing: string[];
+} {
+  return { text, missing: BRACES.test(text) ? ['marcador'] : [] };
+}
+
+/** What still says the same as before the reopening belongs to the old cycle. */
+function currentCard(
+  card: Record<string, unknown>,
+  stale: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  if (!stale) return card;
+  return Object.fromEntries(
+    Object.entries(card).filter(
+      ([key, value]) =>
+        !(key in stale) || JSON.stringify(value) !== JSON.stringify(stale[key]),
+    ),
+  );
 }
 
 /** Positional template parameters, in order of first appearance in the text. */
@@ -117,7 +146,10 @@ export function opportunityTemplateParameters(
 
 function text(value: unknown): string | null {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
+  // One line: a template parameter refuses line breaks and tabs.
+  return typeof value === 'string' && value.trim()
+    ? value.trim().replace(/\s+/g, ' ')
+    : null;
 }
 
 function duration(minutes: number | null): string | null {

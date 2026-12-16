@@ -63,20 +63,62 @@ export type Fulfillment = {
   etaMinutes: number | null;
   summary?: Record<string, unknown>;
   notifications?: FulfillmentNotification[];
+  /** Who moved the card to this status; a later ETA does not change it. */
+  statusActorType?: string;
+  /** Card fields as they were when a finished cycle was reopened. */
+  staleCard?: Record<string, unknown>;
 };
+
+/** Card fields a message may quote, all about one order or reservation. */
+export const FULFILLMENT_CARD_FIELDS = [
+  'orderItems',
+  'orderTotal',
+  'deliveryAddress',
+  'partySize',
+  'scheduledAt',
+] as const;
 
 const SENDING_TIMEOUT_MS = 5 * 60 * 1_000;
 
+/** A `failed` or abandoned attempt: the customer may or may not have got it. */
+export function hasUncertainNotification(
+  notifications: FulfillmentNotification[] | undefined,
+  status: string,
+  now = Date.now(),
+): boolean {
+  return (notifications ?? []).some(
+    (item) =>
+      item.status === status &&
+      (item.result === 'failed' ||
+        (item.result === 'sending' &&
+          now - Date.parse(item.at) >= SENDING_TIMEOUT_MS)),
+  );
+}
+
+/**
+ * The history is capped, the send decision is not: only `skipped` entries, which
+ * never reached the provider, may be dropped within a cycle.
+ */
+export function trimFulfillmentNotifications(
+  notifications: FulfillmentNotification[],
+): FulfillmentNotification[] {
+  return notifications.filter(
+    (item, index) =>
+      item.result !== 'skipped' || index >= notifications.length - 30,
+  );
+}
+
 /**
  * One message per `(card, status)`. `skipped` never reached the provider and may
- * be tried again; after a `failed` or abandoned attempt the delivery is
- * uncertain, so only a person may repeat it.
+ * be tried again; after an uncertain attempt only a person may repeat it, and
+ * only after saying they checked the conversation.
  */
 export function fulfillmentNotificationBlock(
   notifications: FulfillmentNotification[] | undefined,
   status: string,
   origin: 'manual' | 'auto',
   now = Date.now(),
+  confirmRetry = false,
 ):
   | 'already_notified'
   | 'notification_in_progress'
@@ -87,12 +129,17 @@ export function fulfillmentNotificationBlock(
   );
   if (attempts.some((item) => item.result === 'sent'))
     return 'already_notified';
-  const pending = attempts.filter((item) => item.result === 'sending');
-  if (pending.some((item) => now - Date.parse(item.at) < SENDING_TIMEOUT_MS)) {
+  if (
+    attempts.some(
+      (item) =>
+        item.result === 'sending' &&
+        now - Date.parse(item.at) < SENDING_TIMEOUT_MS,
+    )
+  ) {
     return 'notification_in_progress';
   }
-  return origin === 'auto' &&
-    (pending.length > 0 || attempts.some((item) => item.result === 'failed'))
+  return hasUncertainNotification(notifications, status, now) &&
+    (origin === 'auto' || !confirmRetry)
     ? 'previous_attempt_failed'
     : null;
 }

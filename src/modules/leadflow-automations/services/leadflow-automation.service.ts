@@ -479,21 +479,21 @@ export class LeadFlowAutomationService {
 
     for (const kind of ['order', 'reservation'] as const) {
       const recipeKey = FULFILLMENT_RECIPE_KEYS[kind];
-      let automation = await this.automationsRepository.findOne({
+      const instances = await this.automationsRepository.find({
         where: { ...this.scopeWhere(ctx, active), recipeKey },
         order: { updatedAt: 'DESC' },
       });
+      let automation: LeadFlowAutomationEntity | null = instances[0] ?? null;
 
-      if (!tracked.has(kind)) {
-        if (automation?.status === LeadFlowAutomationStatus.Active) {
-          await this.transition(
-            ctx,
-            automation,
-            LeadFlowAutomationStatus.Paused,
-          );
-          automation.status = LeadFlowAutomationStatus.Paused;
+      // One instance per kind may run: a second one would send the same notice.
+      for (const other of instances.slice(tracked.has(kind) ? 1 : 0)) {
+        if (other.status === LeadFlowAutomationStatus.Active) {
+          await this.transition(ctx, other, LeadFlowAutomationStatus.Paused);
+          other.status = LeadFlowAutomationStatus.Paused;
         }
-      } else {
+      }
+
+      if (tracked.has(kind)) {
         if (
           !automation ||
           automation.status === LeadFlowAutomationStatus.Archived

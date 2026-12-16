@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment -- Jest asymmetric matchers are typed as any */
 import {
   evaluateMetaWindow,
+  isInsideMetaStandardWindow,
   loadMetaMessagingWindow,
   metaHumanAgentTagEnabled,
   resolveMetaMessagingWindow,
@@ -140,5 +141,27 @@ describe('Meta messaging window (D-IX-4)', () => {
         where: expect.objectContaining({ conversationId: 'conversation-1' }),
       }),
     );
+  });
+});
+
+describe('isInsideMetaStandardWindow', () => {
+  it('ignores the ad extension past 24 hours', () => {
+    const lastInbound = { occurredAt: new Date('2026-12-15T12:00:00Z') };
+    const window = resolveMetaMessagingWindow(
+      lastInbound,
+      { observedAt: lastInbound.occurredAt },
+      { adWindow7dEnabled: true, humanAgentTagEnabled: true },
+    );
+    const at = (iso: string) => new Date(iso);
+
+    expect(isInsideMetaStandardWindow(window, at('2026-12-16T11:59:59Z'))).toBe(
+      true,
+    );
+    expect(isInsideMetaStandardWindow(window, at('2026-12-16T12:00:00Z'))).toBe(
+      false,
+    );
+    expect(
+      evaluateMetaWindow(window, 'automated', at('2026-12-16T12:00:00Z')),
+    ).toEqual({ allowed: true, tag: null });
   });
 });

@@ -1,5 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import type { LeadFlowAutomationRecipeCatalogItem } from '../catalog/automation-recipes.catalog';
+import {
+  isFulfillmentRecipe,
+  type LeadFlowAutomationRecipeCatalogItem,
+} from '../catalog/automation-recipes.catalog';
 import type { LeadFlowAutomationEntity } from '../entities/leadflow-automation.entity';
 import {
   LeadFlowAutomationRunStatus,
@@ -224,7 +227,12 @@ export class LeadFlowAutomationEvaluationService {
     }
 
     // --- window and cancellation signals -----------------------------------
-    if (conditions.businessHoursOnly === true) {
+    // An order notice answers a purchase: whatever a published version
+    // carries, business hours never hold it.
+    if (
+      conditions.businessHoursOnly === true &&
+      !isFulfillmentRecipe(automation.recipeKey)
+    ) {
       const label = 'Dentro do horário comercial';
       if (
         !blocked(

@@ -82,3 +82,40 @@ export async function assertLeadFlowOutreachDispatchable(
     }
   });
 }
+
+/**
+ * Last gate of a transactional notice (order or reservation status). It may
+ * leave while a person attends and on a finished thread, never to a blocked,
+ * opted-out or spam contact.
+ */
+export async function assertLeadFlowTransactionalDispatchable(
+  dataSource: DataSource,
+  target: {
+    tenantId: string;
+    workspaceId: string;
+    conversationIds: string[];
+  },
+): Promise<void> {
+  await dataSource.transaction(async (manager) => {
+    for (const id of new Set(target.conversationIds)) {
+      const conversation = await manager
+        .getRepository(InboxConversationEntity)
+        .findOne({
+          where: {
+            id,
+            tenantId: target.tenantId,
+            workspaceId: target.workspaceId,
+          },
+          lock: { mode: 'pessimistic_read' },
+        });
+      if (
+        !conversation ||
+        hasLeadFlowOutboundOptOut(conversation) ||
+        isAutomatedContactSuppressed(conversation) ||
+        (await isInboxContactBlocked(manager, conversation))
+      ) {
+        throw new ConflictException(LEADFLOW_OUTREACH_BLOCKED);
+      }
+    }
+  });
+}

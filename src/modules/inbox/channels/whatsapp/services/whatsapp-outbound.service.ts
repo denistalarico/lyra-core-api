@@ -30,7 +30,10 @@ import { InboxDomainOutboxEntity } from '../../../entities/inbox-domain-outbox.e
 import { InboxPilotOutboundPolicyService } from './inbox-pilot-outbound-policy.service';
 import { InboxMetaOperationLedgerService } from './inbox-meta-operation-ledger.service';
 import { assertInboxContactNotBlocked } from '../../../services/inbox-contact-block';
-import { assertLeadFlowOutreachDispatchable } from '../../../services/leadflow-outreach-dispatch';
+import {
+  assertLeadFlowOutreachDispatchable,
+  assertLeadFlowTransactionalDispatchable,
+} from '../../../services/leadflow-outreach-dispatch';
 import { recordOutboundOnConversation } from '../../../services/record-outbound-on-conversation';
 
 type SendWhatsAppTextInput = {
@@ -293,6 +296,7 @@ export class WhatsAppOutboundService {
       automationId: input.automationId,
       idempotencyKey: input.idempotencyKey,
       outreach: input.outreach,
+      transactional: input.transactional,
     });
     this.assertAutomationSendConfirmed(result.message);
     return result;
@@ -565,6 +569,13 @@ export class WhatsAppOutboundService {
           workspaceId: channel.workspaceId,
           conversationIds: [conversation.id],
           automated: true,
+        });
+      }
+      if (actor.type === 'automation' && actor.transactional) {
+        await assertLeadFlowTransactionalDispatchable(this.dataSource, {
+          tenantId: channel.tenantId,
+          workspaceId: channel.workspaceId,
+          conversationIds: [conversation.id],
         });
       }
       response = await this.sendToMeta({
@@ -1125,6 +1136,7 @@ export class WhatsAppOutboundService {
     automationId: string;
     idempotencyKey: string;
     outreach?: boolean;
+    transactional?: boolean;
   }) {
     await assertInboxContactNotBlocked(
       this.dataSource.manager,
@@ -1250,6 +1262,13 @@ export class WhatsAppOutboundService {
           workspaceId: channel.workspaceId,
           conversationIds: [input.conversation.id],
           automated: true,
+        });
+      }
+      if (input.transactional) {
+        await assertLeadFlowTransactionalDispatchable(this.dataSource, {
+          tenantId: channel.tenantId,
+          workspaceId: channel.workspaceId,
+          conversationIds: [input.conversation.id],
         });
       }
       response = await this.sendTemplateToMeta({

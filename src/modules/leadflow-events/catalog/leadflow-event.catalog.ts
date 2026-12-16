@@ -276,6 +276,11 @@ export const LEADFLOW_EVENT_CATALOG: LeadFlowEventCatalogItem[] = [
       from: field('string', false, 'Status anterior.'),
       to: field('string', true, 'Novo status.'),
       etaMinutes: field('number', false, 'Prazo previsto em minutos.'),
+      statusUpdatedAt: field(
+        'string',
+        true,
+        'Quando o card entrou no status; identifica a transição.',
+      ),
       origin: field('string', true, 'field ou stage.'),
       actorType: field('string', true, 'user, ai, automation ou system.'),
       notify: field(

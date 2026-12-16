@@ -36,6 +36,8 @@ import {
   fulfillmentStatusLabel,
   isTerminalFulfillmentStatus,
   keepFulfillment,
+  FULFILLMENT_CARD_FIELDS,
+  trimFulfillmentNotifications,
   shouldAutoNotify,
   type FulfillmentNotification,
   type FulfillmentStatusConfig,
@@ -431,6 +433,7 @@ export class CrmOpportunityCommandService {
         tracking.kind,
         input.status,
         etaMinutes,
+        options.actor?.type ?? 'user',
       );
       opportunity.rowVersion += 1;
       const saved = await manager
@@ -484,6 +487,7 @@ export class CrmOpportunityCommandService {
     manager: EntityManager,
     ctx: RequestContext,
     opportunity: CrmOpportunityEntity,
+    actorType: string,
   ) {
     const tracking = await this.findFulfillmentTracking(
       manager,
@@ -501,7 +505,13 @@ export class CrmOpportunityCommandService {
       return null;
     }
     return {
-      ...this.writeFulfillment(opportunity, tracking.kind, status, null),
+      ...this.writeFulfillment(
+        opportunity,
+        tracking.kind,
+        status,
+        null,
+        actorType,
+      ),
       config: tracking.statuses.find((item) => item.key === status),
     };
   }
@@ -511,6 +521,7 @@ export class CrmOpportunityCommandService {
     kind: FulfillmentKind,
     status: string,
     etaMinutes: number | null,
+    actorType: string,
   ) {
     const current = readFulfillment(opportunity.businessContext);
     // Another kind is another order or reservation: its summary does not carry.
@@ -521,22 +532,44 @@ export class CrmOpportunityCommandService {
       previous !== null &&
       isTerminalFulfillmentStatus(kind, previous.status) &&
       !isTerminalFulfillmentStatus(kind, status);
+    const sameStatus = previous?.status === status;
     const next: Fulfillment = {
       ...previous,
-      ...(newCycle ? { summary: undefined, notifications: undefined } : {}),
+      ...(newCycle
+        ? {
+            summary: undefined,
+            notifications: undefined,
+            staleCard: Object.fromEntries(
+              FULFILLMENT_CARD_FIELDS.map((field) => [
+                field,
+                opportunity.businessContext?.[field],
+              ]),
+            ),
+          }
+        : {}),
       kind,
       status,
-      statusUpdatedAt:
-        previous?.status === status
-          ? previous.statusUpdatedAt
-          : new Date().toISOString(),
+      // With the status, this identifies the transition a message is about.
+      statusUpdatedAt: sameStatus
+        ? previous.statusUpdatedAt
+        : new Date().toISOString(),
+      statusActorType: sameStatus
+        ? (previous.statusActorType ?? actorType)
+        : actorType,
       etaMinutes,
     };
     opportunity.businessContext = {
       ...opportunity.businessContext,
       fulfillment: next,
     };
-    return { kind, from: previous?.status ?? null, to: status, etaMinutes };
+    return {
+      kind,
+      from: previous?.status ?? null,
+      to: status,
+      etaMinutes,
+      statusUpdatedAt: next.statusUpdatedAt,
+      statusActorType: next.statusActorType!,
+    };
   }
 
   private async appendFulfillmentChange(
@@ -548,14 +581,15 @@ export class CrmOpportunityCommandService {
       from: string | null;
       to: string;
       etaMinutes: number | null;
+      statusUpdatedAt: string;
+      statusActorType: string;
       config?: FulfillmentStatusConfig;
     },
     origin: 'field' | 'stage',
     options: CrmCommandOptions,
   ): Promise<void> {
     const label = (key: string) => fulfillmentStatusLabel(change.kind, key);
-    const { config, ...transition } = change;
-    const actorType = options.actor?.type ?? 'user';
+    const { config, statusActorType: actorType, ...transition } = change;
     const etaOnly = change.from === change.to;
     await this.appendHistory(manager, ctx, {
       ...options,
@@ -593,7 +627,12 @@ export class CrmOpportunityCommandService {
    */
   async claimFulfillmentNotification(
     scope: { tenantId: string; workspaceId: string; opportunityId: string },
-    input: { status: string; origin: 'manual' | 'auto' },
+    input: {
+      status: string;
+      statusUpdatedAt: string;
+      origin: 'manual' | 'auto';
+      confirmRetry?: boolean;
+    },
   ): Promise<
     | { claimId: string }
     | {
@@ -605,13 +644,19 @@ export class CrmOpportunityCommandService {
     return this.dataSource.transaction(async (manager) => {
       const opportunity = await this.lockForNotification(manager, scope);
       const current = readFulfillment(opportunity.businessContext);
-      if (!current || current.status !== input.status) {
+      if (
+        !current ||
+        current.status !== input.status ||
+        current.statusUpdatedAt !== input.statusUpdatedAt
+      ) {
         return { refused: 'status_superseded' as const };
       }
       const blocked = fulfillmentNotificationBlock(
         current.notifications,
         input.status,
         input.origin,
+        Date.now(),
+        input.confirmRetry,
       );
       if (blocked) return { refused: blocked };
       const claimId = randomUUID();
@@ -710,7 +755,7 @@ export class CrmOpportunityCommandService {
       ...opportunity.businessContext,
       fulfillment: {
         ...fulfillment,
-        notifications: notifications.slice(-30),
+        notifications: trimFulfillmentNotifications(notifications),
       },
     };
     await manager.getRepository(CrmOpportunityEntity).save(opportunity);
@@ -1593,7 +1638,12 @@ export class CrmOpportunityCommandService {
     this.applyTerminalTimestamps(opportunity, nextStatus, previousStatus);
     if (flipToManual) opportunity.autonomyMode = 'manual';
     const fulfillment = stageChanged
-      ? await this.applyStageFulfillment(manager, ctx, opportunity)
+      ? await this.applyStageFulfillment(
+          manager,
+          ctx,
+          opportunity,
+          options.actor?.type ?? 'user',
+        )
       : null;
     opportunity.rowVersion += 1;
     const saved = await manager

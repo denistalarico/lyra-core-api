@@ -376,6 +376,10 @@ export class LeadFlowAutomationExecutionService {
             typeof delivery.payload?.to === 'string'
               ? delivery.payload.to
               : null,
+          statusUpdatedAt:
+            typeof delivery.payload?.statusUpdatedAt === 'string'
+              ? delivery.payload.statusUpdatedAt
+              : null,
         },
       };
     }

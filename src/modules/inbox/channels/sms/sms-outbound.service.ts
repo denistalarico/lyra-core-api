@@ -28,7 +28,10 @@ import { canonicalizeRecipient } from '../whatsapp/services/inbox-pilot-outbound
 import { SmsProviderError } from './sms-provider.adapter';
 import { SmsProviderRegistry } from './sms-provider.registry';
 import { assertInboxContactNotBlocked } from '../../services/inbox-contact-block';
-import { assertLeadFlowOutreachDispatchable } from '../../services/leadflow-outreach-dispatch';
+import {
+  assertLeadFlowOutreachDispatchable,
+  assertLeadFlowTransactionalDispatchable,
+} from '../../services/leadflow-outreach-dispatch';
 import { recordOutboundOnConversation } from '../../services/record-outbound-on-conversation';
 
 /** Telnyx accepts up to 1600 characters (§3.5); longer is refused, not cut. */
@@ -378,6 +381,16 @@ export class SmsOutboundService {
             actor.originConversationId ?? conversation.id,
           ],
           automated: true,
+        });
+      }
+      if (actor.type === 'automation' && actor.transactional) {
+        await assertLeadFlowTransactionalDispatchable(this.dataSource, {
+          tenantId: channel.tenantId,
+          workspaceId: channel.workspaceId,
+          conversationIds: [
+            conversation.id,
+            actor.originConversationId ?? conversation.id,
+          ],
         });
       }
       ({ externalMessageId } = await adapter.send({

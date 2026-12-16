@@ -2024,17 +2024,33 @@ describe('CrmOpportunityCommandService fulfillment tracking (F4A)', () => {
 
   it('lets one attempt per status reach the customer', async () => {
     const { service, committed } = setup('field', {
-      fulfillment: { kind: 'order', status: 'preparing' },
+      fulfillment: {
+        kind: 'order',
+        status: 'preparing',
+        statusUpdatedAt: '2026-12-15T12:00:00.000Z',
+      },
     });
     const scope = {
       tenantId: ctx.tenantId!,
       workspaceId: ctx.workspaceId!,
       opportunityId: id,
     };
-    const claim = (origin: 'manual' | 'auto', status = 'preparing') =>
-      service.claimFulfillmentNotification(scope, { status, origin });
+    const claim = (
+      origin: 'manual' | 'auto',
+      status = 'preparing',
+      confirmRetry = false,
+      statusUpdatedAt = '2026-12-15T12:00:00.000Z',
+    ) =>
+      service.claimFulfillmentNotification(scope, {
+        status,
+        statusUpdatedAt,
+        origin,
+        confirmRetry,
+      });
     const settle = async (result: 'sent' | 'skipped' | 'failed') => {
-      const claimed = (await claim('manual')) as { claimId: string };
+      const claimed = (await claim('manual', 'preparing', true)) as {
+        claimId: string;
+      };
       await service.settleFulfillmentNotification(
         scope,
         claimed.claimId,
@@ -2047,9 +2063,16 @@ describe('CrmOpportunityCommandService fulfillment tracking (F4A)', () => {
     await expect(claim('auto', 'delivered')).resolves.toEqual({
       refused: 'status_superseded',
     });
+    // The same status, but from an earlier visit to it.
+    await expect(
+      claim('auto', 'preparing', false, '2026-12-14T12:00:00.000Z'),
+    ).resolves.toEqual({ refused: 'status_superseded' });
     await settle('skipped');
     await settle('failed');
-    await expect(claim('auto')).resolves.toEqual({
+    await expect(claim('auto', 'preparing', true)).resolves.toEqual({
+      refused: 'previous_attempt_failed',
+    });
+    await expect(claim('manual')).resolves.toEqual({
       refused: 'previous_attempt_failed',
     });
     await settle('sent');
@@ -2064,6 +2087,75 @@ describe('CrmOpportunityCommandService fulfillment tracking (F4A)', () => {
       'Aviso ao cliente não enviado',
       'Cliente avisado',
     ]);
+  });
+
+  it('never drops the record of a sent notice from a capped history', async () => {
+    const skipped = { status: 'preparing', result: 'skipped' };
+    const { service, committed } = setup('field', {
+      fulfillment: {
+        kind: 'order',
+        status: 'preparing',
+        statusUpdatedAt: '2026-12-15T12:00:00.000Z',
+        notifications: [
+          { status: 'received', result: 'sent' },
+          ...Array.from({ length: 40 }, () => skipped),
+        ],
+      },
+    });
+
+    await service.claimFulfillmentNotification(
+      {
+        tenantId: ctx.tenantId!,
+        workspaceId: ctx.workspaceId!,
+        opportunityId: id,
+      },
+      {
+        status: 'preparing',
+        statusUpdatedAt: '2026-12-15T12:00:00.000Z',
+        origin: 'manual',
+      },
+    );
+
+    const { notifications } = committed.opportunities[0].businessContext
+      .fulfillment as { notifications: Array<{ status: string }> };
+    expect(notifications).toHaveLength(31);
+    expect(notifications[0]).toEqual({ status: 'received', result: 'sent' });
+  });
+
+  it('remembers the old card fields when a finished order reopens', async () => {
+    const { service, committed } = setup('field', {
+      orderItems: '1x Pizza',
+      fulfillment: { kind: 'order', status: 'delivered' },
+    });
+
+    await service.changeFulfillment(ctx, id, { status: 'preparing' });
+
+    expect(
+      committed.opportunities[0].businessContext.fulfillment,
+    ).toMatchObject({ staleCard: { orderItems: '1x Pizza' } });
+  });
+
+  it('keeps who changed the status when the ETA is filled later', async () => {
+    const { service, committed } = setup('field', {
+      fulfillment: {
+        kind: 'order',
+        status: 'out_for_delivery',
+        statusUpdatedAt: '2026-12-15T12:00:00.000Z',
+        statusActorType: 'ai',
+        etaMinutes: null,
+      },
+    });
+
+    await service.changeFulfillment(ctx, id, {
+      status: 'out_for_delivery',
+      etaMinutes: 30,
+    });
+
+    expect(events(committed)[0].payload).toMatchObject({
+      actorType: 'ai',
+      notify: true,
+      statusUpdatedAt: '2026-12-15T12:00:00.000Z',
+    });
   });
 
   it('keeps the stored status through a generic card update', async () => {

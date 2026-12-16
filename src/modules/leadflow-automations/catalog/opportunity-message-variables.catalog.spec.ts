@@ -1,4 +1,5 @@
 import {
+  literalOpportunityMessage,
   opportunityMessageValues,
   opportunityTemplateParameters,
   renderOpportunityMessage,
@@ -72,5 +73,42 @@ describe('order and reservation message variables (F4B)', () => {
         { 'order.eta': '20 minutos' },
       ),
     ).toEqual(['20 minutos', '—']);
+  });
+
+  it('ignores what a reopened reservation still says about the last one', () => {
+    const template = '{{reservation.date}} {{reservation.partySize}}';
+    const reopened = {
+      kind: 'reservation',
+      staleCard: { scheduledAt: '2026-12-01T20:00', partySize: 2 },
+    };
+
+    expect(
+      renderOpportunityMessage(
+        template,
+        facts(reopened, { scheduledAt: '2026-12-01T20:00', partySize: 2 }),
+      ).missing,
+    ).toEqual(['reservation.date', 'reservation.partySize']);
+    expect(
+      renderOpportunityMessage(
+        template,
+        facts(reopened, { scheduledAt: '2026-12-22T21:00', partySize: 5 }),
+      ),
+    ).toEqual({ text: '22/12 5', missing: [] });
+  });
+
+  it('treats values and edited text as data, and holds stray braces', () => {
+    const values = facts({}, { orderItems: '1x {{company.name}}\n2x suco' });
+
+    expect(renderOpportunityMessage('{{order.items}}', values)).toEqual({
+      text: '1x {{company.name}} 2x suco',
+      missing: [],
+    });
+    expect(
+      renderOpportunityMessage('Olá {{order.eta}', values).missing,
+    ).toEqual(['marcador']);
+    expect(literalOpportunityMessage('{{company.name}}')).toEqual({
+      text: '{{company.name}}',
+      missing: ['marcador'],
+    });
   });
 });

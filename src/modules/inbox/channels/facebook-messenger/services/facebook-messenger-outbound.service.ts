@@ -27,6 +27,7 @@ import { InboxMetaOperationLedgerService } from '../../whatsapp/services/inbox-m
 import {
   HUMAN_AGENT_TAG_REQUIRES_HUMAN,
   evaluateMetaWindow,
+  isInsideMetaStandardWindow,
   loadMetaMessagingWindow,
   type MetaWindowActor,
 } from '../../meta/meta-messaging-window';
@@ -42,7 +43,10 @@ import {
   type SendMetaFollowUpTextInput,
 } from '../../meta/meta-outbound-commands';
 import { assertInboxContactNotBlocked } from '../../../services/inbox-contact-block';
-import { assertLeadFlowOutreachDispatchable } from '../../../services/leadflow-outreach-dispatch';
+import {
+  assertLeadFlowOutreachDispatchable,
+  assertLeadFlowTransactionalDispatchable,
+} from '../../../services/leadflow-outreach-dispatch';
 import { recordOutboundOnConversation } from '../../../services/record-outbound-on-conversation';
 
 /**
@@ -238,6 +242,7 @@ export class FacebookMessengerOutboundService {
       channel,
       conversation,
       isHumanActor(actor) ? 'human' : 'automated',
+      actor.type === 'automation' && actor.transactional === true,
     );
 
     const idempotencyKey = input.idempotencyKey?.trim() || randomUUID();
@@ -354,6 +359,13 @@ export class FacebookMessengerOutboundService {
           workspaceId: channel.workspaceId,
           conversationIds: [conversation.id],
           automated: actor.type === 'automation',
+        });
+      }
+      if (actor.type === 'automation' && actor.transactional) {
+        await assertLeadFlowTransactionalDispatchable(this.dataSource, {
+          tenantId: channel.tenantId,
+          workspaceId: channel.workspaceId,
+          conversationIds: [conversation.id],
         });
       }
       response = await this.sendToMeta(channel, accessToken, {
@@ -678,6 +690,7 @@ export class FacebookMessengerOutboundService {
     channel: InboxChannelEntity,
     conversation: InboxConversationEntity,
     actor: MetaWindowActor,
+    strict24h = false,
   ): Promise<'HUMAN_AGENT' | null> {
     const window = await loadMetaMessagingWindow({
       messages: this.messagesRepository,
@@ -685,6 +698,9 @@ export class FacebookMessengerOutboundService {
       workspaceId: channel.workspaceId,
       conversationId: conversation.id,
     });
+    if (strict24h && !isInsideMetaStandardWindow(window)) {
+      throw new ConflictException(FACEBOOK_MESSENGER_WINDOW_CLOSED);
+    }
     const verdict = evaluateMetaWindow(window, actor);
     if (!verdict.allowed) {
       throw new ConflictException(

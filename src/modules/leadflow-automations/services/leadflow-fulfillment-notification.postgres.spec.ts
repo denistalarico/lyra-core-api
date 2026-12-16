@@ -15,6 +15,7 @@ run('order notices PostgreSQL (F4B)', () => {
   const tenantId = randomUUID();
   const workspaceId = randomUUID();
   const scope = { tenantId, workspaceId };
+  const statusUpdatedAt = '2026-12-15T12:00:00.000Z';
   const send = jest.fn();
   const publish = jest.fn();
   let service: LeadFlowFulfillmentNotificationService;
@@ -98,7 +99,12 @@ run('order notices PostgreSQL (F4B)', () => {
       contactName: 'Marina Souza',
       inboxConversationId: conversation.id,
       businessContext: {
-        fulfillment: { kind: 'order', status: 'preparing', etaMinutes: null },
+        fulfillment: {
+          kind: 'order',
+          status: 'preparing',
+          statusUpdatedAt,
+          etaMinutes: null,
+        },
       },
     });
   }
@@ -116,6 +122,7 @@ run('order notices PostgreSQL (F4B)', () => {
     const confirm = () =>
       service.sendManual(opportunity, {
         status: 'preparing',
+        statusUpdatedAt,
         actorUserId: null,
       });
 
@@ -143,6 +150,7 @@ run('order notices PostgreSQL (F4B)', () => {
 
     await service.sendManual(opportunity, {
       status: 'preparing',
+      statusUpdatedAt,
       text: 'Já está no forno!',
       actorUserId: null,
     });
@@ -164,7 +172,11 @@ run('order notices PostgreSQL (F4B)', () => {
       automationId: randomUUID(),
       runId: randomUUID(),
       correlationId: randomUUID(),
-      payload: { opportunityId: opportunity.id, status: 'preparing' },
+      payload: {
+        opportunityId: opportunity.id,
+        status: 'preparing',
+        statusUpdatedAt,
+      },
     } as never);
 
     expect(result).toMatchObject({
@@ -178,5 +190,49 @@ run('order notices PostgreSQL (F4B)', () => {
     expect((await stored(opportunity.id)).notifications).toMatchObject([
       { result: 'skipped', reason: 'contact_opt_out' },
     ]);
+  });
+
+  it('repeats an uncertain attempt only with a person who checked', async () => {
+    const opportunity = await card();
+    send.mockResolvedValueOnce({
+      status: 'failed',
+      effectConfirmed: false,
+      errorCode: 'message_send_failed',
+      reference: null,
+    });
+    const confirm = (confirmRetry?: boolean) =>
+      service.sendManual(opportunity, {
+        status: 'preparing',
+        statusUpdatedAt,
+        confirmRetry,
+        actorUserId: null,
+      });
+
+    await expect(confirm()).resolves.toMatchObject({ result: 'failed' });
+    await expect(confirm()).resolves.toMatchObject({
+      reason: 'previous_attempt_failed',
+    });
+    await expect(confirm(true)).resolves.toMatchObject({ result: 'sent' });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an event from an earlier visit to the same status', async () => {
+    const opportunity = await card();
+
+    const result = await service.execute({
+      ...scope,
+      automationId: randomUUID(),
+      runId: randomUUID(),
+      correlationId: randomUUID(),
+      payload: {
+        opportunityId: opportunity.id,
+        status: 'preparing',
+        statusUpdatedAt: '2026-12-01T12:00:00.000Z',
+      },
+    } as never);
+
+    expect(result).toMatchObject({ errorCode: 'status_superseded' });
+    expect(send).not.toHaveBeenCalled();
   });
 });

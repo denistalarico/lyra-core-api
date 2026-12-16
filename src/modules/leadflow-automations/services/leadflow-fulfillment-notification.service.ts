@@ -3,6 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import {
   fulfillmentStatusLabel,
+  hasUncertainNotification,
   readFulfillment,
   readFulfillmentTracking,
 } from '../../crm/catalog/fulfillment-status.catalog';
@@ -14,10 +15,12 @@ import { isAutomatedContactSuppressed } from '../../inbox/services/inbound-solic
 import { isInboxContactBlocked } from '../../inbox/services/inbox-contact-block';
 import { hasLeadFlowOutboundOptOut } from '../../inbox/services/leadflow-contact-opt-out';
 import {
+  literalOpportunityMessage,
   opportunityMessageValues,
   opportunityTemplateParameters,
   renderOpportunityMessage,
 } from '../catalog/opportunity-message-variables.catalog';
+import { LeadFlowAutomationEntity } from '../entities/leadflow-automation.entity';
 import { LeadFlowAutomationErrorClass } from '../enums/leadflow-automation-run.enums';
 import type {
   AutomationEffectRequest,
@@ -36,6 +39,14 @@ const CHANNELS: Record<string, string> = {
   sms: 'sms',
 };
 
+/** Longest text each channel takes. */
+const TEXT_LIMITS: Record<string, number> = {
+  whatsapp: 4096,
+  instagram_direct: 1000,
+  facebook_messenger: 2000,
+  sms: 1600,
+};
+
 /** Why a message did not leave, in the words the team reads. */
 const REASONS: Record<string, string> = {
   tracking_off: 'O acompanhamento está desligado neste funil.',
@@ -50,7 +61,10 @@ const REASONS: Record<string, string> = {
   already_notified: 'O cliente já foi avisado sobre este status.',
   notification_in_progress: 'O aviso deste status está sendo enviado.',
   previous_attempt_failed:
-    'A tentativa anterior falhou. Confira a conversa antes de reenviar.',
+    'A tentativa anterior não foi confirmada. Confira a conversa antes de reenviar.',
+  eta_missing: 'Informe o prazo previsto no card antes de avisar.',
+  message_too_long: 'A mensagem passa do limite deste canal.',
+  message_send_blocked: 'O estado atual da conversa bloqueou o envio.',
   message_outside_messaging_window:
     'A janela de 24 horas do canal está fechada.',
   whatsapp_template_required:
@@ -73,6 +87,12 @@ const reasonLabel = (reason: string) =>
 export interface FulfillmentNotificationDraft {
   status: string;
   statusLabel: string;
+  /** The transition the text was written for; a newer one refuses the send. */
+  statusUpdatedAt: string;
+  /** An uncertain attempt exists: the person must say they checked. */
+  needsConfirmation: boolean;
+  /** WhatsApp past 24h sends the approved template instead of the text. */
+  usesTemplateOutsideWindow: boolean;
   /** Rendered; a variable without a value stays visible as `{{…}}`. */
   text: string;
   missing: string[];
@@ -89,7 +109,10 @@ export interface FulfillmentNotificationOutcome {
   message: string | null;
 }
 
-type Loaded = Omit<FulfillmentNotificationDraft, 'lastFailure'> & {
+type Loaded = Omit<
+  FulfillmentNotificationDraft,
+  'lastFailure' | 'needsConfirmation' | 'usesTemplateOutsideWindow'
+> & {
   channel: string | null;
   conversationId: string | null;
   templateRef: string | null;
@@ -128,27 +151,35 @@ export class LeadFlowFulfillmentNotificationService {
   ): Promise<{ draft: FulfillmentNotificationDraft | null }> {
     const loaded = await this.load(opportunity);
     if (!loaded) return { draft: null };
-    const { status, statusLabel, text, missing } = loaded;
+    const { status, statusLabel, statusUpdatedAt, text, missing } = loaded;
+    const notifications = readFulfillment(
+      opportunity.businessContext,
+    )?.notifications;
     const attempts =
-      readFulfillment(opportunity.businessContext)?.notifications?.filter(
-        (item) => item.status === status,
-      ) ?? [];
+      notifications?.filter((item) => item.status === status) ?? [];
     const blockedReason =
       loaded.blockedReason ??
       (attempts.some((item) => item.result === 'sent')
         ? 'already_notified'
         : null);
     const last = attempts.at(-1);
+    const needsConfirmation =
+      !blockedReason && hasUncertainNotification(notifications, status);
     return {
       draft: {
         status,
         statusLabel,
+        statusUpdatedAt,
+        needsConfirmation,
+        usesTemplateOutsideWindow:
+          loaded.channel === 'whatsapp' && Boolean(loaded.templateRef),
         text,
         missing,
         blockedReason,
         blockedMessage: blockedReason ? reasonLabel(blockedReason) : null,
-        lastFailure:
-          last && last.result !== 'sent' && last.reason
+        lastFailure: needsConfirmation
+          ? reasonLabel('previous_attempt_failed')
+          : last && last.result !== 'sent' && last.reason
             ? reasonLabel(last.reason)
             : null,
       },
@@ -158,25 +189,31 @@ export class LeadFlowFulfillmentNotificationService {
   /** A person confirmed the message; `opportunity` was read within their scope. */
   async sendManual(
     opportunity: CrmOpportunityEntity,
-    input: { status: string; text?: string; actorUserId: string | null },
+    input: {
+      status: string;
+      statusUpdatedAt: string;
+      text?: string;
+      confirmRetry?: boolean;
+      actorUserId: string | null;
+    },
   ): Promise<FulfillmentNotificationOutcome> {
     const loaded = await this.load(opportunity, input.text);
     if (!loaded) return outcome('skipped', 'tracking_off');
-    if (loaded.status !== input.status) {
+    if (
+      loaded.status !== input.status ||
+      loaded.statusUpdatedAt !== input.statusUpdatedAt
+    ) {
       return outcome('skipped', 'status_superseded');
     }
-    const reason =
-      loaded.blockedReason ??
-      (loaded.missing.length ? 'variables_missing' : null);
+    const reason = problemOf(loaded);
     if (reason) return outcome('skipped', reason);
-    return this.claimAndSend(
-      scopeOf(opportunity),
-      loaded,
-      'manual',
-      NO_AUTOMATION_ID,
-      input.actorUserId,
-      null,
-    );
+    return this.claimAndSend(scopeOf(opportunity), loaded, {
+      origin: 'manual',
+      automationId: NO_AUTOMATION_ID,
+      actorUserId: input.actorUserId,
+      text: input.text,
+      confirmRetry: input.confirmRetry,
+    });
   }
 
   /** The automation effect: `send_message` of the two tracking recipes. */
@@ -184,20 +221,24 @@ export class LeadFlowFulfillmentNotificationService {
     request: AutomationEffectRequest,
   ): Promise<AutomationEffectResult> {
     const scope = requestScope(request);
-    const status = request.payload.status;
+    const { status, statusUpdatedAt } = request.payload;
     const opportunity = await this.find(scope);
     const loaded = opportunity ? await this.load(opportunity) : null;
-    if (!opportunity || !loaded) return refused('tracking_off');
-    if (loaded.status !== status) return refused('status_superseded');
+    if (!loaded) return refused('tracking_off');
+    // An event from an earlier visit to this status says nothing about now.
+    if (
+      loaded.status !== status ||
+      loaded.statusUpdatedAt !== statusUpdatedAt
+    ) {
+      return refused('status_superseded');
+    }
 
-    const result = await this.claimAndSend(
-      scope,
-      loaded,
-      'auto',
-      request.automationId,
-      null,
+    const result = await this.claimAndSend(scope, loaded, {
+      origin: 'auto',
+      automationId: request.automationId,
+      actorUserId: null,
       request,
-    );
+    });
     if (result.result === 'sent') {
       return { status: 'confirmed', effectConfirmed: true, reference: null };
     }
@@ -219,10 +260,13 @@ export class LeadFlowFulfillmentNotificationService {
     reason: string,
   ): Promise<void> {
     const scope = requestScope(request);
-    const status = request.payload.status;
-    if (typeof status !== 'string') return;
+    const { status, statusUpdatedAt } = request.payload;
+    if (typeof status !== 'string' || typeof statusUpdatedAt !== 'string') {
+      return;
+    }
     const claim = await this.commands.claimFulfillmentNotification(scope, {
       status,
+      statusUpdatedAt,
       origin: 'auto',
     });
     if ('refused' in claim) return;
@@ -234,30 +278,50 @@ export class LeadFlowFulfillmentNotificationService {
     );
     // A closed gate is the expected shadow mode; a full hour is not.
     if (reason === 'rate_limit_reached') {
-      const opportunity = await this.find(scope);
-      await this.alertTeam(scope, opportunity, claim.claimId, reason);
+      await this.alertTeam(
+        scope,
+        claim.claimId,
+        reason,
+        request.automationId,
+        null,
+      );
     }
   }
 
   private async claimAndSend(
     scope: Scope,
-    loaded: Loaded,
-    origin: 'manual' | 'auto',
-    automationId: string,
-    actorUserId: string | null,
-    request: AutomationEffectRequest | null,
+    seen: Loaded,
+    attempt: {
+      origin: 'manual' | 'auto';
+      automationId: string;
+      actorUserId: string | null;
+      request?: AutomationEffectRequest;
+      text?: string;
+      confirmRetry?: boolean;
+    },
   ): Promise<FulfillmentNotificationOutcome> {
+    const { origin, automationId, actorUserId, request } = attempt;
     const claim = await this.commands.claimFulfillmentNotification(scope, {
-      status: loaded.status,
+      status: seen.status,
+      statusUpdatedAt: seen.statusUpdatedAt,
       origin,
+      confirmRetry: attempt.confirmRetry,
     });
     if ('refused' in claim) return outcome('skipped', claim.refused);
 
-    const blocked =
-      loaded.blockedReason ??
-      (loaded.missing.length ? 'variables_missing' : null);
+    // Read again right before dispatching: the card, the funnel and the
+    // contact may have changed while the claim was being taken.
+    const opportunity = await this.find(scope);
+    const loaded = opportunity
+      ? await this.load(opportunity, attempt.text)
+      : null;
+    const blocked = !loaded
+      ? 'tracking_off'
+      : loaded.statusUpdatedAt !== seen.statusUpdatedAt
+        ? 'status_superseded'
+        : problemOf(loaded);
     let sent: AutomationEffectResult | null = null;
-    if (!blocked) {
+    if (loaded && !blocked) {
       try {
         sent = await this.sendMessage.execute({
           tenantId: scope.tenantId,
@@ -312,50 +376,78 @@ export class LeadFlowFulfillmentNotificationService {
       {
         result,
         reason,
-        channel: loaded.channel,
+        channel: loaded?.channel ?? null,
         messageId: sent?.reference ?? null,
       },
       actorUserId,
     );
-    if (result !== 'sent' && origin === 'auto') {
+    // The person sees a refusal in the dialog; a transport failure is the
+    // team's to follow up either way.
+    if (result === 'failed' || (result === 'skipped' && origin === 'auto')) {
       await this.alertTeam(
         scope,
-        await this.find(scope),
         claim.claimId,
         reason ?? 'message_send_failed',
+        automationId,
+        actorUserId,
       );
     }
     return outcome(result, reason);
   }
 
+  /**
+   * The card and funnel owners; with neither, whoever tried to send or, on the
+   * automatic path, whoever turned the automation on.
+   */
   private async alertTeam(
     scope: Scope,
-    opportunity: CrmOpportunityEntity | null,
     claimId: string,
     reason: string,
+    automationId: string,
+    actorUserId: string | null,
   ): Promise<void> {
-    if (!opportunity) return;
     try {
-      await this.notifications.publish({
-        ...scope,
-        idempotencyKey: `fulfillment.notice_failed:${claimId}`,
-        targetUserId: null,
-        notifyOpportunityOwner: true,
-        notifyPipelineOwner: true,
-        notifyPipelineParticipants: false,
-        specificRecipientUserIds: [],
-        channels: ['in_app', 'push'],
-        cycleId: claimId,
-        policyVersion: 'fulfillment-notice-v1',
-        currentScore: null,
-        title: 'Aviso ao cliente não enviado',
-        body: '',
-        actionUrl: opportunity.inboxConversationId
-          ? `/leadflow/inbox?conversationId=${opportunity.inboxConversationId}`
-          : '/leadflow/crm',
-        alert: 'fulfillment_notice_failed',
-        detail: reasonLabel(reason),
-      });
+      const opportunity = await this.find(scope);
+      if (!opportunity) return;
+      const publish = (specificRecipientUserIds: string[]) =>
+        this.notifications.publish({
+          ...scope,
+          idempotencyKey: `fulfillment.notice_failed:${claimId}`,
+          targetUserId: null,
+          notifyOpportunityOwner: true,
+          notifyPipelineOwner: true,
+          notifyPipelineParticipants: false,
+          specificRecipientUserIds,
+          channels: ['in_app', 'push'],
+          cycleId: claimId,
+          policyVersion: 'fulfillment-notice-v1',
+          currentScore: null,
+          title: 'Aviso ao cliente não enviado',
+          body: '',
+          actionUrl: opportunity.inboxConversationId
+            ? `/leadflow/inbox?conversationId=${opportunity.inboxConversationId}`
+            : '/leadflow/crm',
+          alert: 'fulfillment_notice_failed',
+          detail: reasonLabel(reason),
+        });
+      if ((await publish([]))?.status !== 'no_recipient') return;
+      const fallback =
+        actorUserId ??
+        (
+          await this.dataSource
+            .getRepository(LeadFlowAutomationEntity)
+            .findOne({
+              where: {
+                id: automationId,
+                tenantId: scope.tenantId,
+                workspaceId: scope.workspaceId,
+              },
+              select: { id: true, createdById: true },
+            })
+        )?.createdById;
+      if (!fallback || (await publish([fallback]))?.status === 'no_recipient') {
+        this.logger.warn(`fulfillment_alert_without_recipient: ${claimId}`);
+      }
     } catch (error) {
       // The card already says it was not sent; the alert must not undo that.
       this.logger.warn(
@@ -402,17 +494,23 @@ export class LeadFlowFulfillmentNotificationService {
       : null;
     const blockedReason = !config.enabled
       ? 'status_disabled'
-      : !conversation
-        ? 'conversation_missing'
-        : !channel
-          ? 'channel_unsupported'
-          : (await isInboxContactBlocked(this.dataSource.manager, conversation))
-            ? 'contact_blocked'
-            : hasLeadFlowOutboundOptOut(conversation)
-              ? 'contact_opt_out'
-              : isAutomatedContactSuppressed(conversation)
-                ? 'contact_spam'
-                : null;
+      : // Required whether or not the text quotes it.
+        config.requireEta && fulfillment.etaMinutes === null
+        ? 'eta_missing'
+        : !conversation
+          ? 'conversation_missing'
+          : !channel
+            ? 'channel_unsupported'
+            : (await isInboxContactBlocked(
+                  this.dataSource.manager,
+                  conversation,
+                ))
+              ? 'contact_blocked'
+              : hasLeadFlowOutboundOptOut(conversation)
+                ? 'contact_opt_out'
+                : isAutomatedContactSuppressed(conversation)
+                  ? 'contact_spam'
+                  : null;
 
     const values = opportunityMessageValues({
       fulfillment,
@@ -423,13 +521,12 @@ export class LeadFlowFulfillmentNotificationService {
     const custom = customText?.trim();
     // An edited text is no longer the approved template.
     const edited = Boolean(custom && custom !== configured.text);
-    const rendered = edited
-      ? renderOpportunityMessage(custom!, values)
-      : configured;
+    const rendered = edited ? literalOpportunityMessage(custom!) : configured;
 
     return {
       status: fulfillment.status,
       statusLabel: fulfillmentStatusLabel(fulfillment.kind, fulfillment.status),
+      statusUpdatedAt: fulfillment.statusUpdatedAt,
       text: rendered.text,
       missing: rendered.missing,
       blockedReason,
@@ -505,6 +602,15 @@ export class LeadFlowFulfillmentNotificationService {
       timeZone: row?.time_zone ?? null,
     };
   }
+}
+
+/** Why this text cannot leave as it is, or null. */
+function problemOf(loaded: Loaded): string | null {
+  if (loaded.blockedReason) return loaded.blockedReason;
+  if (loaded.missing.length) return 'variables_missing';
+  return loaded.text.length > (TEXT_LIMITS[loaded.channel ?? ''] ?? 1000)
+    ? 'message_too_long'
+    : null;
 }
 
 function scopeOf(opportunity: CrmOpportunityEntity): Scope {

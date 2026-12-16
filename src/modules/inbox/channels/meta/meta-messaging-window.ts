@@ -130,6 +130,20 @@ export function evaluateMetaWindow(
 }
 
 /**
+ * The plain 24 hours, without the ad or human extensions: the contract of the
+ * order and reservation notices.
+ */
+export function isInsideMetaStandardWindow(
+  window: MetaMessagingWindow,
+  now: Date = new Date(),
+): boolean {
+  return Boolean(
+    window.lastInboundAt &&
+    now.getTime() - window.lastInboundAt.getTime() < META_STANDARD_WINDOW_MS,
+  );
+}
+
+/**
  * Reads the two facts the window needs and resolves it.
  *
  * The inbound lookup is the exact query the channel services always ran, so
