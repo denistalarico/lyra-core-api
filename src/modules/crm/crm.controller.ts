@@ -48,6 +48,8 @@ import {
 import { CrmStageTransitionPolicyService } from './services/crm-stage-transition-policy.service';
 import { CrmOpportunityFieldCatalogService } from './services/crm-opportunity-field-catalog.service';
 import { resolveCrmLossReasons } from './catalog/crm-loss-reason.catalog';
+import { listFulfillmentKinds } from './catalog/fulfillment-status.catalog';
+import { PatchCrmOpportunityFulfillmentDto } from './dto/patch-crm-opportunity-fulfillment.dto';
 import { LeadScoreEngineService } from './lead-score/services/lead-score-engine.service';
 import { LeadScoreQueryService } from './lead-score/services/lead-score-query.service';
 import { RecalculateLeadScoreDto } from './lead-score/dto/recalculate-lead-score.dto';
@@ -244,6 +246,17 @@ export class CrmController {
     return {
       businessMode: businessMode ?? null,
       reasons: resolveCrmLossReasons(businessMode ?? null),
+    };
+  }
+
+  /** Order and reservation statuses a Business Mode can track (F4A). */
+  @ClientAreaExposed('leadflow_crm')
+  @Get('fulfillment-statuses')
+  @RequirePermission('leadflow.crm.records.view.client')
+  listFulfillmentStatuses(@Query('businessMode') businessMode?: string) {
+    return {
+      businessMode: businessMode ?? null,
+      kinds: listFulfillmentKinds(businessMode),
     };
   }
 
@@ -500,6 +513,23 @@ export class CrmController {
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     return this.crmService.patchOpportunityStage(ctx, id, dto, {
+      idempotencyKey,
+    });
+  }
+
+  @ClientAreaExposed('leadflow_crm')
+  @Patch('opportunities/:id/fulfillment')
+  @RequireAnyPermission(
+    'leadflow.crm.records.update.assigned',
+    'leadflow.crm.records.update.client',
+  )
+  changeOpportunityFulfillment(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id') id: string,
+    @Body() dto: PatchCrmOpportunityFulfillmentDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.crmService.changeOpportunityFulfillment(ctx, id, dto, {
       idempotencyKey,
     });
   }

@@ -45,6 +45,11 @@ import { PatchCrmStageDto } from './dto/patch-crm-stage.dto';
 import { TransferCrmOpportunityDto } from './dto/transfer-crm-opportunity.dto';
 import { CopyCrmOpportunityDto } from './dto/copy-crm-opportunity.dto';
 import { ReconvertCrmOpportunityDto } from './dto/reconvert-crm-opportunity.dto';
+import {
+  keepFulfillment,
+  normalizeFulfillmentTracking,
+} from './catalog/fulfillment-status.catalog';
+import { PatchCrmOpportunityFulfillmentDto } from './dto/patch-crm-opportunity-fulfillment.dto';
 import { CrmOpportunityEntity } from './entities/crm-opportunity.entity';
 import { CrmPipelineEntity } from './entities/crm-pipeline.entity';
 import {
@@ -143,7 +148,7 @@ export class CrmService {
       sortOrder: dto.sortOrder ?? 0,
       visibility: dto.visibility ?? 'workspace',
       ownerUserId: dto.ownerUserId ?? null,
-      settings: dto.settings ?? {},
+      settings: await this.resolvePipelineSettings(dto.settings ?? {}),
       channels: dto.channels ?? [],
       allowedUserIds: dto.allowedUserIds ?? [],
       metadata: this.stampContext(ctx, dto.metadata ?? {}),
@@ -245,7 +250,12 @@ export class CrmService {
     if (dto.sortOrder !== undefined) pipeline.sortOrder = dto.sortOrder;
     if (dto.visibility !== undefined) pipeline.visibility = dto.visibility;
     if (dto.ownerUserId !== undefined) pipeline.ownerUserId = dto.ownerUserId;
-    if (dto.settings !== undefined) pipeline.settings = dto.settings;
+    if (dto.settings !== undefined) {
+      pipeline.settings = await this.resolvePipelineSettings(
+        dto.settings,
+        pipeline,
+      );
+    }
     if (dto.channels !== undefined) pipeline.channels = dto.channels;
     if (dto.allowedUserIds !== undefined)
       pipeline.allowedUserIds = dto.allowedUserIds;
@@ -253,6 +263,66 @@ export class CrmService {
       pipeline.metadata = this.stampContext(ctx, dto.metadata);
 
     return this.pipelinesRepository.save(pipeline);
+  }
+
+  /**
+   * F4A: validates the tracking block. A settings patch that does not carry it
+   * keeps the stored one (turning it off is `mode: 'off'`), and stages that are
+   * not of this pipeline leave the map.
+   */
+  private async resolvePipelineSettings(
+    settings: Record<string, unknown>,
+    pipeline?: CrmPipelineEntity,
+  ): Promise<Record<string, unknown>> {
+    if (settings.fulfillmentTracking === undefined) {
+      const stored = pipeline?.settings?.fulfillmentTracking;
+      return stored === undefined
+        ? settings
+        : { ...settings, fulfillmentTracking: stored };
+    }
+    const tracking = normalizeFulfillmentTracking(settings.fulfillmentTracking);
+    const stages =
+      pipeline && Object.keys(tracking.stageMap).length
+        ? await this.stagesRepository.find({
+            where: {
+              pipelineId: pipeline.id,
+              tenantId: pipeline.tenantId,
+              workspaceId: pipeline.workspaceId,
+              deletedAt: IsNull(),
+            },
+          })
+        : [];
+    const stageIds = new Set(stages.map((stage) => stage.id));
+    return {
+      ...settings,
+      fulfillmentTracking: {
+        ...tracking,
+        stageMap: Object.fromEntries(
+          Object.entries(tracking.stageMap).filter(([stageId]) =>
+            stageIds.has(stageId),
+          ),
+        ),
+      },
+    };
+  }
+
+  async changeOpportunityFulfillment(
+    ctx: RequestContext,
+    id: string,
+    dto: PatchCrmOpportunityFulfillmentDto,
+    options: CrmCommandOptions = {},
+  ): Promise<CrmOpportunityEntity> {
+    await this.getOpportunity(ctx, id);
+    return this.opportunityCommands.changeFulfillment(
+      ctx,
+      id,
+      { status: dto.status, etaMinutes: dto.etaMinutes },
+      {
+        ...options,
+        actor: { type: 'user', userId: ctx.userId ?? null },
+        expectedVersion: dto.expectedVersion,
+      },
+    );
   }
 
   async deletePipeline(
@@ -596,7 +666,7 @@ export class CrmService {
       source: dto.source ?? 'manual',
       businessMode: dto.businessMode ?? pipeline.businessMode ?? 'general',
       operationalStatus: dto.operationalStatus ?? null,
-      businessContext: dto.businessContext ?? {},
+      businessContext: keepFulfillment({}, dto.businessContext),
       assignedUserId: dto.assignedUserId ?? null,
       createdByUserId: ctx.userId ?? null,
       expectedCloseDate: dto.expectedCloseDate ?? null,
@@ -721,6 +791,7 @@ export class CrmService {
       const changedFields = Object.keys(dto.businessContext).filter(
         (key) =>
           key !== 'fieldProvenance' &&
+          key !== 'fulfillment' &&
           JSON.stringify(opportunity.businessContext[key]) !==
             JSON.stringify(dto.businessContext?.[key]),
       );

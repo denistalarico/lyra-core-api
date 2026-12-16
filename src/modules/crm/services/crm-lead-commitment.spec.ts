@@ -1,5 +1,6 @@
 import { ScheduledItemEntity } from '../../appointments/entities/scheduled-item.entity';
 import type { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
+import { CrmOpportunityEntity } from '../entities/crm-opportunity.entity';
 import { hasProtectedLeadCommitment } from './crm-lead-commitment';
 
 describe('hasProtectedLeadCommitment', () => {
@@ -12,13 +13,22 @@ describe('hasProtectedLeadCommitment', () => {
     agencyClientId: null,
     companyContextId: null,
   } as unknown as InboxConversationEntity;
-  const run = async (handedOff: boolean, scheduled: boolean) => {
+  const run = async (
+    handedOff: boolean,
+    scheduled: boolean,
+    underWay = false,
+  ) => {
     const agenda = jest.fn().mockResolvedValue(scheduled);
     const events = jest.fn().mockResolvedValue(handedOff);
     const result = await hasProtectedLeadCommitment(
       {
         getRepository: (entity: unknown) => ({
-          exists: entity === ScheduledItemEntity ? agenda : events,
+          exists:
+            entity === ScheduledItemEntity
+              ? agenda
+              : entity === CrmOpportunityEntity
+                ? jest.fn().mockResolvedValue(underWay)
+                : events,
         }),
       } as never,
       conversation,
@@ -54,6 +64,12 @@ describe('hasProtectedLeadCommitment', () => {
           clause.contactId,
       ).toBeDefined();
     }
+  });
+
+  it('protects an order or reservation under way', async () => {
+    await expect(run(false, false, true)).resolves.toMatchObject({
+      result: true,
+    });
   });
 
   it('lets a lead with neither be closed', async () => {

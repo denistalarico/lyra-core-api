@@ -268,6 +268,19 @@ export const LEADFLOW_EVENT_CATALOG: LeadFlowEventCatalogItem[] = [
     },
   }),
   buildEvent({
+    eventName: 'leadflow.crm.opportunity.fulfillment.changed',
+    description: 'Status do pedido ou da reserva alterado (acompanhamento).',
+    requiredContext: ['opportunityId'],
+    payloadSchema: {
+      kind: field('string', true, 'order ou reservation.'),
+      from: field('string', false, 'Status anterior.'),
+      to: field('string', true, 'Novo status.'),
+      etaMinutes: field('number', false, 'Prazo previsto em minutos.'),
+      origin: field('string', true, 'field ou stage.'),
+      actorType: field('string', true, 'user, ai, automation ou system.'),
+    },
+  }),
+  buildEvent({
     eventName: 'leadflow.crm.opportunity.pipeline.exited',
     description: 'Oportunidade saiu de um pipeline durante transferência.',
     requiredContext: ['opportunityId'],

@@ -57,6 +57,7 @@ export type LeadFlowEventName =
   | 'leadflow.crm.opportunity.reconverted'
   | 'leadflow.crm.opportunity.updated'
   | 'leadflow.crm.opportunity.stage.changed'
+  | 'leadflow.crm.opportunity.fulfillment.changed'
   | 'leadflow.crm.opportunity.pipeline.exited'
   | 'leadflow.crm.opportunity.stage.exited'
   | 'leadflow.crm.opportunity.pipeline.transferred'

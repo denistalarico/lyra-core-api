@@ -131,6 +131,8 @@ function harness(
           if (entity === CrmOpportunityEntity) {
             return {
               create: (value: CrmOpportunityEntity) => value,
+              // No order or reservation under way (F4A).
+              exists: () => Promise.resolve(false),
               find: async ({
                 where,
               }: {
@@ -1843,5 +1845,129 @@ describe('CrmOpportunityCommandService — follow-up stopped by the server (§8A
     expect(committed.opportunities[0].metadata.followUp).toHaveProperty(
       'stopped',
     );
+  });
+});
+
+describe('CrmOpportunityCommandService fulfillment tracking (F4A)', () => {
+  const FIRST = '00000000-0000-4000-8000-000000000030';
+  const SECOND = '00000000-0000-4000-8000-000000000031';
+  const tracked = (mode: 'field' | 'stage' | 'off') =>
+    pipeline({
+      id: '00000000-0000-4000-8000-000000000020',
+      settings: {
+        fulfillmentTracking: {
+          mode,
+          kind: 'order',
+          statuses: [{ key: 'ready_for_pickup', enabled: false }],
+          stageMap: { [SECOND]: 'preparing' },
+        },
+      },
+    });
+  const setup = (mode: 'field' | 'stage' | 'off', context = {}) =>
+    harness({
+      initial: [opportunity({ businessContext: context })],
+      pipelines: [tracked(mode)],
+      stages: [stage({ type: 'open', isWonStage: false })],
+    });
+  const id = '00000000-0000-4000-8000-000000000010';
+  const events = (committed: ReturnType<typeof harness>['committed']) =>
+    committed.outbox.filter(
+      (row) => row.eventName === 'leadflow.crm.opportunity.fulfillment.changed',
+    );
+
+  it('sets the status from the card and emits the change once', async () => {
+    const { service, committed } = setup('field');
+
+    await service.changeFulfillment(ctx, id, {
+      status: 'out_for_delivery',
+      etaMinutes: 75,
+    });
+    await service.changeFulfillment(ctx, id, { status: 'out_for_delivery' });
+
+    const [card] = committed.opportunities;
+    expect(card.rowVersion).toBe(4);
+    expect(card.operationalStatus).toBeUndefined();
+    expect(card.businessContext.fulfillment).toMatchObject({
+      kind: 'order',
+      status: 'out_for_delivery',
+      etaMinutes: 75,
+    });
+    expect(events(committed)).toHaveLength(1);
+    expect(events(committed)[0].payload).toMatchObject({
+      from: null,
+      to: 'out_for_delivery',
+      etaMinutes: 75,
+      origin: 'field',
+      actorType: 'user',
+    });
+  });
+
+  it.each([
+    ['field', 'ready_for_pickup', 'CRM_FULFILLMENT_STATUS_UNAVAILABLE'],
+    ['field', 'confirmed', 'CRM_FULFILLMENT_STATUS_UNAVAILABLE'],
+    ['field', 'out_for_delivery', 'CRM_FULFILLMENT_ETA_REQUIRED'],
+    ['stage', 'preparing', 'CRM_FULFILLMENT_BLOCKED'],
+    ['off', 'preparing', 'CRM_FULFILLMENT_BLOCKED'],
+  ] as const)('refuses in %s mode: %s', async (mode, status, code) => {
+    const { service, committed } = setup(mode);
+
+    await expect(
+      service.changeFulfillment(ctx, id, { status }),
+    ).rejects.toMatchObject({ response: { code } });
+    expect(committed.outbox).toHaveLength(0);
+  });
+
+  it('follows the stage, keeping the summary and clearing the old ETA', async () => {
+    const summary = { items: [{ name: 'Pizza', qty: 2 }] };
+    const { service, committed } = setup('stage', {
+      fulfillment: {
+        kind: 'order',
+        status: 'received',
+        statusUpdatedAt: '2026-12-16T10:00:00.000Z',
+        etaMinutes: 40,
+        summary,
+      },
+    });
+
+    await service.moveStage(ctx, id, SECOND, { actor: { type: 'automation' } });
+
+    expect(
+      committed.opportunities[0].businessContext.fulfillment,
+    ).toMatchObject({ status: 'preparing', etaMinutes: null, summary });
+    expect(events(committed)[0].payload).toMatchObject({
+      from: 'received',
+      to: 'preparing',
+      origin: 'stage',
+      actorType: 'automation',
+    });
+  });
+
+  it('leaves the status alone when the move is in field mode', async () => {
+    const { service, committed } = setup('field');
+
+    await service.moveStage(ctx, id, SECOND);
+
+    expect(committed.opportunities[0].stageId).not.toBe(FIRST);
+    expect(events(committed)).toHaveLength(0);
+  });
+
+  it('keeps the stored status through a generic card update', async () => {
+    const fulfillment = { kind: 'order', status: 'preparing' };
+    const { service, committed } = setup('field', { fulfillment });
+
+    await service.updateOpportunity(
+      ctx,
+      opportunity({
+        businessContext: {
+          partySize: 2,
+          fulfillment: { kind: 'order', status: 'delivered' },
+        },
+      }),
+    );
+
+    expect(committed.opportunities[0].businessContext).toEqual({
+      partySize: 2,
+      fulfillment,
+    });
   });
 });

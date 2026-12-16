@@ -1,7 +1,9 @@
-import { EntityManager, In, IsNull, MoreThan, Not } from 'typeorm';
+import { EntityManager, In, IsNull, MoreThan, Not, Raw } from 'typeorm';
 import { ScheduledItemEntity } from '../../appointments/entities/scheduled-item.entity';
 import { InboxConversationEventEntity } from '../../inbox/entities/inbox-conversation-event.entity';
 import type { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
+import { FULFILLMENT_OPEN_STATUSES } from '../catalog/fulfillment-status.catalog';
+import { CrmOpportunityEntity } from '../entities/crm-opportunity.entity';
 
 /** Agenda types that are a commitment with the lead, not an internal to-do. */
 const COMMITMENT_TYPES = ['event', 'meeting', 'call'];
@@ -10,10 +12,6 @@ const ENDED_STATUSES = ['canceled', 'completed', 'no_show', 'missed'];
 /**
  * §11.3: a lead with a future commitment, or whose conversation was handed to a
  * person, is never marked lost by the server.
- *
- * There is no structured order or reservation yet (§6.1): a booked reservation
- * is an agenda commitment, and an order or reservation still being arranged is
- * one the agent handed off.
  */
 export async function hasProtectedLeadCommitment(
   manager: EntityManager,
@@ -34,12 +32,42 @@ export async function hasProtectedLeadCommitment(
   return hasFutureLeadCommitment(manager, conversation);
 }
 
-/** Something still to happen with this lead on the agenda. */
+/** An order or reservation still under way on a card of this conversation. */
+async function hasOpenFulfillment(
+  manager: EntityManager,
+  conversation: InboxConversationEntity,
+): Promise<boolean> {
+  const { tenantId, workspaceId, id, opportunityId } = conversation;
+  const links = [
+    { inboxConversationId: id },
+    ...(opportunityId ? [{ id: opportunityId }] : []),
+  ];
+  return manager.getRepository(CrmOpportunityEntity).exists({
+    where: links.map((link) => ({
+      ...link,
+      tenantId,
+      workspaceId,
+      status: In(['open', 'won']),
+      deletedAt: IsNull(),
+      businessContext: Raw(
+        (alias) =>
+          `${alias} -> 'fulfillment' ->> 'status' IN (:...openFulfillment)`,
+        { openFulfillment: FULFILLMENT_OPEN_STATUSES },
+      ),
+    })),
+  });
+}
+
+/**
+ * Something still to happen with this lead: an order or reservation under way,
+ * or an agenda commitment.
+ */
 export async function hasFutureLeadCommitment(
   manager: EntityManager,
   conversation: InboxConversationEntity,
 ): Promise<boolean> {
   const { tenantId, workspaceId, id, contactId, opportunityId } = conversation;
+  if (await hasOpenFulfillment(manager, conversation)) return true;
 
   // A link to this conversation or card is already this company's. A contact
   // may be shared, so that one is also narrowed to the company.

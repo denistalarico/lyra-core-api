@@ -31,6 +31,14 @@ import {
   LEADFLOW_COMMERCIAL_REFUSAL_REASON,
 } from '../../inbox/services/leadflow-contact-opt-out';
 import { automaticLossSource } from './crm-automatic-loss';
+import {
+  fulfillmentStatusLabel,
+  keepFulfillment,
+  readFulfillment,
+  readFulfillmentTracking,
+  type Fulfillment,
+  type FulfillmentKind,
+} from '../catalog/fulfillment-status.catalog';
 import { CrmOpportunityEventEntity } from '../entities/crm-opportunity-event.entity';
 import { CrmOpportunityEntity } from '../entities/crm-opportunity.entity';
 import { CrmPipelineEntity } from '../entities/crm-pipeline.entity';
@@ -72,6 +80,8 @@ export type CrmCommandOptions = {
 };
 
 export type CrmHistoryInput = CrmCommandOptions & {
+  /** Event-specific data for the outbox; identifiers and codes only. */
+  payload?: Record<string, unknown>;
   opportunity: CrmOpportunityEntity;
   eventType: string;
   title: string;
@@ -267,9 +277,14 @@ export class CrmOpportunityCommandService {
         locked.followMode === 'disabled' && readOpportunityFollowUpStop(locked)
           ? locked.metadata?.[OPPORTUNITY_FOLLOW_UP_METADATA_KEY]
           : null;
+      const storedContext = locked.businessContext;
       for (const field of MUTABLE_FIELDS) {
         (locked[field] as unknown) = candidate[field];
       }
+      locked.businessContext = keepFulfillment(
+        storedContext,
+        locked.businessContext,
+      );
       if (reactivate) {
         locked.metadata = withoutFollowUpStop(locked.metadata);
       } else if (stoppedFollowUp) {
@@ -331,6 +346,217 @@ export class CrmOpportunityCommandService {
     );
     await this.scoreAfterCommand(ctx, opportunityId, 'stage_changed');
     return result;
+  }
+
+  /**
+   * F4A: the team sets the order or reservation status on the card. In `stage`
+   * mode the status follows the stage, so only the ETA can be edited here.
+   */
+  async changeFulfillment(
+    ctx: RequestContext,
+    opportunityId: string,
+    input: { status: string; etaMinutes?: number | null },
+    options: CrmCommandOptions = {},
+  ): Promise<CrmOpportunityEntity> {
+    return this.dataSource.transaction(async (manager) => {
+      const replay = await this.findReplay(
+        manager,
+        ctx,
+        options.idempotencyKey,
+      );
+      if (replay) return replay;
+
+      const opportunity = await this.findScopedOpportunity(
+        manager,
+        ctx,
+        opportunityId,
+        true,
+      );
+      this.assertVersion(opportunity, options.expectedVersion);
+      const tracking = await this.findFulfillmentTracking(
+        manager,
+        ctx,
+        opportunity.pipelineId,
+      );
+      if (!tracking) {
+        throw new ConflictException({
+          code: 'CRM_FULFILLMENT_BLOCKED',
+          reasonCode: 'tracking_off',
+          message: 'O acompanhamento está desligado neste funil.',
+        });
+      }
+      const current = readFulfillment(opportunity.businessContext);
+      const statusChanged =
+        current?.status !== input.status || current.kind !== tracking.kind;
+      const config = tracking.statuses.find(
+        (item) => item.key === input.status,
+      );
+      // A status turned off later stays on the card and its ETA stays editable.
+      if (!config || (statusChanged && !config.enabled)) {
+        throw new BadRequestException({
+          code: 'CRM_FULFILLMENT_STATUS_UNAVAILABLE',
+          message: 'Este status não está disponível neste funil.',
+        });
+      }
+      if (statusChanged && tracking.mode === 'stage') {
+        throw new ConflictException({
+          code: 'CRM_FULFILLMENT_BLOCKED',
+          reasonCode: 'status_follows_stage',
+          message: 'Neste funil o status muda ao mover o card de etapa.',
+        });
+      }
+      const etaMinutes =
+        input.etaMinutes === undefined
+          ? statusChanged
+            ? null
+            : (current.etaMinutes ?? null)
+          : input.etaMinutes;
+      if (config.enabled && config.requireEta && etaMinutes === null) {
+        throw new BadRequestException({
+          code: 'CRM_FULFILLMENT_ETA_REQUIRED',
+          message: 'Informe o prazo previsto para este status.',
+        });
+      }
+      if (!statusChanged && etaMinutes === (current.etaMinutes ?? null)) {
+        return opportunity;
+      }
+
+      const change = this.writeFulfillment(
+        opportunity,
+        tracking.kind,
+        input.status,
+        etaMinutes,
+      );
+      opportunity.rowVersion += 1;
+      const saved = await manager
+        .getRepository(CrmOpportunityEntity)
+        .save(opportunity);
+      if (statusChanged) {
+        await this.appendFulfillmentChange(
+          manager,
+          ctx,
+          saved,
+          change,
+          'field',
+          options,
+        );
+      } else {
+        await this.appendHistory(manager, ctx, {
+          ...options,
+          opportunity: saved,
+          eventType: 'opportunity_updated',
+          title: 'Prazo previsto atualizado',
+          afterData: { etaMinutes },
+        });
+      }
+      return saved;
+    });
+  }
+
+  private async findFulfillmentTracking(
+    manager: EntityManager,
+    ctx: RequestContext,
+    pipelineId: string,
+  ) {
+    const pipeline = await manager.getRepository(CrmPipelineEntity).findOne({
+      where: {
+        id: pipelineId,
+        tenantId: this.requireTenantId(ctx),
+        workspaceId: this.requireWorkspaceId(ctx),
+        deletedAt: IsNull(),
+      },
+    });
+    return readFulfillmentTracking(pipeline?.settings);
+  }
+
+  /** `stage` mode: the stage the card just entered may carry a status. */
+  private async applyStageFulfillment(
+    manager: EntityManager,
+    ctx: RequestContext,
+    opportunity: CrmOpportunityEntity,
+  ) {
+    const tracking = await this.findFulfillmentTracking(
+      manager,
+      ctx,
+      opportunity.pipelineId,
+    );
+    if (tracking?.mode !== 'stage') return null;
+    const status = tracking.stageMap[opportunity.stageId];
+    const current = readFulfillment(opportunity.businessContext);
+    if (
+      !status ||
+      !tracking.statuses.some((item) => item.key === status && item.enabled) ||
+      (current?.status === status && current.kind === tracking.kind)
+    ) {
+      return null;
+    }
+    return this.writeFulfillment(opportunity, tracking.kind, status, null);
+  }
+
+  private writeFulfillment(
+    opportunity: CrmOpportunityEntity,
+    kind: FulfillmentKind,
+    status: string,
+    etaMinutes: number | null,
+  ) {
+    const current = readFulfillment(opportunity.businessContext);
+    // Another kind is another order or reservation: its summary does not carry.
+    const previous = current?.kind === kind ? current : null;
+    const next: Fulfillment = {
+      ...previous,
+      kind,
+      status,
+      statusUpdatedAt:
+        previous?.status === status
+          ? previous.statusUpdatedAt
+          : new Date().toISOString(),
+      etaMinutes,
+    };
+    opportunity.businessContext = {
+      ...opportunity.businessContext,
+      fulfillment: next,
+    };
+    return { kind, from: previous?.status ?? null, to: status, etaMinutes };
+  }
+
+  private async appendFulfillmentChange(
+    manager: EntityManager,
+    ctx: RequestContext,
+    opportunity: CrmOpportunityEntity,
+    change: {
+      kind: FulfillmentKind;
+      from: string | null;
+      to: string;
+      etaMinutes: number | null;
+    },
+    origin: 'field' | 'stage',
+    options: CrmCommandOptions,
+  ): Promise<void> {
+    const label = (key: string) => fulfillmentStatusLabel(change.kind, key);
+    await this.appendHistory(manager, ctx, {
+      ...options,
+      opportunity,
+      eventType: 'fulfillment_changed',
+      title:
+        change.kind === 'order'
+          ? 'Status do pedido alterado'
+          : 'Status da reserva alterado',
+      description: change.from
+        ? `${label(change.from)} → ${label(change.to)}`
+        : label(change.to),
+      beforeData: { fulfillmentStatus: change.from },
+      afterData: {
+        fulfillmentStatus: change.to,
+        etaMinutes: change.etaMinutes,
+      },
+      // `actorType` lets F4B ask before a manual send and send on its own
+      // for an agent or automation move (D5).
+      payload: {
+        ...change,
+        origin,
+        actorType: options.actor?.type ?? 'user',
+      },
+    });
   }
 
   /**
@@ -1209,6 +1435,9 @@ export class CrmOpportunityCommandService {
     }
     this.applyTerminalTimestamps(opportunity, nextStatus, previousStatus);
     if (flipToManual) opportunity.autonomyMode = 'manual';
+    const fulfillment = stageChanged
+      ? await this.applyStageFulfillment(manager, ctx, opportunity)
+      : null;
     opportunity.rowVersion += 1;
     const saved = await manager
       .getRepository(CrmOpportunityEntity)
@@ -1224,6 +1453,17 @@ export class CrmOpportunityCommandService {
         beforeData: { stageId: previousStageId, status: previousStatus },
         afterData: { stageId: saved.stageId, status: saved.status },
       });
+    }
+    if (fulfillment) {
+      await this.appendFulfillmentChange(
+        manager,
+        ctx,
+        saved,
+        fulfillment,
+        'stage',
+        // The command key belongs to the stage event; reuse would collide.
+        { ...governedOptions, idempotencyKey: undefined },
+      );
     }
     if (flipToManual) {
       // D3 audit trail: the card became human-managed. beforeData/afterData carry
@@ -1790,9 +2030,14 @@ export class CrmOpportunityCommandService {
     this.assertVersion(locked, options.expectedVersion);
     const before = this.projection(locked);
     this.assertImmutableIdentity(locked, candidate);
+    const storedContext = locked.businessContext;
     for (const field of MUTABLE_FIELDS) {
       (locked[field] as unknown) = candidate[field];
     }
+    locked.businessContext = keepFulfillment(
+      storedContext,
+      locked.businessContext,
+    );
     locked.rowVersion += 1;
     const saved = await manager
       .getRepository(CrmOpportunityEntity)
@@ -1920,6 +2165,7 @@ export class CrmOpportunityCommandService {
           correlationId,
           causationId: input.causationId ?? null,
           rowVersion: input.opportunity.rowVersion,
+          ...(input.payload ?? {}),
         },
         status: 'pending',
         deliveryKind: 'realtime',
@@ -2721,6 +2967,7 @@ export class CrmOpportunityCommandService {
       pipeline_entered: 'leadflow.crm.opportunity.pipeline.entered',
       stage_entered: 'leadflow.crm.opportunity.stage.entered',
       autonomy_mode_changed: 'leadflow.crm.opportunity.autonomy_mode.changed',
+      fulfillment_changed: 'leadflow.crm.opportunity.fulfillment.changed',
       owner_assigned: 'leadflow.crm.opportunity.owner_assigned',
     };
     return names[eventType] ?? 'leadflow.crm.opportunity.updated';

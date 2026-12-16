@@ -55,9 +55,8 @@ export function readLeadFlowCycle(
 
 /**
  * Whether the service that ended is really over (§8A.6). An open card, a person
- * still holding the thread or something on the agenda means the contact is
- * coming back to the same case. There is no structured order or reservation
- * yet: one still being arranged was handed to a person, so it is covered.
+ * still holding the thread, an order or reservation under way or something on
+ * the agenda means the contact is coming back to the same case.
  */
 export async function isLeadFlowServiceCycleOver(
   manager: EntityManager,

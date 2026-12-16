@@ -119,6 +119,8 @@ function createHarness(
     setLock: jest.fn().mockReturnThis(),
     getMany: jest.fn().mockResolvedValue([]),
     update: jest.fn(),
+    // No order or reservation under way (F4A).
+    exists: jest.fn().mockResolvedValue(false),
   };
   const scheduledRepository = {
     exists: jest.fn().mockResolvedValue(false),
