@@ -7,11 +7,13 @@ import {
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, IsNull, Raw } from 'typeorm';
+import { resolveCompanyAwareScope } from '../../../common/context/company-aware-scope';
 import { RequestContext } from '../../../common/context/request-context.interface';
 import { ActivityEntityType } from '../../activities/enums';
 import { archiveLinkedActivities } from '../../activities/services/activity-archive';
 import { InboxAutonomyControlEntity } from '../../inbox/entities/inbox-autonomy-control.entity';
 import { InboxDomainOutboxEntity } from '../../inbox/entities/inbox-domain-outbox.entity';
+import { dispositionLossNote } from '../../inbox/runtime/agent-disposition';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
 import {
   LEADFLOW_OUTREACH_STOPPED_METADATA_KEY,
@@ -28,6 +30,7 @@ import {
   isExplicitLeadFlowCommercialRefusal,
   LEADFLOW_COMMERCIAL_REFUSAL_REASON,
 } from '../../inbox/services/leadflow-contact-opt-out';
+import { automaticLossSource } from './crm-automatic-loss';
 import { CrmOpportunityEventEntity } from '../entities/crm-opportunity-event.entity';
 import { CrmOpportunityEntity } from '../entities/crm-opportunity.entity';
 import { CrmPipelineEntity } from '../entities/crm-pipeline.entity';
@@ -1303,6 +1306,7 @@ export class CrmOpportunityCommandService {
     manager: EntityManager,
     conversation: InboxConversationEntity,
     message: InboxMessageEntity,
+    decisionId?: string,
   ): Promise<void> {
     const { tenantId, workspaceId, id: conversationId } = conversation;
     if (
@@ -1337,9 +1341,18 @@ export class CrmOpportunityCommandService {
           idempotencyKey: `inbox:commercial-refusal:${message.id}`,
           causationId: message.id,
           reason: 'automatic_stage_advance',
-          metadata: { disposition: LEADFLOW_COMMERCIAL_REFUSAL_REASON },
+          metadata: {
+            disposition: LEADFLOW_COMMERCIAL_REFUSAL_REASON,
+            closedBy: 'agent',
+            evidenceMessageId: message.id,
+            ...(decisionId ? { decisionId } : {}),
+          },
         },
-        undefined,
+        dispositionLossNote({
+          lossReason: 'no_longer_interested',
+          excerpt: message.content ?? '',
+          messageId: message.id,
+        }),
         true,
       );
     } catch (error) {
@@ -1549,19 +1562,103 @@ export class CrmOpportunityCommandService {
     lostNote?: string | null,
     verifiedCommercialRefusal = false,
   ): Promise<CrmOpportunityEntity> {
+    const reopenRequested =
+      status === 'open' &&
+      options.reason === 'reopen_automatic_loss' &&
+      Boolean(ctx.userId) &&
+      (!options.actor || options.actor.type === 'user');
+    let reopenScope:
+      | ReturnType<typeof this.conversationCompanyScope>
+      | undefined;
+    if (reopenRequested) {
+      if (!options.idempotencyKey && options.expectedVersion !== undefined) {
+        options = {
+          ...options,
+          idempotencyKey: `crm:reopen:${opportunityId}:${options.expectedVersion}`,
+        };
+      }
+      const scope = resolveCompanyAwareScope(ctx);
+      reopenScope = {
+        tenantId: this.requireTenantId(ctx),
+        workspaceId: this.requireWorkspaceId(ctx),
+        agencyClientId: scope.agencyClientId ?? IsNull(),
+        companyContextId: scope.companyContextId ?? IsNull(),
+        scopeKind: scope.companyContextId ? 'company' : 'agency',
+      };
+      const snapshot = await this.findScopedOpportunity(
+        manager,
+        ctx,
+        opportunityId,
+        false,
+        reopenScope,
+      );
+      if (snapshot.inboxConversationId) {
+        // Same lock order as the agent and follow-up: conversation first.
+        await manager.getRepository(InboxConversationEntity).findOne({
+          where: { ...reopenScope, id: snapshot.inboxConversationId },
+          lock: { mode: 'pessimistic_write' },
+        });
+      }
+    }
     const replay = await this.findReplay(manager, ctx, options.idempotencyKey);
-    if (replay) return replay;
+    if (replay && (!reopenScope || replay.id === opportunityId)) return replay;
 
     const opportunity = await this.findScopedOpportunity(
       manager,
       ctx,
       opportunityId,
       true,
+      reopenScope,
     );
     this.assertVersion(opportunity, options.expectedVersion);
     const previousStatus = opportunity.status;
     const previousStageId = opportunity.stageId;
-    if (previousStatus !== 'open' && status !== previousStatus) {
+    const reopening = reopenScope && previousStatus === 'lost';
+    let reopensFrom: CrmOpportunityEventEntity | null = null;
+    if (reopening && reopenScope) {
+      reopensFrom = await manager
+        .getRepository(CrmOpportunityEventEntity)
+        .findOne({
+          where: {
+            tenantId: opportunity.tenantId,
+            workspaceId: opportunity.workspaceId,
+            opportunityId,
+            eventType: 'opportunity_lost',
+          },
+          order: { createdAt: 'DESC', id: 'DESC' },
+        });
+      if (
+        !automaticLossSource(reopensFrom) ||
+        options.expectedVersion === undefined
+      ) {
+        throw new ConflictException(
+          'Esta perda automática não pode ser reaberta.',
+        );
+      }
+      if (opportunity.inboxConversationId) {
+        const existing = await manager
+          .getRepository(CrmOpportunityEntity)
+          .find({
+            where: {
+              ...reopenScope,
+              inboxConversationId: opportunity.inboxConversationId,
+              status: 'open',
+              deletedAt: IsNull(),
+            },
+            take: 1,
+          });
+        if (existing.length) {
+          throw new ConflictException(
+            'Esta conversa já tem uma oportunidade aberta.',
+          );
+        }
+      }
+    }
+    if (
+      !reopensFrom &&
+      previousStatus !== 'open' &&
+      status !== previousStatus
+    ) {
       throw new ConflictException({
         code: 'CRM_STAGE_TRANSITION_BLOCKED',
         reasonCode: 'terminal_opportunity',
@@ -1569,7 +1666,14 @@ export class CrmOpportunityCommandService {
       });
     }
     let targetStage: CrmStageEntity | null = null;
-    if (status === 'won' || status === 'lost') {
+    if (reopensFrom) {
+      targetStage = await this.firstOpenStage(
+        manager,
+        ctx,
+        opportunity.pipelineId,
+        reopenScope,
+      );
+    } else if (status === 'won' || status === 'lost') {
       targetStage = await this.uniqueLifecycleStage(
         manager,
         ctx,
@@ -1579,7 +1683,21 @@ export class CrmOpportunityCommandService {
     }
 
     let governedOptions = options;
-    if (
+    if (reopensFrom) {
+      governedOptions = {
+        ...options,
+        metadata: {
+          automaticLossSource: automaticLossSource(reopensFrom),
+          lossEventId: reopensFrom.id,
+        },
+      };
+      disableOpportunityFollowUp(opportunity, {
+        at: new Date().toISOString(),
+        source: 'disposition',
+        decisionId: null,
+      });
+      this.applyLoss(opportunity, null, null);
+    } else if (
       targetStage &&
       (targetStage.id !== opportunity.stageId || verifiedCommercialRefusal)
     ) {
@@ -1901,16 +2019,22 @@ export class CrmOpportunityCommandService {
     ctx: RequestContext,
     id: string,
     lock: boolean,
+    companyScope?: ReturnType<
+      CrmOpportunityCommandService['conversationCompanyScope']
+    >,
   ): Promise<CrmOpportunityEntity> {
+    const where = {
+      id,
+      tenantId: this.requireTenantId(ctx),
+      workspaceId: this.requireWorkspaceId(ctx),
+      deletedAt: IsNull(),
+    };
     const opportunity = await manager
       .getRepository(CrmOpportunityEntity)
       .findOne({
-        where: this.withClientScope(ctx, {
-          id,
-          tenantId: this.requireTenantId(ctx),
-          workspaceId: this.requireWorkspaceId(ctx),
-          deletedAt: IsNull(),
-        }),
+        where: companyScope
+          ? { ...where, ...companyScope }
+          : this.withClientScope(ctx, where),
         ...(lock ? { lock: { mode: 'pessimistic_write' as const } } : {}),
       });
     if (!opportunity) throw new NotFoundException('CRM opportunity not found.');
@@ -1993,17 +2117,23 @@ export class CrmOpportunityCommandService {
     manager: EntityManager,
     ctx: RequestContext,
     pipelineId: string,
+    companyScope?: ReturnType<
+      CrmOpportunityCommandService['conversationCompanyScope']
+    >,
   ): Promise<CrmStageEntity> {
+    const where = {
+      tenantId: this.requireTenantId(ctx),
+      workspaceId: this.requireWorkspaceId(ctx),
+      pipelineId,
+      type: 'open',
+      isWonStage: false,
+      isLostStage: false,
+      deletedAt: IsNull(),
+    };
     const stages = await manager.getRepository(CrmStageEntity).find({
-      where: this.withClientScope(ctx, {
-        tenantId: this.requireTenantId(ctx),
-        workspaceId: this.requireWorkspaceId(ctx),
-        pipelineId,
-        type: 'open',
-        isWonStage: false,
-        isLostStage: false,
-        deletedAt: IsNull(),
-      }),
+      where: companyScope
+        ? { ...where, ...companyScope }
+        : this.withClientScope(ctx, where),
       order: { sortOrder: 'ASC', createdAt: 'ASC' },
       take: 1,
     });

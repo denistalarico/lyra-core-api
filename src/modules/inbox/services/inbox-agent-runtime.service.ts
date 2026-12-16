@@ -1070,6 +1070,7 @@ export class InboxAgentRuntimeService {
         scopeOutcome.kind === 'in_scope' && !scopeForced
           ? resolveAgentDisposition(proposal, {
               mode: dispositionMode,
+              closure: configuredProfile.attendance?.closure,
               sells: roleAllows.has('close'),
               latestInboundRef: lastInboundMessage?.evidenceRef ?? null,
               latestInboundText: lastInboundMessage?.content ?? '',
@@ -1347,13 +1348,17 @@ export class InboxAgentRuntimeService {
           );
         }
         const refusalConfirmed = refusalReview === 'confirmed';
-        if (refusalConfirmed) {
+        const refusalClosed =
+          refusalConfirmed &&
+          configuredProfile.attendance?.closure?.closeOnRefusal !== false;
+        if (refusalClosed) {
           await this.closeConfirmedRefusal(
             manager,
             lockedConversation,
             proposal,
             // The roles that can propose a close are the ones that sell.
             { sells: roleAllows.has('close') },
+            decisionId,
           );
         }
         // The agent ended the conversation by itself and the company let it
@@ -1501,6 +1506,7 @@ export class InboxAgentRuntimeService {
               automaticHandoffAllowed: this.config.autoHandoffEnabled,
               actions: policyActions,
               ...(refusalReview ? { refusalReview } : {}),
+              ...(refusalClosed ? { refusalClosed: true } : {}),
               ...(inboundAudit ? { inboundClassification: inboundAudit } : {}),
               ...(dispositionAuditRecord
                 ? { disposition: dispositionAuditRecord }
@@ -1557,13 +1563,12 @@ export class InboxAgentRuntimeService {
             usage: providerResult.usage,
             latencyMs: providerResult.latencyMs,
             actionPlan,
-            appliedActions: refusalConfirmed
+            appliedActions: refusalClosed
               ? [{ type: 'close', value: proposal.close_reason }]
               : dispositionApplied
                 ? [{ type: 'close', value: dispositionApplied.lossReason }]
                 : [],
-            appliedAt:
-              refusalConfirmed || dispositionApplied ? new Date() : null,
+            appliedAt: refusalClosed || dispositionApplied ? new Date() : null,
             reviewedBy: null,
             reviewedAt: null,
           });
@@ -1809,6 +1814,7 @@ export class InboxAgentRuntimeService {
     conversation: InboxConversationEntity,
     proposal: AgentDecisionV1,
     { sells }: { sells: boolean },
+    decisionId: string,
   ): Promise<void> {
     const occurredAt = new Date();
     const close = (status: 'closed' | 'resolved', reason: string) =>
@@ -1852,6 +1858,7 @@ export class InboxAgentRuntimeService {
         manager,
         conversation,
         message,
+        decisionId,
       );
     }
     await recordQualificationTransition(manager, {

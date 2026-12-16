@@ -470,6 +470,7 @@ export class InboxAgentSimulationService {
       : scopeOutcome.kind === 'in_scope' && !scopeForced
         ? resolveAgentDisposition(decision, {
             mode: dispositionMode,
+            closure: configuredProfile.attendance?.closure,
             sells: roleAllows.has('close'),
             latestInboundRef: lastLead?.evidenceRef ?? null,
             latestInboundText: lastLead?.content ?? '',

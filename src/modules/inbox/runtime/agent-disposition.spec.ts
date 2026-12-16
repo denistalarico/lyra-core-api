@@ -62,6 +62,30 @@ function context(
 }
 
 describe('resolveDispositionCloseMode', () => {
+  it('honors the agent switches while continuing to stop contact after refusal', () => {
+    expect(
+      resolveAgentDisposition(
+        decision({ disposition: 'declined' }),
+        context({ closure: { closeOnRefusal: false } }),
+      ),
+    ).toEqual({ kind: 'stop', disposition: 'declined' });
+    expect(
+      resolveAgentDisposition(
+        decision({ disposition: 'out_of_scope_topic' }),
+        context({ outOfScopeStreak: 2, closure: { closeOnOutOfScope: false } }),
+      ),
+    ).toEqual({ kind: 'stop', disposition: 'out_of_scope_topic' });
+    expect(
+      resolveAgentDisposition(
+        decision({ disposition: 'acknowledgement' }),
+        context({
+          latestInboundText: 'Obrigado',
+          closure: { ignoreAcknowledgement: false },
+        }),
+      ),
+    ).toMatchObject({ kind: 'none' });
+  });
+
   it('is shadow unless the owner says otherwise', () => {
     expect(resolveDispositionCloseMode(undefined)).toBe('shadow');
     expect(resolveDispositionCloseMode('')).toBe('shadow');

@@ -3,6 +3,7 @@ import {
   isAgentDisposition,
   type AgentDisposition,
 } from '../../leadflow-agents/catalog/agent-disposition.catalog';
+import type { AgentClosure } from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import type { AgentDecisionV1 } from './inbox-runtime.contracts';
 
 /**
@@ -49,6 +50,7 @@ export type DispositionIgnoredReason =
   | 'unclassified'
   | 'handoff'
   | 'scope'
+  | 'acknowledgement_disabled'
   | 'refusal_review'
   | 'low_confidence'
   | 'no_evidence'
@@ -69,7 +71,10 @@ export type DispositionOutcome =
   /** The contact only thanked: nothing is sent. */
   | { kind: 'acknowledgement' }
   /** Contact stops; the conversation and the card stay as they are. */
-  | { kind: 'stop'; disposition: 'done_success' | 'out_of_scope_topic' }
+  | {
+      kind: 'stop';
+      disposition: 'done_success' | 'out_of_scope_topic' | 'declined';
+    }
   | {
       kind: 'close';
       disposition: 'declined' | 'out_of_scope_topic';
@@ -84,6 +89,7 @@ export type DispositionOutcome =
 
 export type DispositionContext = {
   mode: DispositionCloseMode;
+  closure?: AgentClosure;
   /** The role proposes `close`, so it sells; the others only resolve. */
   sells: boolean;
   /** `message:<id>` of the contact's last message and its text. */
@@ -184,6 +190,8 @@ export function resolveAgentDisposition(
     return none(disposition, 'low_confidence');
 
   if (disposition === 'acknowledgement') {
+    if (context.closure?.ignoreAcknowledgement === false)
+      return none(disposition, 'acknowledgement_disabled');
     const text = context.latestInboundText.trim();
     return text &&
       text.length <= ACKNOWLEDGEMENT_MAX_CHARS &&
@@ -206,6 +214,8 @@ export function resolveAgentDisposition(
     return none(disposition, 'ambiguous_refusal');
 
   const closure = context.sells ? 'lost' : 'resolved';
+  if (disposition === 'declined' && context.closure?.closeOnRefusal === false)
+    return { kind: 'stop', disposition };
   if (disposition === 'declined')
     return {
       kind: 'close',
@@ -220,7 +230,10 @@ export function resolveAgentDisposition(
     };
   // out_of_scope_topic: the first time the agent answers and asks; the second
   // one in a row ends it (D18).
-  if (context.outOfScopeStreak < 1)
+  if (
+    context.outOfScopeStreak < 1 ||
+    context.closure?.closeOnOutOfScope === false
+  )
     return { kind: 'stop', disposition: 'out_of_scope_topic' };
   return {
     kind: 'close',

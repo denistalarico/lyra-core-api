@@ -355,7 +355,15 @@ export class InboundMessageIngestionService {
         !input.attachments?.length &&
         ackWindowMs > 0 &&
         occurredAt.getTime() - endedAt.getTime() <= ackWindowMs &&
-        isLeadFlowAcknowledgement(input.content),
+        isLeadFlowAcknowledgement(input.content) &&
+        (
+          await this.publishedAgentProfile(
+            manager,
+            input,
+            channel,
+            conversation?.assignedAgentId ?? channel.defaultAgentId,
+          )
+        ).profile.attendance?.closure?.ignoreAcknowledgement !== false,
       );
       const keepsClosed = repeatedRefusal || postCloseAcknowledgement;
       // Decided before anything below rewrites the state that ended.
@@ -850,10 +858,28 @@ export class InboundMessageIngestionService {
     input: NormalizedInboundMessage,
     channel: InboxChannelEntity,
   ) {
-    const candidate = channel.defaultAgentId
+    const { agentId, profile } = await this.publishedAgentProfile(
+      manager,
+      input,
+      channel,
+      channel.defaultAgentId,
+    );
+    return {
+      ...resolveInboundFilterSettings(profile.attendance?.inboundFilter),
+      agentId,
+    };
+  }
+
+  private async publishedAgentProfile(
+    manager: EntityManager,
+    input: NormalizedInboundMessage,
+    channel: InboxChannelEntity,
+    agentId: string | null,
+  ) {
+    const candidate = agentId
       ? await manager.getRepository(LeadFlowAgentEntity).findOne({
           where: {
-            id: channel.defaultAgentId,
+            id: agentId,
             tenantId: input.tenantId,
             workspaceId: input.workspaceId,
           },
@@ -869,10 +895,7 @@ export class InboundMessageIngestionService {
         })
       : null;
     return {
-      ...resolveInboundFilterSettings(
-        agentPromptProfileFrom({ snapshot: version?.snapshot, agent })
-          .attendance?.inboundFilter,
-      ),
+      profile: agentPromptProfileFrom({ snapshot: version?.snapshot, agent }),
       agentId: agent?.id ?? null,
     };
   }

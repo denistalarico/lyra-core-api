@@ -9,6 +9,8 @@ import {
   EntityManager,
   FindOptionsWhere,
   ILike,
+  In,
+  MoreThanOrEqual,
   IsNull,
   Repository,
 } from 'typeorm';
@@ -58,6 +60,10 @@ import {
   CrmCommandOptions,
   CrmOpportunityCommandService,
 } from './services/crm-opportunity-command.service';
+import {
+  automaticLossSource,
+  RECENT_AUTOMATIC_LOSS_MS,
+} from './services/crm-automatic-loss';
 import { CrmStageTransitionPolicyService } from './services/crm-stage-transition-policy.service';
 
 export type CrmOpportunityFilters = {
@@ -71,6 +77,7 @@ export type CrmOpportunityFilters = {
   contactId?: string;
   inboxConversationId?: string;
   search?: string;
+  recentAutomaticLoss?: boolean;
 };
 
 @Injectable()
@@ -485,7 +492,13 @@ export class CrmService {
       where.inboxConversationId = filters.inboxConversationId;
     if (filters.search) where.title = ILike(`%${filters.search}%`);
 
-    return this.opportunitiesRepository.find({
+    if (filters.recentAutomaticLoss) {
+      where.status = 'lost';
+      where.lostAt = MoreThanOrEqual(
+        new Date(Date.now() - RECENT_AUTOMATIC_LOSS_MS),
+      );
+    }
+    const opportunities = await this.opportunitiesRepository.find({
       where: this.withCompanyScope(ctx, where),
       order: {
         sortOrder: 'ASC',
@@ -493,6 +506,37 @@ export class CrmService {
         createdAt: 'DESC',
       },
     });
+    const ids = opportunities
+      .filter((card) => card.status === 'lost')
+      .map((card) => card.id);
+    if (!ids.length) return opportunities;
+    const events = await this.opportunityEventsRepository.find({
+      where: {
+        tenantId,
+        workspaceId,
+        opportunityId: In(ids),
+        eventType: 'opportunity_lost',
+      },
+      order: { createdAt: 'DESC', id: 'DESC' },
+    });
+    const sources = new Map<string, ReturnType<typeof automaticLossSource>>();
+    for (const event of events) {
+      if (!sources.has(event.opportunityId))
+        sources.set(event.opportunityId, automaticLossSource(event));
+    }
+    const cards = opportunities.map((card) =>
+      Object.assign(card, {
+        automaticLossSource: sources.get(card.id) ?? null,
+      }),
+    );
+    return filters.recentAutomaticLoss
+      ? cards
+          .filter((card) => card.automaticLossSource)
+          .sort(
+            (left, right) =>
+              (right.lostAt?.getTime() ?? 0) - (left.lostAt?.getTime() ?? 0),
+          )
+      : cards;
   }
 
   async createOpportunity(

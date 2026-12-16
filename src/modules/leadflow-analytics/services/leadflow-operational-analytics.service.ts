@@ -53,16 +53,25 @@ export class LeadFlowOperationalAnalyticsService {
       agentId: query.agentId ?? null,
     };
 
-    const [channels, agents, businessModes, messages, scores, runs, handoffs] =
-      await Promise.all([
-        this.loadChannels(scope),
-        this.loadAgents(scope),
-        this.loadBusinessModes(scope),
-        this.loadMessages(scope, from, to, filters),
-        this.loadScores(scope, from, to, filters),
-        this.loadRuns(scope, from, to, filters.businessMode),
-        this.loadHandoffs(scope, from, to, filters),
-      ]);
+    const [
+      channels,
+      agents,
+      businessModes,
+      messages,
+      scores,
+      runs,
+      handoffs,
+      closures,
+    ] = await Promise.all([
+      this.loadChannels(scope),
+      this.loadAgents(scope),
+      this.loadBusinessModes(scope),
+      this.loadMessages(scope, from, to, filters),
+      this.loadScores(scope, from, to, filters),
+      this.loadRuns(scope, from, to, filters.businessMode),
+      this.loadHandoffs(scope, from, to, filters),
+      this.loadClosures(scope, from, to, filters),
+    ]);
 
     const options: OperationalAnalyticsDimensionOptions = {
       channels: channels.sort(
@@ -93,7 +102,7 @@ export class LeadFlowOperationalAnalyticsService {
       boundedRuns.map((run) => run.id),
     );
 
-    return projectOperationalAnalytics({
+    const result = projectOperationalAnalytics({
       from,
       to,
       filters,
@@ -105,6 +114,117 @@ export class LeadFlowOperationalAnalyticsService {
       agentNames: new Map(agents.map((agent) => [agent.id, agent.name])),
       handoffs: handoffs.map(mapHandoffFact),
     });
+    return {
+      ...result,
+      closures: { ...closures, handoffs: result.messages.handoffs.requested },
+    };
+  }
+
+  private async loadClosures(
+    scope: AnalyticsScope,
+    from: Date,
+    to: Date,
+    filters: {
+      channelId: string | null;
+      businessMode: string | null;
+      agentId: string | null;
+    },
+  ) {
+    const params: unknown[] = [...scopeParameters(scope), from, to];
+    const channel = filters.channelId ? bind(params, filters.channelId) : null;
+    const mode = filters.businessMode
+      ? bind(params, filters.businessMode)
+      : null;
+    const agent = filters.agentId ? bind(params, filters.agentId) : null;
+    const rows = await this.dataSource.query<{ kind: string; count: string }[]>(
+      `
+        /* leadflow-analytics:closure-counts */
+        SELECT kind, COUNT(*) AS count
+        FROM (
+          SELECT CASE
+            WHEN decision.policy_result->>'refusalClosed' = 'true' THEN 'refused'
+            WHEN decision.policy_result->'disposition'->>'disposition' = 'done_success'
+              AND decision.policy_result->'disposition'->>'outcome' = 'stop' THEN 'completed'
+            WHEN decision.policy_result->'disposition'->>'outcome' = 'close'
+              AND decision.policy_result->'disposition'->>'shadow' = 'false'
+              AND decision.policy_result->'disposition' ? 'opportunityMarked'
+            THEN CASE decision.policy_result->'disposition'->>'lossReason'
+              WHEN 'out_of_scope' THEN 'outOfScope'
+              WHEN 'out_of_service_area' THEN 'outOfServiceArea'
+              WHEN 'wrong_contact' THEN 'refused'
+              WHEN 'no_longer_interested' THEN 'refused'
+            END
+          END AS kind
+          FROM inbox_agent_decisions decision
+          JOIN inbox_conversations conversation
+            ON conversation.id = decision.conversation_id
+           AND conversation.tenant_id = decision.tenant_id
+           AND conversation.workspace_id = decision.workspace_id
+          LEFT JOIN inbox_channels channel
+            ON channel.id = conversation.channel_id
+           AND channel.tenant_id = conversation.tenant_id
+           AND channel.workspace_id = conversation.workspace_id
+           AND channel.deleted_at IS NULL
+          WHERE decision.tenant_id = $1
+            AND decision.workspace_id = $2
+            AND decision.created_at BETWEEN $6::timestamptz AND $7::timestamptz
+            AND ${LEADFLOW_SCOPE_SQL_COMPANY.CHANNEL}
+            AND (($3 = 'client' AND conversation.scope_kind = 'company'
+                    AND conversation.agency_client_id = $4::uuid
+                    AND conversation.company_context_id = $5::uuid)
+                 OR ($3 = 'agency' AND conversation.scope_kind = 'agency'))
+            ${channel ? `AND conversation.channel_id = ${channel}::uuid` : ''}
+            ${mode ? `AND conversation.business_mode = ${mode}` : ''}
+            ${agent ? `AND decision.agent_id = ${agent}::uuid` : ''}
+          UNION ALL
+          SELECT CASE
+            WHEN event.event_type = 'status_changed' AND event.reason = 'reopen_automatic_loss'
+              AND event.before_data->>'status' = 'lost' AND event.after_data->>'status' = 'open'
+              AND event.idempotency_key IS NOT NULL
+              AND event.metadata->>'automaticLossSource' IN ('agent', 'automation') THEN 'reopened'
+            WHEN event.event_type = 'opportunity_lost' AND event.actor_type = 'system'
+              AND event.idempotency_key LIKE 'inbox:commercial-refusal:%'
+              AND event.metadata->>'decisionId' IS NULL THEN 'refused'
+            WHEN event.event_type = 'opportunity_lost' AND event.actor_type = 'system'
+              AND event.idempotency_key IS NOT NULL AND event.metadata->>'closedBy' = 'automation'
+              AND event.after_data->>'lostReason' = 'no_response' THEN 'noResponse'
+          END AS kind
+          FROM crm_opportunity_events event
+          JOIN crm_opportunities opportunity
+            ON opportunity.id = event.opportunity_id
+           AND opportunity.tenant_id = event.tenant_id
+           AND opportunity.workspace_id = event.workspace_id
+           AND opportunity.deleted_at IS NULL
+          LEFT JOIN inbox_conversations conversation
+            ON conversation.id = opportunity.inbox_conversation_id
+           AND conversation.tenant_id = opportunity.tenant_id
+           AND conversation.workspace_id = opportunity.workspace_id
+          WHERE event.tenant_id = $1
+            AND event.workspace_id = $2
+            AND event.created_at BETWEEN $6::timestamptz AND $7::timestamptz
+            AND ${LEADFLOW_SCOPE_SQL_COMPANY.OPPORTUNITY}
+            AND (($3 = 'client' AND opportunity.scope_kind = 'company')
+                 OR ($3 = 'agency' AND opportunity.scope_kind = 'agency'))
+            ${channel ? `AND conversation.channel_id = ${channel}::uuid` : ''}
+            ${mode ? `AND opportunity.business_mode = ${mode}` : ''}
+            ${agent ? `AND conversation.assigned_agent_id = ${agent}::uuid` : ''}
+        ) outcomes
+        WHERE kind IS NOT NULL
+        GROUP BY kind
+      `,
+      params,
+    );
+    const counts = new Map(
+      rows.map(({ kind, count }) => [kind, Number(count)]),
+    );
+    return {
+      completed: counts.get('completed') ?? 0,
+      refused: counts.get('refused') ?? 0,
+      outOfScope: counts.get('outOfScope') ?? 0,
+      outOfServiceArea: counts.get('outOfServiceArea') ?? 0,
+      noResponse: counts.get('noResponse') ?? 0,
+      reopened: counts.get('reopened') ?? 0,
+    };
   }
 
   /**

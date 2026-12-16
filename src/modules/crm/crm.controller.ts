@@ -415,6 +415,7 @@ export class CrmController {
     @Query('contactId') contactId?: string,
     @Query('inboxConversationId') inboxConversationId?: string,
     @Query('q') q?: string,
+    @Query('recentAutomaticLoss') recentAutomaticLoss?: string,
   ) {
     const filters: CrmOpportunityFilters = {
       pipelineId,
@@ -427,6 +428,7 @@ export class CrmController {
       contactId,
       inboxConversationId,
       search: q,
+      recentAutomaticLoss: recentAutomaticLoss === 'true',
     };
 
     return this.crmService.listOpportunities(ctx, filters);

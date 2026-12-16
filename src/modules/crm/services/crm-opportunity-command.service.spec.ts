@@ -1,3 +1,4 @@
+import { FindOperator } from 'typeorm';
 import { ConflictException } from '@nestjs/common';
 import { ActivityEntityType } from '../../activities/enums';
 import * as activityArchive from '../../activities/services/activity-archive';
@@ -67,6 +68,27 @@ function pipeline(overrides: Record<string, unknown> = {}) {
   } as CrmPipelineEntity;
 }
 
+function matchesScope(
+  item: CrmOpportunityEntity,
+  where: Record<string, unknown>,
+): boolean {
+  return (
+    [
+      'tenantId',
+      'workspaceId',
+      'agencyClientId',
+      'companyContextId',
+      'scopeKind',
+    ] as const
+  ).every((key) => {
+    const match = where[key];
+    if (match === undefined) return true;
+    return match instanceof FindOperator && match.type === 'isNull'
+      ? item[key] == null
+      : item[key] === match;
+  });
+}
+
 function harness(
   options: {
     failOutbox?: boolean;
@@ -118,13 +140,14 @@ function harness(
                   (item) =>
                     item.inboxConversationId === where.inboxConversationId &&
                     item.status === where.status &&
-                    item.companyContextId === where.companyContextId,
+                    matchesScope(item, where),
                 ),
               findOne: jest.fn(
                 ({ where }: { where: Record<string, unknown> }) =>
                   Promise.resolve(
                     draft.opportunities.find(
                       (item) =>
+                        matchesScope(item, where) &&
                         (!where.id || item.id === where.id) &&
                         (!where.pipelineId ||
                           item.pipelineId === where.pipelineId) &&
@@ -164,7 +187,25 @@ function harness(
                   draft.stages.find((item) => item.id === where.id) ?? null,
                 ),
               ),
-              find: jest.fn(() => Promise.resolve(draft.stages)),
+              find: jest.fn(
+                ({
+                  where,
+                }: {
+                  where: Record<string, unknown> | Record<string, unknown>[];
+                }) =>
+                  Promise.resolve(
+                    draft.stages.filter((candidate) =>
+                      (Array.isArray(where) ? where : [where]).some((filter) =>
+                        Object.entries(filter).every(([key, value]) =>
+                          value instanceof FindOperator
+                            ? value.type === 'raw' ||
+                              candidate[key as keyof CrmStageEntity] == null
+                            : candidate[key as keyof CrmStageEntity] === value,
+                        ),
+                      ),
+                    ),
+                  ),
+              ),
             };
           }
           if (entity === CrmPipelineEntity) {
@@ -202,11 +243,17 @@ function harness(
             return {
               create: (value: CrmOpportunityEventEntity) => value,
               findOne: jest.fn(
-                ({ where }: { where: { idempotencyKey?: string } }) =>
+                ({ where }: { where: Partial<CrmOpportunityEventEntity> }) =>
                   Promise.resolve(
-                    draft.events.find(
-                      (item) => item.idempotencyKey === where.idempotencyKey,
-                    ) ?? null,
+                    [...draft.events]
+                      .reverse()
+                      .find((item) =>
+                        Object.entries(where).every(
+                          ([key, value]) =>
+                            item[key as keyof CrmOpportunityEventEntity] ===
+                            value,
+                        ),
+                      ) ?? null,
                   ),
               ),
               save: jest.fn((value: CrmOpportunityEventEntity) => {
@@ -303,6 +350,7 @@ describe('CrmOpportunityCommandService', () => {
       const current = opportunity({
         inboxConversationId: conversation.id,
         companyContextId: conversation.companyContextId,
+        scopeKind: conversation.scopeKind,
         autonomyMode,
         nextFollowUpAt: new Date(),
       });
@@ -384,6 +432,7 @@ describe('CrmOpportunityCommandService', () => {
         opportunity({
           inboxConversationId: conversation.id,
           companyContextId: null,
+          scopeKind: conversation.scopeKind,
           autonomyMode: 'automatic',
         }),
       ],
@@ -416,6 +465,7 @@ describe('CrmOpportunityCommandService', () => {
         id: 'card',
         inboxConversationId: 'conversation',
         companyContextId: 'company',
+        scopeKind: 'company',
         autonomyMode: 'automatic',
         rowVersion: 3,
         nextFollowUpAt: new Date(),
@@ -501,6 +551,7 @@ describe('CrmOpportunityCommandService', () => {
         ...ctx,
         id: 'conversation',
         channelId: 'channel',
+        agencyClientId: 'client',
         companyContextId: 'company',
         scopeKind: 'company',
       });
@@ -514,7 +565,9 @@ describe('CrmOpportunityCommandService', () => {
     const card = (overrides: Record<string, unknown> = {}) =>
       opportunity({
         inboxConversationId: 'conversation',
+        agencyClientId: 'client',
         companyContextId: 'company',
+        scopeKind: 'company',
         autonomyMode: 'automatic',
         nextFollowUpAt: new Date(),
         ...overrides,
@@ -554,6 +607,77 @@ describe('CrmOpportunityCommandService', () => {
           causationId: input.messageId,
         }),
       ]);
+    });
+
+    it('reopens a verified automatic loss once, keeping its history and disabling follow-up', async () => {
+      const openStage = stage({
+        id: card().stageId,
+        agencyClientId: 'client',
+        companyContextId: 'company',
+        scopeKind: 'company',
+        type: 'open',
+        isWonStage: false,
+        isLostStage: false,
+      });
+      const { service, transaction, committed } = harness({
+        initial: [card()],
+        stages: [openStage, lostStage()],
+        conversations: [conversation()],
+      });
+      expect(await transaction(record(service))).toBe('marked');
+      const companyCtx = {
+        ...ctx,
+        managedContext: {
+          productKey: 'leadflow' as const,
+          operatingMode: 'client' as const,
+          clientId: 'client',
+          companyContextId: 'company',
+          managedTenantId: null,
+        },
+      };
+      const options = {
+        reason: 'reopen_automatic_loss',
+        expectedVersion: 4,
+        idempotencyKey: 'reopen-test',
+      };
+      const reopen = (context = companyCtx) =>
+        service.changeStatus(context, card().id, 'open', undefined, options);
+
+      await expect(
+        reopen({
+          ...companyCtx,
+          managedContext: {
+            ...companyCtx.managedContext,
+            companyContextId: 'other-company',
+          },
+        }),
+      ).rejects.toThrow('CRM opportunity not found');
+      await expect(reopen()).resolves.toMatchObject({
+        status: 'open',
+        stageId: openStage.id,
+        lostAt: null,
+        lostReason: null,
+        followMode: 'disabled',
+        nextFollowUpAt: null,
+        rowVersion: 5,
+      });
+      await expect(reopen()).resolves.toMatchObject({ rowVersion: 5 });
+      expect(committed.opportunities[0].metadata).not.toHaveProperty(
+        'lossNote',
+      );
+      expect(
+        committed.events.filter((event) => event.reason === options.reason),
+      ).toEqual([
+        expect.objectContaining({ eventType: 'stage_changed' }),
+        expect.objectContaining({
+          eventType: 'status_changed',
+          metadata: expect.objectContaining({ automaticLossSource: 'agent' }),
+        }),
+      ]);
+      expect(
+        committed.events.find((event) => event.eventType === 'opportunity_lost')
+          ?.afterData,
+      ).toMatchObject({ lostNote: input.note });
     });
 
     it('does nothing the second time for the same card', async () => {

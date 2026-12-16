@@ -50,6 +50,16 @@ export type AgentResponseLength = 'short' | 'balanced' | 'detailed';
 
 export type AgentAttendanceMode = 'text' | 'flow';
 
+const AGENT_CLOSURE_OPTIONS = [
+  'closeOnRefusal',
+  'closeOnOutOfScope',
+  'ignoreAcknowledgement',
+] as const;
+
+export type AgentClosure = Partial<
+  Record<(typeof AGENT_CLOSURE_OPTIONS)[number], boolean>
+>;
+
 export type AgentAttendance = {
   version: 1 | 2;
   /** Absent = `text`. Only `flow` makes the runtime walk `flow`. */
@@ -59,6 +69,7 @@ export type AgentAttendance = {
   scope?: AgentScope;
   /** Marketing/spam filter; absent = on, balanced, no company expressions. */
   inboundFilter?: AgentInboundFilter;
+  closure?: AgentClosure;
   successDefinition?: string;
   cta?: string;
   essentialInfo?: AgentAttendanceEssentialInfo[];
@@ -213,7 +224,29 @@ export function normalizeAgentAttendance(
     const inboundFilter = normalizeAgentInboundFilter(input.inboundFilter);
     if (inboundFilter) result.inboundFilter = inboundFilter;
   }
-  if (result.flow || result.mode || result.scope || result.inboundFilter)
+  if (input.closure !== undefined && input.closure !== null) {
+    if (typeof input.closure !== 'object' || Array.isArray(input.closure))
+      throw new AgentAttendanceInvalidError('closure must be an object.');
+    const record = input.closure as Record<string, unknown>;
+    const closure: AgentClosure = {};
+    for (const key of AGENT_CLOSURE_OPTIONS) {
+      const value = record[key];
+      if (value === undefined) continue;
+      if (typeof value !== 'boolean')
+        throw new AgentAttendanceInvalidError(
+          `closure.${key} must be boolean.`,
+        );
+      closure[key] = value;
+    }
+    if (Object.keys(closure).length) result.closure = closure;
+  }
+  if (
+    result.flow ||
+    result.mode ||
+    result.scope ||
+    result.inboundFilter ||
+    result.closure
+  )
     result.version = 2;
 
   return Object.keys(result).length > 1 ? result : undefined;
@@ -356,6 +389,7 @@ export function readAgentAttendance(value: unknown): AgentAttendance | null {
     delete rest.mode;
     delete rest.scope;
     delete rest.inboundFilter;
+    delete rest.closure;
     try {
       return normalizeAgentAttendance(rest) ?? null;
     } catch {
