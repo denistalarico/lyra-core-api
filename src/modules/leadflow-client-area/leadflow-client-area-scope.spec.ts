@@ -144,28 +144,31 @@ describe('CA11 closed scope adapter', () => {
     ).toBeNull();
     expect(query.mock.calls[0][0]).toContain('leadflow_contact_companies');
   });
-  it('binds custom catalog mode to company settings', async () => {
-    const { service, query } = setup();
-    query.mockResolvedValue([{ mode: 'company-mode' }]);
-    const request = {
-      method: 'GET',
-      routePath: '/crm/opportunity-fields',
-      query: { businessMode: 'foreign-mode' },
-    };
-    expect(
-      await service.resolve('leadflow_crm', context, '', request),
-    ).toBeNull();
-    request.query.businessMode = 'company-mode';
-    expect(
-      await service.resolve('leadflow_crm', context, '', request),
-    ).not.toBeNull();
-    expect(query.mock.calls[0][1]).toEqual([
-      tenantId,
-      workspaceId,
-      agencyClientId,
-      companyContextId,
-    ]);
-  });
+  it.each(['/crm/opportunity-fields', '/crm/fulfillment-statuses'])(
+    'binds %s to company settings',
+    async (routePath) => {
+      const { service, query } = setup();
+      query.mockResolvedValue([{ mode: 'company-mode' }]);
+      const request = {
+        method: 'GET',
+        routePath,
+        query: { businessMode: 'foreign-mode' },
+      };
+      expect(
+        await service.resolve('leadflow_crm', context, '', request),
+      ).toBeNull();
+      request.query.businessMode = 'company-mode';
+      expect(
+        await service.resolve('leadflow_crm', context, '', request),
+      ).not.toBeNull();
+      expect(query.mock.calls[0][1]).toEqual([
+        tenantId,
+        workspaceId,
+        agencyClientId,
+        companyContextId,
+      ]);
+    },
+  );
   it.each(['handoffPolicy', 'crmPolicy'] as const)(
     'rejects a stage from another own pipeline in %s',
     async (policyName) => {
@@ -285,6 +288,55 @@ describe('CA11 closed scope adapter', () => {
         body: { title: 'a', sourceLeadId: randomUUID() },
       }),
     ).toBeNull();
+  });
+
+  it('scopes fulfillment writes to the company and the CRM operator’s own opportunities', async () => {
+    const { service, query } = setup();
+    const patch = (level: 'viewer' | 'operator' | 'manager') =>
+      service.resolve(
+        'leadflow_crm',
+        {
+          ...context,
+          memberAccess: {
+            ...context.memberAccess!,
+            leadflow_crm: { available: true, level },
+          },
+        },
+        '',
+        {
+          method: 'PATCH',
+          routePath: '/crm/opportunities/:id/fulfillment',
+          params: { id },
+          body: { status: 'preparing', expectedVersion: 1 },
+        },
+      );
+    expect(await patch('viewer')).toBeNull();
+    expect(await patch('operator')).toMatchObject({ createdById: userId });
+    query.mockResolvedValue([{ ...row, creator: randomUUID() }]);
+    expect(await patch('operator')).toBeNull();
+    expect(await patch('manager')).not.toBeNull();
+    query.mockResolvedValue([{ ...row, company: randomUUID() }]);
+    expect(await patch('manager')).toBeNull();
+  });
+
+  it('keeps pipeline fulfillment configuration on the Agency surface', async () => {
+    const { service } = setup();
+    const manager: ClientAreaContext = {
+      ...context,
+      memberAccess: {
+        ...context.memberAccess!,
+        leadflow_crm: { available: true, level: 'manager' },
+      },
+    };
+    const patch = (settings: Record<string, unknown>) =>
+      service.resolve('leadflow_crm', manager, '', {
+        method: 'PATCH',
+        routePath: '/crm/pipelines/:id',
+        params: { id },
+        body: { settings },
+      });
+    expect(await patch({ fulfillmentTracking: { mode: 'off' } })).toBeNull();
+    expect(await patch({ lossReasons: ['Preço'] })).not.toBeNull();
   });
   it('keeps agency handoff targets and policy keys while proving new references', async () => {
     const { service, query } = setup();

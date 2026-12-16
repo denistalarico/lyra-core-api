@@ -113,7 +113,7 @@ for (const [kind, path] of [
 }
 crm('stage', 'PATCH', '/stages/reorder');
 crm('stage', 'PATCH', '/stages/:id/fold');
-for (const path of ['opportunity-fields', 'loss-reasons'])
+for (const path of ['opportunity-fields', 'loss-reasons', 'fulfillment-statuses'])
   crm('catalog', 'GET', `/${path}`);
 crm('opportunity', 'GET', '/opportunities');
 crm('opportunity', 'POST', '/opportunities');
@@ -125,6 +125,7 @@ for (const [path, method] of [
   ['status', 'PATCH'],
   ['card-color', 'PATCH'],
   ['visibility', 'PATCH'],
+  ['fulfillment', 'PATCH'],
   ['transfer', 'POST'],
   ['copy', 'POST'],
   ['reconvert', 'POST'],

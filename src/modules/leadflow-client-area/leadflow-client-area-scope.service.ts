@@ -208,6 +208,14 @@ export class LeadFlowClientAreaScopeService implements OnModuleInit {
     const write = !['GET', 'HEAD'].includes(request.method ?? '');
     const level = context.memberAccess?.[module]?.level;
     if (write && level === 'viewer') return null;
+    // Pipeline tracking configuration belongs to the Agency.
+    if (
+      write &&
+      route.kind === 'pipeline' &&
+      object(body.settings) &&
+      Object.hasOwn(body.settings, 'fulfillmentTracking')
+    )
+      return null;
     const policy = policyFields[`${route.method} ${route.path}`];
     if (
       write &&
