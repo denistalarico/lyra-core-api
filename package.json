@@ -20,6 +20,7 @@
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
+    "leadflow:eval-models": "ts-node -r tsconfig-paths/register src/scripts/evaluate-agent-models.ts",
     "test:leadflow:beta-dev": "LEADFLOW_BETA_E2E=true jest src/modules/inbox/e2e/leadflow-beta-dev.playwright.spec.ts --runInBand",
     "migration:run": "ts-node -r tsconfig-paths/register src/database/run-migrations.ts",
     "agency:migration:run": "ts-node -r tsconfig-paths/register src/database/run-agency-migrations.ts",
