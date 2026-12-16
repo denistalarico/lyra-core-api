@@ -284,4 +284,19 @@ describe('AgentDecisionPromptBuilder layered compiler', () => {
       else process.env[key] = previous;
     }
   });
+
+  it('never promises the team will check, and reads the company lists as complete', () => {
+    const policy = builder.build(base).systemPolicy;
+    expect(policy).toContain(
+      'Com handoff=false ninguém da equipe é avisado: nunca diga que vai confirmar',
+    );
+    expect(policy).not.toContain('diga que vai confirmar com a equipe');
+    expect(policy).toContain('trate a lista como completa');
+    expect(policy).toContain('sem encerrar a conversa (disposition continue)');
+    // An answered question must not stop the follow-up.
+    expect(policy).not.toContain('informação entregue');
+    expect(policy).toContain(
+      'responder a uma pergunta de quem ainda pode comprar é continue',
+    );
+  });
 });

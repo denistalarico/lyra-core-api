@@ -43,16 +43,22 @@ describe('LeadFlow Business Mode conversation playbooks', () => {
     expect(playbook?.ctaPolicy.allowed).toContain(expectedCta);
   });
 
-  it('requires name, niche and paid ads history before an agency CTA', () => {
+  it('requires niche and paid ads history, never the name, before an agency CTA', () => {
     const template = LEADFLOW_BUSINESS_MODE_TEMPLATES.find(
       (item) => item.key === LeadFlowBusinessMode.AgencyServices,
     );
     const playbook = readConversationPlaybook(template?.metadata);
 
     expect(playbook?.ctaPolicy).toMatchObject({
-      minimumContextFields: 3,
-      requiredContextFields: ['lead_name', 'niche', 'paid_ads_experience'],
+      minimumContextFields: 2,
+      requiredContextFields: ['niche', 'paid_ads_experience'],
     });
+    for (const phase of playbook?.phases ?? [])
+      expect(phase.essentialFields).not.toContain('lead_name');
+    // Still extracted when the contact says it.
+    expect(playbook?.qualificationFields.map((rule) => rule.key)).toContain(
+      'lead_name',
+    );
   });
 
   it('keeps agency qualification fields out of every other mode', () => {

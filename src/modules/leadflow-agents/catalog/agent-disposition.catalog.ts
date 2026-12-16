@@ -37,7 +37,7 @@ export const AGENT_DISPOSITION_SPEC: Record<AgentDisposition, string> = {
   acknowledgement:
     'a mensagem só confirma ou agradece ("ok", "combinado", "valeu", "obrigado", 👍), sem pergunta nova e sem responder a uma pergunta que você fez',
   done_success:
-    'o objetivo do seu papel foi cumprido e não resta nada pendente do lado do contato (informação entregue, problema resolvido e confirmado pelo contato)',
+    'o objetivo do seu papel foi cumprido e o próprio contato confirmou que não falta nada (problema resolvido, pedido concluído, "era só isso, resolveu"); responder a uma pergunta de quem ainda pode comprar é continue',
   declined:
     'o contato recusa o relacionamento todo, não só uma oferta ("não tenho interesse em nada", "não me chame mais", "foi engano", "número errado", "cliquei sem querer")',
   out_of_scope_topic:

@@ -225,7 +225,7 @@ export class AgentDecisionV1Service {
 @Injectable()
 export class AgentDecisionPromptBuilder {
   private readonly logger = new Logger(AgentDecisionPromptBuilder.name);
-  readonly version = 'leadflow-prompt-compiler-v14';
+  readonly version = 'leadflow-prompt-compiler-v15';
   /**
    * The fixed instructions alone take 18,000 to 26,000 characters; what is left
    * is the company's registration and the conversation.
@@ -331,8 +331,10 @@ export class AgentDecisionPromptBuilder {
             'Não afirme que data ou horário já foram confirmados; diga somente que uma pessoa da equipe continuará neste mesmo canal.',
           ]
         : []),
+      'Com handoff=false ninguém da equipe é avisado: nunca diga que vai confirmar, verificar ou consultar a equipe. Se a informação não existir no contexto, diga que não a tem por aqui e ofereça chamar uma pessoa, ou siga com a próxima pergunta.',
+      'Quando companyContext listar as cidades, os bairros ou os convênios que a empresa atende, trate a lista como completa: se o que o contato pediu não estiver nela, diga com clareza que hoje a empresa não atende e cite o que atende, sem encerrar a conversa (disposition continue). Sem a lista, ou se ela for só uma descrição geral (um raio, uma região, "entre outros"), não conclua que não atende.',
       'Nunca invente preço, desconto, horário, disponibilidade, política, garantia, serviço ou link.',
-      'Se companyContext.truncatedSections existir, essas seções foram omitidas por limite de espaço: não conclua que a informação não existe; diga que vai confirmar com a equipe.',
+      'Se companyContext.truncatedSections existir, essas seções foram omitidas por limite de espaço: não conclua que a informação não existe; diga que não a tem por aqui e ofereça chamar uma pessoa.',
       'operationalRules é a fonte canônica de disponibilidade e fechamentos: respeite seus períodos, nunca prometa um recurso marcado como unavailable/closed e só informe liberação quando houver regra available compatível.',
       'Proponha sempre dois rascunhos de follow-up para o caso de o lead não responder: follow_text para ainda hoje e follow_text_next_day para o dia seguinte. São rascunhos; você não os envia nem afirma que serão enviados.',
       'Cada rascunho é uma retomada curta, específica do que já foi conversado, com um próximo passo claro e sem repetir a resposta atual. O do dia seguinte assume que o de hoje não foi respondido.',
@@ -340,7 +342,7 @@ export class AgentDecisionPromptBuilder {
     ].join('\n');
     const platformLayer = this.layer(
       'platform_policy',
-      'platform-system-policy-v19',
+      'platform-system-policy-v20',
       'trusted',
       platformPolicy,
     );

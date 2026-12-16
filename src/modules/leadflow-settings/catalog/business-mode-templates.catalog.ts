@@ -394,7 +394,7 @@ const SEGMENT_FIELDS: Partial<
       'serviceArea',
       'Cidades e bairros atendidos',
       'basic',
-      'Um por linha. O agente só encerra um contato por estar fora da área se esta lista existir.',
+      'Um por linha. Liste todos: o agente diz que não atende o que estiver fora da lista.',
     ),
     segmentField('visitFee', 'Taxa de visita ou deslocamento', 'advanced'),
   ],
@@ -403,7 +403,7 @@ const SEGMENT_FIELDS: Partial<
       'insurancesAccepted',
       'Convênios aceitos',
       'basic',
-      'Deixe em branco se atendem só particular.',
+      'Liste todos: o agente diz que não atende os que faltarem. Deixe em branco se atendem só particular.',
     ),
     segmentField(
       'firstVisitInfo',
@@ -657,7 +657,7 @@ function conversationPlaybook(input: {
   }
   const ruleKeys = new Set(rules.map((rule) => rule.key));
   const declared = (keys: string[]) => keys.filter((key) => ruleKeys.has(key));
-  const agencyCtaFields = ['lead_name', 'niche', 'paid_ads_experience'];
+  const agencyCtaFields = ['niche', 'paid_ads_experience'];
   // Declaration order in the catalog decides: the first qualification field is
   // the minimum before the agent may pitch, the second completes the picture.
   const qualificationKeys = fieldSet.fields
@@ -698,8 +698,8 @@ function conversationPlaybook(input: {
           'faca preferencialmente uma pergunta e nunca mais de duas',
           ...(isAgency
             ? [
-                'se o nome do lead nao estiver disponivel, pergunte como ele prefere ser chamado',
-                'nao apresente CTA no primeiro contato sem nome, nicho e historico de investimento em anuncios',
+                'responda primeiro ao que o lead perguntou; o nome e opcional e so pode ser pedido junto do convite, nunca no lugar da resposta',
+                'nao apresente CTA no primeiro contato sem nicho e historico de investimento em anuncios',
               ]
             : []),
         ],

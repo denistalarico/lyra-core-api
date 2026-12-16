@@ -157,7 +157,7 @@ const STEP_TYPES: AttendanceStepTypeSpec[] = [
     color: 'teal',
     description: 'Responde dúvidas com os dados da empresa.',
     prompt:
-      'Responda somente com o contexto da empresa; se o dado não existir, diga que vai confirmar com a equipe. Avance quando o contato não tiver mais dúvidas.',
+      'Responda somente com o contexto da empresa; se o dado não existir, diga que não o tem por aqui e ofereça chamar uma pessoa. Avance quando o contato não tiver mais dúvidas.',
     canCollect: false,
     terminal: false,
     mergeable: false,

@@ -396,7 +396,7 @@ describe('InboxAgentSimulationService disposition (§8A.3)', () => {
       promptOnly: true,
     })) as unknown as Turn;
     const policy = turn.prompt!.systemPolicy;
-    expect(policy).toContain('platform-system-policy-v19');
+    expect(policy).toContain('platform-system-policy-v20');
     expect(policy).toContain('Preencha sempre disposition');
     expect(policy).toContain('out_of_scope_topic');
     expect(policy).toContain('nunca declined');
