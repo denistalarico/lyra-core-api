@@ -119,6 +119,8 @@ for (const path of [
   'fulfillment-statuses',
 ])
   crm('catalog', 'GET', `/${path}`);
+// F5A: the contact's relationship with the company (`:contactId` is proved as one of its contacts).
+crm('contact', 'GET', '/contacts/:contactId/history');
 crm('opportunity', 'GET', '/opportunities');
 crm('opportunity', 'POST', '/opportunities');
 crm('opportunity', 'GET', '/opportunities/:id');

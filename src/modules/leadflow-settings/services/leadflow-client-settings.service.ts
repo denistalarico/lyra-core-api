@@ -52,6 +52,7 @@ import {
   LeadFlowEnabledIntegrationsConfig,
   LeadFlowJsonObject,
 } from '../types/leadflow-settings.types';
+import { keepCustomerHistorySetting } from '../../leadflow-history/catalog/customer-history-policy.catalog';
 import { getCompanyContextScalarFieldPaths } from './company-context.service';
 import { LeadFlowBusinessModeTemplateService } from './leadflow-business-mode-template.service';
 import { CompanyContextService } from './company-context.service';
@@ -358,7 +359,7 @@ export class LeadFlowClientSettingsService {
         pipelineRef: dto.pipelineRef ?? {},
         businessModeOverrides: dto.businessModeOverrides ?? {},
         developerOverrides: {},
-        metadata: dto.metadata ?? {},
+        metadata: keepCustomerHistorySetting(dto.metadata ?? {}),
         createdById: ctx.userId ?? null,
         updatedById: ctx.userId ?? null,
       });
@@ -523,7 +524,7 @@ export class LeadFlowClientSettingsService {
       pipelineRef: dto.pipelineRef ?? {},
       businessModeOverrides: dto.businessModeOverrides ?? {},
       developerOverrides: {},
-      metadata: dto.metadata ?? {},
+      metadata: keepCustomerHistorySetting(dto.metadata ?? {}),
       createdById: ctx.userId ?? null,
       updatedById: ctx.userId ?? null,
     });
@@ -1214,7 +1215,12 @@ export class LeadFlowClientSettingsService {
     if (dto.businessModeOverrides !== undefined) {
       settings.businessModeOverrides = dto.businessModeOverrides;
     }
-    if (dto.metadata !== undefined) settings.metadata = dto.metadata;
+    if (dto.metadata !== undefined) {
+      settings.metadata = keepCustomerHistorySetting(
+        dto.metadata,
+        settings.metadata,
+      );
+    }
 
     settings.updatedById = ctx.userId ?? null;
 
