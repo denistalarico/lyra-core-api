@@ -57,6 +57,7 @@ run('Hide, block and purge (F8B) on PostgreSQL', () => {
     'inbox_domain_outbox',
     'leadflow_event_deliveries',
     'inbox_channels',
+    'contacts',
   ];
 
   const reset = () =>
@@ -230,6 +231,45 @@ run('Hide, block and purge (F8B) on PostgreSQL', () => {
     expect(await listed('blocked')).toEqual([]);
     await service.unhide(ctx, hidden.id);
     expect((await listed()).sort()).toEqual([hidden.id, other.id].sort());
+  });
+
+  it('lists saved numbers and legacy blocked profiles with scoped CRM links', async () => {
+    await service.blockContact(ctx, 'sms', phone);
+    const profile = await conversation('instagram:page:sender', 'instagram');
+    const contactId = await insert('contacts', { type: 'person', display_name: 'Ana' });
+    await AgencyDataSource.getRepository(InboxConversationEntity).update(profile.id, {
+      contactId,
+      metadata: { blocked: true, profileUsername: 'ana_perfil' },
+    });
+    await card(profile.id);
+    await insert('inbox_conversations', {
+      workspace_id: randomUUID(),
+      scope_kind: 'agency',
+      source: 'instagram',
+      external_thread_id: 'instagram:page:other',
+      metadata: { blocked: true, username: 'outra_empresa' },
+    });
+
+    expect(await service.listBlockedContacts(ctx)).toEqual([
+      {
+        key: 'instagram:page:sender',
+        channel: 'instagram',
+        label: '@ana_perfil',
+        name: 'Ana',
+        contactId,
+        hasOpportunity: true,
+      },
+      {
+        key: `sms:${phone}`,
+        channel: 'sms',
+        label: `+${phone}`,
+        name: null,
+        contactId: null,
+        hasOpportunity: false,
+      },
+    ]);
+    await service.unblockContact(ctx, 'instagram:page:sender');
+    expect((await service.listBlockedContacts(ctx)).map(({ key }) => key)).toEqual([`sms:${phone}`]);
   });
 
   it('blocks the contact, silences its conversations and undoes it', async () => {

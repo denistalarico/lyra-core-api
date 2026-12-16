@@ -2,13 +2,14 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import type { RequestContext } from '../../../common/context/request-context.interface';
+import { ContactEntity } from '../../contacts/entities/contact.entity';
 import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
 import { InboxConversationEventEntity } from '../entities/inbox-conversation-event.entity';
 import { InboxConversationEntity } from '../entities/inbox-conversation.entity';
 import { resolveInboxCompanyScope } from '../inbox-company-scope';
 import { InboxSettingsService } from '../inbox-settings.service';
 import { InboxService } from '../inbox.service';
-import { identifyIgnoredInboxContact } from './ignored-inbox-contacts';
+import { identifyIgnoredInboxContact, type IgnoredInboxContact } from './ignored-inbox-contacts';
 import {
   CONVERSATION_CONTACT_KEY_SQL,
   inboxContactKey,
@@ -22,6 +23,12 @@ const BLOCK_REASON = 'contact_blocked';
 /** Card marker the CRM reads to tag an opportunity of a blocked contact. */
 const CARD_KEY = 'contactBlockedAt';
 
+type BlockedContactDetails = IgnoredInboxContact & {
+  name: string | null;
+  contactId: string | null;
+  hasOpportunity: boolean;
+};
+
 /** Ocultar and Bloquear (§8B.4). */
 @Injectable()
 export class InboxContactBlockService {
@@ -34,6 +41,101 @@ export class InboxContactBlockService {
   async describe(ctx: RequestContext, id: string) {
     const conversation = await this.inboxService.getConversation(ctx, id);
     return this.view(conversation);
+  }
+
+  async listBlockedContacts(ctx: RequestContext): Promise<BlockedContactDetails[]> {
+    const ignored = await this.settingsService.listIgnoredContacts(ctx);
+    const contacts = new Map<string, BlockedContactDetails>(
+      ignored.map((contact) => [contact.key, {
+        ...contact, name: null, contactId: null, hasOpportunity: false,
+      }]),
+    );
+    const rows = await this.scopedConversations(this.dataSource.manager, ctx)
+      .leftJoin(ContactEntity, 'contact', `contact.id = conversation.contact_id
+        AND contact.tenant_id = conversation.tenant_id
+        AND contact.workspace_id = conversation.workspace_id
+        AND (
+          (conversation.scope_kind = 'agency' AND NOT EXISTS (
+            SELECT 1 FROM leadflow_contact_companies AS ownership WHERE ownership.contact_id = contact.id
+          ))
+          OR (conversation.scope_kind = 'company' AND EXISTS (
+            SELECT 1 FROM leadflow_contact_companies AS ownership
+            WHERE ownership.contact_id = contact.id
+              AND ownership.tenant_id = conversation.tenant_id
+              AND ownership.workspace_id = conversation.workspace_id
+              AND ownership.agency_client_id = conversation.agency_client_id
+              AND ownership.company_context_id = conversation.company_context_id
+              AND ownership.scope_kind = 'company'
+          ))
+        )`)
+      .select('conversation.source', 'source')
+      .addSelect('conversation.external_thread_id', 'externalThreadId')
+      .addSelect('conversation.title', 'title')
+      .addSelect(`COALESCE(
+        NULLIF(btrim(conversation.metadata ->> 'username'), ''),
+        NULLIF(btrim(conversation.metadata ->> 'handle'), ''),
+        NULLIF(btrim(conversation.metadata ->> 'profileUsername'), ''),
+        NULLIF(btrim(conversation.metadata ->> 'instagramUsername'), '')
+      )`, 'username')
+      .addSelect("NULLIF(btrim(conversation.metadata ->> 'contactName'), '')", 'inboxContactName')
+      .addSelect('contact.id', 'contactId')
+      .addSelect('contact.display_name', 'contactName')
+      .addSelect(`EXISTS (
+        SELECT 1 FROM crm_opportunities AS opportunity
+        WHERE opportunity.tenant_id = conversation.tenant_id
+          AND opportunity.workspace_id = conversation.workspace_id
+          AND opportunity.scope_kind = conversation.scope_kind
+          AND opportunity.agency_client_id IS NOT DISTINCT FROM conversation.agency_client_id
+          AND opportunity.company_context_id IS NOT DISTINCT FROM conversation.company_context_id
+          AND opportunity.deleted_at IS NULL
+          AND (opportunity.id = conversation.opportunity_id
+            OR opportunity.inbox_conversation_id = conversation.id
+            OR opportunity.contact_id = contact.id)
+      )`, 'hasOpportunity')
+      .andWhere(`(${CONVERSATION_CONTACT_KEY_SQL} = ANY(:keys)
+        OR conversation.metadata @> '{"blocked": true}'::jsonb)`, {
+        keys: ignored.map(({ key }) => key),
+      })
+      .orderBy('conversation.updated_at', 'DESC')
+      .addOrderBy('conversation.id', 'DESC')
+      .getRawMany<{
+        source: string;
+        externalThreadId: string | null;
+        title: string | null;
+        username: string | null;
+        inboxContactName: string | null;
+        contactId: string | null;
+        contactName: string | null;
+        hasOpportunity: boolean;
+      }>();
+
+    const ambiguousContacts = new Set<string>();
+    for (const row of rows) {
+      const handle = row.username?.trim().replace(/^@+/, '');
+      const identity = identifyIgnoredInboxContact(
+        row.source, row.externalThreadId, handle ? `@${handle}` : null,
+      );
+      if (!identity) continue;
+      const contact = contacts.get(identity.key) ?? {
+        ...identity, name: null, contactId: null, hasOpportunity: false,
+      };
+      if (row.contactId && contact.contactId && contact.contactId !== row.contactId) {
+        ambiguousContacts.add(identity.key);
+      }
+      contact.contactId ??= row.contactId;
+      const title = row.title?.trim();
+      contact.name ??= row.contactName?.trim() || row.inboxContactName ||
+        (title && !/^(?:@|instagram:|facebook_messenger:|\+?[\d(). -]+$)/i.test(title) ? title : null);
+      contact.hasOpportunity ||= row.hasOpportunity;
+      if (!contact.label.startsWith('@') && identity.label.startsWith('@')) {
+        contact.label = identity.label;
+      }
+      contacts.set(contact.key, contact);
+    }
+    for (const key of ambiguousContacts) contacts.get(key)!.contactId = null;
+    return [...contacts.values()].sort(
+      (a, b) => a.channel.localeCompare(b.channel) || (a.name ?? a.label).localeCompare(b.name ?? b.label),
+    );
   }
 
   async block(ctx: RequestContext, id: string) {
@@ -162,28 +264,8 @@ export class InboxContactBlockService {
       conversation: InboxConversationEntity,
     ) => Promise<void>,
   ) {
-    const scope = resolveInboxCompanyScope(ctx);
     await this.dataSource.transaction(async (manager) => {
-      const conversations = await manager
-        .getRepository(InboxConversationEntity)
-        .createQueryBuilder('conversation')
-        .where('conversation.tenant_id = :tenantId', {
-          tenantId: scope.tenantId,
-        })
-        .andWhere('conversation.workspace_id = :workspaceId', {
-          workspaceId: scope.workspaceId,
-        })
-        .andWhere('conversation.scope_kind = :scopeKind', {
-          scopeKind: scope.scopeKind,
-        })
-        .andWhere(
-          'conversation.agency_client_id IS NOT DISTINCT FROM :agencyClientId',
-          { agencyClientId: scope.agencyClientId ?? null },
-        )
-        .andWhere(
-          'conversation.company_context_id IS NOT DISTINCT FROM :companyContextId',
-          { companyContextId: scope.companyContextId ?? null },
-        )
+      const conversations = await this.scopedConversations(manager, ctx)
         .andWhere(`${CONVERSATION_CONTACT_KEY_SQL} = :contactKey`, {
           contactKey: key,
         })
@@ -193,6 +275,20 @@ export class InboxContactBlockService {
         await apply(manager, conversation);
       }
     });
+  }
+
+  private scopedConversations(manager: EntityManager, ctx: RequestContext) {
+    const scope = resolveInboxCompanyScope(ctx);
+    return manager.getRepository(InboxConversationEntity)
+      .createQueryBuilder('conversation')
+      .where('conversation.tenant_id = :tenantId AND conversation.workspace_id = :workspaceId', scope)
+      .andWhere('conversation.scope_kind = :scopeKind', { scopeKind: scope.scopeKind })
+      .andWhere('conversation.agency_client_id IS NOT DISTINCT FROM :agencyClientId', {
+        agencyClientId: scope.agencyClientId,
+      })
+      .andWhere('conversation.company_context_id IS NOT DISTINCT FROM :companyContextId', {
+        companyContextId: scope.companyContextId,
+      });
   }
 
   private async silence(

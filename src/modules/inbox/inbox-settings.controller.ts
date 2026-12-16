@@ -43,7 +43,7 @@ export class InboxSettingsController {
   @Get('ignored-contacts')
   @RequirePermission('leadflow.settings.general.view.admin')
   listIgnoredContacts(@RequestContextData() ctx: RequestContext) {
-    return this.inboxSettingsService.listIgnoredContacts(ctx);
+    return this.contactBlockService.listBlockedContacts(ctx);
   }
 
   @Post('ignored-contacts')
