@@ -140,6 +140,7 @@ const OPERATIONAL_DOMAINS: VisibilityDomainPolicy[] = [
     routePrefixes: [
       'agency/contacts/leadflow/company-contacts',
       'agency/contacts/leadflow/company-list',
+      'agency/contacts/leadflow/company-lists',
     ],
     authority:
       'contacts (canonical) + leadflow_contact_companies, one company per contact',

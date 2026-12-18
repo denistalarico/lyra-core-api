@@ -189,7 +189,7 @@ describe('managed visibility policy (LF-RF-F12-002)', () => {
     const contacts = routes
       .filter(({ file }) => file.endsWith('agency-contacts.controller.ts'))
       .map(({ route }) => [route, resolveVisibilityDomainForRoute(route)?.key]);
-    expect(contacts).toHaveLength(5);
+    expect(contacts).toHaveLength(11);
     for (const [route, key] of contacts)
       expect({ route, key }).toEqual({ route, key: 'leadflow.contacts' });
   });
