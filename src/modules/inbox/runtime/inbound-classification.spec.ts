@@ -194,16 +194,16 @@ describe('agent message filter settings', () => {
     expect(
       normalize({ enabled: true, sensitivity: 'balanced', expressions: [] }),
     ).toBeUndefined();
+    // The filter is always on: `enabled: false` is not stored.
+    expect(normalize({ enabled: false })).toBeUndefined();
     expect(
       normalize({
-        enabled: false,
         sensitivity: 'strict',
         expressions: [' Acme ', 'Acme', ''],
       }),
     ).toEqual({
       version: 2,
       inboundFilter: {
-        enabled: false,
         sensitivity: 'strict',
         expressions: ['Acme'],
       },
@@ -213,7 +213,6 @@ describe('agent message filter settings', () => {
   it('rejects invalid values and ignores them on the runtime read', () => {
     for (const bad of [
       { sensitivity: 'max' },
-      { enabled: 'no' },
       { expressions: ['oi'] },
       { expressions: Array.from({ length: 21 }, (_, i) => `frase ${i}`) },
     ])

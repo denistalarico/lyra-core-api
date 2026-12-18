@@ -12,6 +12,7 @@ import { ScheduleFollowupExecutor } from '../executors/schedule-followup.executo
 import { ScheduleAppointmentReminderExecutor } from '../executors/schedule-appointment-reminder.executor';
 import { SendMessageExecutor } from '../executors/send-message.executor';
 import { AddOpportunityTagExecutor } from '../executors/add-opportunity-tag.executor';
+import { SetOpportunityCardColorExecutor } from '../executors/set-opportunity-card-color.executor';
 import { RequestCsatExecutor } from '../executors/request-csat.executor';
 import { GenerateDailySummaryExecutor } from '../executors/generate-daily-summary.executor';
 import {
@@ -53,6 +54,7 @@ const OPPORTUNITY_ACTIONS = new Set<string>([
   // notify_user routes to the opportunity's owner when no explicit target is set.
   'notify_user',
   'add_tag',
+  'set_card_color',
   'request_csat',
 ]);
 
@@ -112,6 +114,7 @@ export class LeadFlowAutomationExecutionService {
     @Optional() generateDailySummaryExecutor?: GenerateDailySummaryExecutor,
     @Optional()
     private readonly fulfillment?: LeadFlowFulfillmentNotificationService,
+    @Optional() setCardColorExecutor?: SetOpportunityCardColorExecutor,
   ) {
     // The productive executors this phase wires. The gate's action allowlist is
     // the authority on what may run; this map is what *can*.
@@ -122,6 +125,9 @@ export class LeadFlowAutomationExecutionService {
       [notifyUserExecutor.actionKey, notifyUserExecutor],
       [addTagExecutor.actionKey, addTagExecutor],
     ]);
+    if (setCardColorExecutor) {
+      this.executors.set(setCardColorExecutor.actionKey, setCardColorExecutor);
+    }
     if (scheduleFollowupExecutor) {
       this.executors.set(
         scheduleFollowupExecutor.actionKey,
@@ -550,6 +556,18 @@ export class LeadFlowAutomationExecutionService {
         payload: {
           opportunityId: subject.opportunityId,
           rules: this.tagRules(automation),
+        },
+      };
+    }
+
+    if (actionKey === 'set_card_color') {
+      return {
+        policyPrefix: 'color',
+        payload: {
+          opportunityId: subject.opportunityId,
+          rules: Array.isArray(automation.conditionConfig?.colorRules)
+            ? (automation.conditionConfig.colorRules as LeadFlowJsonObject[])
+            : [],
         },
       };
     }

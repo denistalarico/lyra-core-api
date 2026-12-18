@@ -523,11 +523,10 @@ export class LeadFlowAgentService {
         input.mode !== undefined ||
         input.scope !== undefined ||
         input.inboundFilter !== undefined ||
-        input.closure !== undefined ||
         (this.isRecord(previous) && previous.mode === 'flow'))
     ) {
       throw new ForbiddenException(
-        'Somente o proprietário da empresa pode editar o fluxo, o escopo, o filtro de mensagens e o encerramento.',
+        'Somente o proprietário da empresa pode editar o fluxo, o escopo, e o filtro de mensagens.',
       );
     }
   }
@@ -545,13 +544,11 @@ export class LeadFlowAgentService {
     const scope = input.scope === undefined ? previous.scope : undefined;
     const inboundFilter =
       input.inboundFilter === undefined ? previous.inboundFilter : undefined;
-    const closure = input.closure === undefined ? previous.closure : undefined;
     if (
       mode === undefined &&
       flow === undefined &&
       scope === undefined &&
-      inboundFilter === undefined &&
-      closure === undefined
+      inboundFilter === undefined
     )
       return;
     if (mode === 'flow' && input.flow === null) {
@@ -567,7 +564,6 @@ export class LeadFlowAgentService {
       ...(flow === undefined ? {} : { flow }),
       ...(scope === undefined ? {} : { scope }),
       ...(inboundFilter === undefined ? {} : { inboundFilter }),
-      ...(closure === undefined ? {} : { closure }),
     };
   }
 

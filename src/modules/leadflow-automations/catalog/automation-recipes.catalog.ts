@@ -624,6 +624,25 @@ const OPTIONAL_SEEDS: RecipeSeed[] = [
     },
   },
   {
+    key: 'automatic_card_color',
+    templateVersion: 1,
+    requiredDependencies: [LeadFlowAutomationDependency.EventFanOut],
+    name: 'Cor automática',
+    description:
+      'Pinta o card da oportunidade conforme regras simples; a primeira regra que combinar define a cor.',
+    category: LeadFlowAutomationCategory.Tagging,
+    tier: 'optional',
+    trigger: 'opportunity.created',
+    primaryAction: 'set_card_color',
+    whenLabel: 'Quando uma nova oportunidade é criada.',
+    limitsLabel: 'Apenas organização interna; sem envio de mensagem.',
+    conditionConfig: {
+      businessHoursOnly: false,
+      stopIfReplied: false,
+      colorRules: [],
+    },
+  },
+  {
     key: 'post_service_csat',
     templateVersion: 3,
     requiredDependencies: [
@@ -747,6 +766,15 @@ export const FOLLOWUP_IDLE_LEAD_RECIPE_KEY = 'followup_idle_lead';
  * configuration shaped like a list of independent decisions.
  */
 export const AUTOMATIC_TAGGING_RECIPE_KEY = 'automatic_tagging';
+
+/**
+ * The recipe that owns `conditions.colorRules`: the same kind of rule as tagging,
+ * ordered, with a colour instead of tags.
+ */
+export const AUTOMATIC_CARD_COLOR_RECIPE_KEY = 'automatic_card_color';
+
+/** The colours the CRM card picker offers; anything else is not a card colour. */
+export const LEADFLOW_CARD_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/;
 
 /**
  * The recipe that answers when nobody can. The detector that derives its

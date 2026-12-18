@@ -355,15 +355,7 @@ export class InboundMessageIngestionService {
         !input.attachments?.length &&
         ackWindowMs > 0 &&
         occurredAt.getTime() - endedAt.getTime() <= ackWindowMs &&
-        isLeadFlowAcknowledgement(input.content) &&
-        (
-          await this.publishedAgentProfile(
-            manager,
-            input,
-            channel,
-            conversation?.assignedAgentId ?? channel.defaultAgentId,
-          )
-        ).profile.attendance?.closure?.ignoreAcknowledgement !== false,
+        isLeadFlowAcknowledgement(input.content),
       );
       const keepsClosed = repeatedRefusal || postCloseAcknowledgement;
       // Decided before anything below rewrites the state that ended.

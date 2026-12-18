@@ -62,28 +62,22 @@ function context(
 }
 
 describe('resolveDispositionCloseMode', () => {
-  it('honors the agent switches while continuing to stop contact after refusal', () => {
+  it('always closes on refusal and silences acknowledgements, with no per-agent switch', () => {
     expect(
-      resolveAgentDisposition(
-        decision({ disposition: 'declined' }),
-        context({ closure: { closeOnRefusal: false } }),
-      ),
-    ).toEqual({ kind: 'stop', disposition: 'declined' });
+      resolveAgentDisposition(decision({ disposition: 'declined' }), context()),
+    ).toMatchObject({ kind: 'close', disposition: 'declined' });
     expect(
       resolveAgentDisposition(
         decision({ disposition: 'out_of_scope_topic' }),
-        context({ outOfScopeStreak: 2, closure: { closeOnOutOfScope: false } }),
+        context({ outOfScopeStreak: 2 }),
       ),
-    ).toEqual({ kind: 'stop', disposition: 'out_of_scope_topic' });
+    ).toMatchObject({ kind: 'close', disposition: 'out_of_scope_topic' });
     expect(
       resolveAgentDisposition(
         decision({ disposition: 'acknowledgement' }),
-        context({
-          latestInboundText: 'Obrigado',
-          closure: { ignoreAcknowledgement: false },
-        }),
+        context({ latestInboundText: 'Obrigado' }),
       ),
-    ).toMatchObject({ kind: 'none' });
+    ).toEqual({ kind: 'acknowledgement' });
   });
 
   it('is shadow unless the owner says otherwise', () => {
@@ -452,12 +446,12 @@ describe('disposition state', () => {
     );
     expect(readDispositionState(twice).outOfScopeStreak).toBe(1);
     // The batch that reads M1 again decides with the streak M1 started from.
-    expect(outOfScopeStreakBefore(readDispositionState(once), 'message:1')).toBe(
-      0,
-    );
-    expect(outOfScopeStreakBefore(readDispositionState(once), 'message:2')).toBe(
-      1,
-    );
+    expect(
+      outOfScopeStreakBefore(readDispositionState(once), 'message:1'),
+    ).toBe(0);
+    expect(
+      outOfScopeStreakBefore(readDispositionState(once), 'message:2'),
+    ).toBe(1);
   });
 
   it('the off mode leaves the conversation untouched', () => {

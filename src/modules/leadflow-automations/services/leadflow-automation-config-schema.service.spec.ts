@@ -15,6 +15,9 @@ describe('LeadFlowAutomationConfigSchemaService', () => {
   const automaticTagging = getRecipeByKey(
     'automatic_tagging',
   ) as LeadFlowAutomationRecipeCatalogItem;
+  const automaticColor = getRecipeByKey(
+    'automatic_card_color',
+  ) as LeadFlowAutomationRecipeCatalogItem;
   const dailySummary = getRecipeByKey(
     'daily_opportunity_summary',
   ) as LeadFlowAutomationRecipeCatalogItem;
@@ -202,6 +205,50 @@ describe('LeadFlowAutomationConfigSchemaService', () => {
       );
 
       expect(result.valid).toBe(true);
+    });
+
+    it('validates colour rules: palette colours pass, anything else is refused', () => {
+      const rule = (color: string) =>
+        service.validateSection(
+          automaticColor,
+          'conditions',
+          {
+            colorRules: [
+              { field: 'source', operator: 'equals', value: 'whatsapp', color },
+            ],
+          },
+          automaticColor.defaultConditionConfig,
+        );
+
+      expect(rule('#22C55E').valid).toBe(true);
+      expect(rule('verde').errors[0]).toMatchObject({
+        path: 'conditions.colorRules',
+        code: 'invalid_type',
+      });
+    });
+
+    it('reports colour rules as missing until one is complete', () => {
+      const missingFor = (colorRules: unknown[]) =>
+        service.findMissingRequiredFields(automaticColor, {
+          trigger: automaticColor.defaultTriggerConfig,
+          conditions: { ...automaticColor.defaultConditionConfig, colorRules },
+          actions: automaticColor.defaultActionConfig,
+          message: automaticColor.defaultMessageConfig,
+          crmPolicy: automaticColor.defaultCrmPolicy,
+          schedulePolicy: automaticColor.defaultSchedulePolicy,
+        } as never);
+
+      expect(missingFor([])).toContain('conditions.colorRules');
+      expect(
+        missingFor([
+          { field: 'source', operator: 'equals', value: 'a', color: '' },
+        ]),
+      ).toContain('conditions.colorRules');
+      expect(
+        missingFor([
+          { field: 'source', operator: 'equals', value: 'a', color: '#22C55E' },
+        ]),
+      ).not.toContain('conditions.colorRules');
     });
 
     it('accepts null as a reset for an inheritable field', () => {

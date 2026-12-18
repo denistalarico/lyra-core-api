@@ -56,6 +56,7 @@ export type LeadFlowAutomationAction =
   | 'copy_opportunity'
   | 'update_opportunity_score'
   | 'add_tag'
+  | 'set_card_color'
   | 'request_missing_fields'
   | 'request_handoff'
   | 'create_task'
@@ -87,6 +88,8 @@ export interface LeadFlowAutomationConditionConfig {
   requiredFields?: string[];
   /** Independent tag rules evaluated by automatic tagging. */
   tagRules?: LeadFlowTagRuleConfig[];
+  /** Ordered colour rules evaluated by automatic card colour; the first match wins. */
+  colorRules?: LeadFlowColorRuleConfig[];
   [key: string]: LeadFlowJsonValue | undefined;
 }
 
@@ -112,6 +115,19 @@ export type LeadFlowTagRuleConfig = LeadFlowJsonObject & {
   value?: string | null;
   /** CRM tag ids, revalidated in the workspace before any is applied. */
   tagIds: string[];
+};
+
+/**
+ * One colouring decision: the same comparison a tag rule makes, and the colour
+ * the opportunity card takes when it holds. A card has a single colour, so the
+ * rules are ordered and the first one that matches decides.
+ */
+export type LeadFlowColorRuleConfig = LeadFlowJsonObject & {
+  field: string;
+  operator: LeadFlowTagRuleOperator;
+  value?: string | null;
+  /** `#RRGGBB`, the vocabulary of the CRM card colour picker. */
+  color: string;
 };
 
 export interface LeadFlowAutomationActionConfig {

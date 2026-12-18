@@ -3,6 +3,7 @@ import {
   attendanceFieldKey,
   normalizeAgentAttendance,
   readAgentAttendance,
+  resolveHandoffWhen,
 } from './agent-attendance.catalog';
 
 describe('normalizeAgentAttendance', () => {
@@ -135,6 +136,49 @@ describe('normalizeAgentAttendance', () => {
         readAgentAttendance({ instructions: 'ok', scope: { handles: [] } }),
       ).toEqual({ version: 1, instructions: 'ok' });
     });
+  });
+
+  describe('resolveHandoffWhen', () => {
+    it('always includes asking for a person, complaints and low confidence', () => {
+      expect(resolveHandoffWhen('reception', null)).toEqual([
+        'human_requested',
+        'complaint',
+        'low_confidence',
+      ]);
+      expect(
+        resolveHandoffWhen('reception', {
+          version: 1,
+          handoffWhen: ['script_completed'],
+        }),
+      ).toEqual([
+        'human_requested',
+        'complaint',
+        'low_confidence',
+        'script_completed',
+      ]);
+    });
+
+    it('follows the role: payment for sales only, never for order taking', () => {
+      expect(resolveHandoffWhen('sales', null)).toContain(
+        'payment_or_contract',
+      );
+      expect(resolveHandoffWhen('concierge', null)).not.toContain(
+        'payment_or_contract',
+      );
+      expect(resolveHandoffWhen('concierge', null)).toContain(
+        'script_completed',
+      );
+    });
+  });
+
+  it('ignores a stored closure and a disabled filter: both are always on', () => {
+    expect(
+      normalizeAgentAttendance({
+        instructions: 'ok',
+        closure: { closeOnRefusal: false },
+        inboundFilter: { enabled: false },
+      }),
+    ).toEqual({ version: 1, instructions: 'ok' });
   });
 
   it('builds ASCII snake_case keys accepted as CRM targets', () => {

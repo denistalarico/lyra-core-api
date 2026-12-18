@@ -3,6 +3,7 @@ import {
   AGENT_RESPONSE_LENGTH_CHARS,
   activeAttendanceFlow,
   readAgentAttendance,
+  resolveHandoffWhen,
   type AgentAttendance,
 } from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import {
@@ -166,7 +167,7 @@ export function compileAgentRoleLayer(
   const audience = AUDIENCE[String(behavior.serviceAudience)];
   if (audience) lines.push(audience);
   lines.push(...scopeLines(profile));
-  const handoffWhen = (profile.attendance?.handoffWhen ?? []).map(
+  const handoffWhen = resolveHandoffWhen(profile.type, profile.attendance).map(
     (key) => AGENT_HANDOFF_WHEN[key],
   );
   if (handoffWhen.length) {

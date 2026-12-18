@@ -9,7 +9,9 @@ import {
   type LeadFlowAutomationFieldSpec,
 } from '../catalog/automation-config-schemas.catalog';
 import {
+  AUTOMATIC_CARD_COLOR_RECIPE_KEY,
   AUTOMATIC_TAGGING_RECIPE_KEY,
+  LEADFLOW_CARD_COLOR_PATTERN,
   DAILY_OPPORTUNITY_SUMMARY_RECIPE_KEY,
   FOLLOWUP_IDLE_LEAD_RECIPE_KEY,
   LEADFLOW_TAG_RULE_OPERATORS,
@@ -199,6 +201,19 @@ export class LeadFlowAutomationConfigSchemaService {
       !missing.includes('conditions.tagRules')
     ) {
       missing.push('conditions.tagRules');
+    }
+
+    // Same for a colour rule: without a colour (or without something to compare)
+    // it never paints a card.
+    if (
+      recipe.key === AUTOMATIC_CARD_COLOR_RECIPE_KEY &&
+      Array.isArray(config.conditions?.colorRules) &&
+      config.conditions.colorRules.some(
+        (rule) => !this.isCompleteColorRule(rule),
+      ) &&
+      !missing.includes('conditions.colorRules')
+    ) {
+      missing.push('conditions.colorRules');
     }
 
     // The out-of-hours reply *is* its message. `message.baseMessage` is not
@@ -454,6 +469,9 @@ export class LeadFlowAutomationConfigSchemaService {
       case 'tag_rule[]':
         return this.validateTagRules(path, spec, raw);
 
+      case 'color_rule[]':
+        return this.validateColorRules(path, spec, raw);
+
       case 'business_hours':
         return this.validateBusinessHours(path, spec, raw);
 
@@ -614,6 +632,58 @@ export class LeadFlowAutomationConfigSchemaService {
             },
           ];
         }
+      }
+    }
+
+    return [];
+  }
+
+  /** Shape of the colour rules; an unfinished rule is reported as missing, not rejected. */
+  private validateColorRules(
+    path: string,
+    spec: LeadFlowAutomationFieldSpec,
+    raw: unknown,
+  ): LeadFlowAutomationConfigError[] {
+    if (!Array.isArray(raw)) {
+      return [this.typeError(path, spec, 'uma lista de regras')];
+    }
+    if (spec.maxItems !== undefined && raw.length > spec.maxItems) {
+      return [
+        {
+          path,
+          code: 'too_many_items',
+          message: `"${spec.label}" aceita no máximo ${spec.maxItems} regras.`,
+        },
+      ];
+    }
+
+    for (const rule of raw) {
+      if (
+        !this.isPlainObject(rule) ||
+        !this.hasOnlyKeys(rule, ['field', 'operator', 'value', 'color']) ||
+        typeof rule.field !== 'string' ||
+        rule.field.length > 80 ||
+        typeof rule.operator !== 'string' ||
+        !LEADFLOW_TAG_RULE_OPERATORS.includes(
+          rule.operator as (typeof LEADFLOW_TAG_RULE_OPERATORS)[number],
+        ) ||
+        (rule.value !== undefined &&
+          rule.value !== null &&
+          (typeof rule.value !== 'string' || rule.value.length > 180)) ||
+        (rule.color !== undefined &&
+          rule.color !== null &&
+          rule.color !== '' &&
+          (typeof rule.color !== 'string' ||
+            !LEADFLOW_CARD_COLOR_PATTERN.test(rule.color)))
+      ) {
+        return [
+          {
+            path,
+            code: 'invalid_type',
+            message:
+              'Cada regra precisa ter um campo, um operador conhecido e uma cor da paleta do CRM.',
+          },
+        ];
       }
     }
 
@@ -805,6 +875,19 @@ export class LeadFlowAutomationConfigSchemaService {
     if (!this.isPlainObject(rule)) return false;
     if (typeof rule.field !== 'string' || !rule.field.trim()) return false;
     if (!Array.isArray(rule.tagIds) || rule.tagIds.length === 0) return false;
+    if (rule.operator === 'is_present') return true;
+    return typeof rule.value === 'string' && rule.value.trim().length > 0;
+  }
+
+  /** A colour rule the runtime can evaluate: a field, a comparison and a colour. */
+  private isCompleteColorRule(rule: unknown): boolean {
+    if (!this.isPlainObject(rule)) return false;
+    if (typeof rule.field !== 'string' || !rule.field.trim()) return false;
+    if (
+      typeof rule.color !== 'string' ||
+      !LEADFLOW_CARD_COLOR_PATTERN.test(rule.color)
+    )
+      return false;
     if (rule.operator === 'is_present') return true;
     return typeof rule.value === 'string' && rule.value.trim().length > 0;
   }

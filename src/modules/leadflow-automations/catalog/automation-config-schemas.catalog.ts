@@ -26,6 +26,7 @@ export type LeadFlowAutomationFieldType =
   | 'offset[]'
   | 'followup_step[]'
   | 'tag_rule[]'
+  | 'color_rule[]'
   | 'business_hours';
 
 /**
@@ -235,6 +236,15 @@ const FIELD_SPECS: Record<string, LeadFlowAutomationFieldSpec> = {
     key: 'tagRules',
     type: 'tag_rule[]',
     label: 'Regras de tag',
+    surface: 'essential',
+    required: true,
+    maxItems: 10,
+  },
+  // Same decision as a tag rule, ordered, with the card colour as its effect.
+  'conditions.colorRules': {
+    key: 'colorRules',
+    type: 'color_rule[]',
+    label: 'Regras de cor',
     surface: 'essential',
     required: true,
     maxItems: 10,

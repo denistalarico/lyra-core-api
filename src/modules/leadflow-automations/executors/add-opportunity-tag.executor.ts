@@ -164,7 +164,7 @@ export class AddOpportunityTagExecutor implements AutomationExecutor {
   }
 }
 
-function refusal(code: string, message: string): AutomationEffectResult {
+export function refusal(code: string, message: string): AutomationEffectResult {
   return {
     status: 'refused',
     effectConfirmed: false,
@@ -175,7 +175,7 @@ function refusal(code: string, message: string): AutomationEffectResult {
   };
 }
 
-function stringField(value: unknown): string | null {
+export function stringField(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
@@ -189,7 +189,7 @@ function stringList(value: unknown): string[] {
     : [];
 }
 
-function operatorField(value: unknown): TagRuleOperator | null {
+export function operatorField(value: unknown): TagRuleOperator | null {
   return ['equals', 'not_equals', 'contains', 'is_present'].includes(
     String(value),
   )
@@ -220,7 +220,7 @@ function ruleList(value: unknown): TagRule[] {
   return rules;
 }
 
-function readOpportunityField(
+export function readOpportunityField(
   opportunity: Record<string, unknown>,
   field: string,
 ): unknown {
@@ -235,7 +235,7 @@ function readOpportunityField(
   return opportunity[field];
 }
 
-function matchesRule(
+export function matchesRule(
   current: unknown,
   operator: TagRuleOperator,
   expected: string | null,

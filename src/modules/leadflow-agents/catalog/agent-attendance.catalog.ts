@@ -14,6 +14,7 @@
  * them is `mode: 'text'`, and both modes persist so switching never erases the
  * other.
  */
+import { LeadFlowAgentType } from '../enums/leadflow-agent-type.enum';
 import {
   AGENT_REDIRECT_MODES,
   AGENT_SCOPE_LIMITS,
@@ -50,16 +51,6 @@ export type AgentResponseLength = 'short' | 'balanced' | 'detailed';
 
 export type AgentAttendanceMode = 'text' | 'flow';
 
-const AGENT_CLOSURE_OPTIONS = [
-  'closeOnRefusal',
-  'closeOnOutOfScope',
-  'ignoreAcknowledgement',
-] as const;
-
-export type AgentClosure = Partial<
-  Record<(typeof AGENT_CLOSURE_OPTIONS)[number], boolean>
->;
-
 export type AgentAttendance = {
   version: 1 | 2;
   /** Absent = `text`. Only `flow` makes the runtime walk `flow`. */
@@ -69,7 +60,6 @@ export type AgentAttendance = {
   scope?: AgentScope;
   /** Marketing/spam filter; absent = on, balanced, no company expressions. */
   inboundFilter?: AgentInboundFilter;
-  closure?: AgentClosure;
   successDefinition?: string;
   cta?: string;
   essentialInfo?: AgentAttendanceEssentialInfo[];
@@ -105,6 +95,45 @@ export const AGENT_HANDOFF_WHEN = {
 } as const;
 
 export type AgentHandoffWhenKey = keyof typeof AGENT_HANDOFF_WHEN;
+
+/** Always on, whatever the operator saved: asking for a person, a complaint, not knowing. */
+const ALWAYS_HANDOFF_WHEN: readonly AgentHandoffWhenKey[] = [
+  'human_requested',
+  'complaint',
+  'low_confidence',
+];
+
+/**
+ * What each role adds when the operator saved no list. Payment is only here
+ * for the roles that negotiate: an order-taking agent collects the payment
+ * method as an order field and must not hand off for it.
+ */
+const ROLE_HANDOFF_WHEN: Partial<
+  Record<LeadFlowAgentType, readonly AgentHandoffWhenKey[]>
+> = {
+  [LeadFlowAgentType.Qualifier]: ['script_completed'],
+  [LeadFlowAgentType.Scheduler]: ['script_completed'],
+  [LeadFlowAgentType.Sales]: ['payment_or_contract'],
+  [LeadFlowAgentType.Concierge]: ['script_completed'],
+};
+
+/**
+ * The situations that call a person: the always-on ones plus the saved list
+ * (older screens) or, without one, what the role does by default. The screen
+ * no longer offers the list, so it follows the role when the role changes.
+ */
+export function resolveHandoffWhen(
+  type: string | null | undefined,
+  attendance: AgentAttendance | null | undefined,
+): AgentHandoffWhenKey[] {
+  const roleDefault = ROLE_HANDOFF_WHEN[type as LeadFlowAgentType] ?? [];
+  return [
+    ...new Set([
+      ...ALWAYS_HANDOFF_WHEN,
+      ...(attendance?.handoffWhen ?? roleDefault),
+    ]),
+  ];
+}
 
 /** Soft size target per reply when the operator overrides the role's default. */
 export const AGENT_RESPONSE_LENGTH_CHARS: Record<AgentResponseLength, number> =
@@ -224,29 +253,10 @@ export function normalizeAgentAttendance(
     const inboundFilter = normalizeAgentInboundFilter(input.inboundFilter);
     if (inboundFilter) result.inboundFilter = inboundFilter;
   }
-  if (input.closure !== undefined && input.closure !== null) {
-    if (typeof input.closure !== 'object' || Array.isArray(input.closure))
-      throw new AgentAttendanceInvalidError('closure must be an object.');
-    const record = input.closure as Record<string, unknown>;
-    const closure: AgentClosure = {};
-    for (const key of AGENT_CLOSURE_OPTIONS) {
-      const value = record[key];
-      if (value === undefined) continue;
-      if (typeof value !== 'boolean')
-        throw new AgentAttendanceInvalidError(
-          `closure.${key} must be boolean.`,
-        );
-      closure[key] = value;
-    }
-    if (Object.keys(closure).length) result.closure = closure;
-  }
-  if (
-    result.flow ||
-    result.mode ||
-    result.scope ||
-    result.inboundFilter ||
-    result.closure
-  )
+  // The closing rules (refusal, off-topic twice, acknowledgements) and the
+  // message filter are always on: a stored `closure` or `inboundFilter.enabled`
+  // from an older screen is ignored on purpose.
+  if (result.flow || result.mode || result.scope || result.inboundFilter)
     result.version = 2;
 
   return Object.keys(result).length > 1 ? result : undefined;
@@ -324,13 +334,6 @@ export function normalizeAgentInboundFilter(
     throw new AgentAttendanceInvalidError('inboundFilter must be an object.');
   const input = value as Record<string, unknown>;
   const filter: AgentInboundFilter = {};
-  if (input.enabled !== undefined && input.enabled !== null) {
-    if (typeof input.enabled !== 'boolean')
-      throw new AgentAttendanceInvalidError(
-        'inboundFilter.enabled must be a boolean.',
-      );
-    if (!input.enabled) filter.enabled = false;
-  }
   if (input.sensitivity !== undefined && input.sensitivity !== null) {
     const sensitivity = input.sensitivity as InboundFilterSensitivity;
     if (!INBOUND_FILTER_SENSITIVITIES.includes(sensitivity))
@@ -389,7 +392,6 @@ export function readAgentAttendance(value: unknown): AgentAttendance | null {
     delete rest.mode;
     delete rest.scope;
     delete rest.inboundFilter;
-    delete rest.closure;
     try {
       return normalizeAgentAttendance(rest) ?? null;
     } catch {

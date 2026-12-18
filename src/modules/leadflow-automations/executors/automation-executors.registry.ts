@@ -197,6 +197,18 @@ function addTagAvailability(): AutomationExecutorAvailability {
   };
 }
 
+function setCardColorAvailability(): AutomationExecutorAvailability {
+  return {
+    actionKey: 'set_card_color',
+    available: true,
+    reason: null,
+    dependency: null,
+    owningDomain: 'leadflow.crm',
+    description:
+      'Cor do card pelo comando canônico do CRM (ator automation), após revalidar a regra campo/operador/valor; a primeira regra que combina define a cor.',
+  };
+}
+
 function requestCsatAvailability(): AutomationExecutorAvailability {
   const scheduler = isDependencySatisfied(
     LeadFlowAutomationDependency.SchedulerRuntime,
@@ -322,6 +334,7 @@ const COMPUTED_AVAILABILITY: Record<
   schedule_followup: scheduleFollowupAvailability,
   schedule_appointment_reminder: scheduleAppointmentReminderAvailability,
   add_tag: addTagAvailability,
+  set_card_color: setCardColorAvailability,
   request_csat: requestCsatAvailability,
   generate_summary_placeholder: dailySummaryAvailability,
 };

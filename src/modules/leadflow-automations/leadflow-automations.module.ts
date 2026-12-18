@@ -45,6 +45,7 @@ import { ScheduleFollowupExecutor } from './executors/schedule-followup.executor
 import { ScheduleAppointmentReminderExecutor } from './executors/schedule-appointment-reminder.executor';
 import { SendMessageExecutor } from './executors/send-message.executor';
 import { AddOpportunityTagExecutor } from './executors/add-opportunity-tag.executor';
+import { SetOpportunityCardColorExecutor } from './executors/set-opportunity-card-color.executor';
 import { RequestCsatExecutor } from './executors/request-csat.executor';
 import { GenerateDailySummaryExecutor } from './executors/generate-daily-summary.executor';
 import { LeadFlowAutomationNotificationPublisher } from './services/leadflow-automation-notification.publisher';
@@ -161,6 +162,7 @@ import { LeadFlowAppointmentLifecycleSchedulerService } from './services/leadflo
     SendMessageExecutor,
     LeadFlowFulfillmentNotificationService,
     AddOpportunityTagExecutor,
+    SetOpportunityCardColorExecutor,
     RequestCsatExecutor,
     GenerateDailySummaryExecutor,
     ScheduledTimerConsumerRegistry,

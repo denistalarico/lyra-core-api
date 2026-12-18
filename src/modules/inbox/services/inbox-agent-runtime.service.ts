@@ -1083,7 +1083,6 @@ export class InboxAgentRuntimeService {
         scopeOutcome.kind === 'in_scope' && !scopeForced
           ? resolveAgentDisposition(proposal, {
               mode: dispositionMode,
-              closure: configuredProfile.attendance?.closure,
               sells: roleAllows.has('close'),
               latestInboundRef: lastInboundMessage?.evidenceRef ?? null,
               latestInboundText: lastInboundMessage?.content ?? '',
@@ -1361,9 +1360,7 @@ export class InboxAgentRuntimeService {
           );
         }
         const refusalConfirmed = refusalReview === 'confirmed';
-        const refusalClosed =
-          refusalConfirmed &&
-          configuredProfile.attendance?.closure?.closeOnRefusal !== false;
+        const refusalClosed = refusalConfirmed;
         if (refusalClosed) {
           await this.closeConfirmedRefusal(
             manager,

@@ -1316,11 +1316,12 @@ describe('InboundMessageIngestionService solicitation filter (§8B.3)', () => {
       },
     });
 
+    // The filter is always on: a stored `enabled: false` is ignored.
     const off = await withFilter({ enabled: false }).service.ingest({
       ...message('off'),
       content: spam,
     });
-    expect(off.conversation.qualificationStatus).toBe('qualified');
+    expect(off.conversation.qualificationStatus).toBe('non_lead');
   });
 
   it('never reclassifies a legitimate thread as spam later on', async () => {

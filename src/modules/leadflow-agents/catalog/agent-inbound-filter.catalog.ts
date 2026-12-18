@@ -43,8 +43,6 @@ export type InboundFilterSensitivity =
   (typeof INBOUND_FILTER_SENSITIVITIES)[number];
 
 export type AgentInboundFilter = {
-  /** Absent = on. */
-  enabled?: boolean;
   /** Absent = `balanced`. */
   sensitivity?: InboundFilterSensitivity;
   /** The company's own words that mark a first message as marketing. */
@@ -62,7 +60,8 @@ export function resolveInboundFilterSettings(
   filter: AgentInboundFilter | null | undefined,
 ) {
   return {
-    enabled: filter?.enabled !== false,
+    // Always on: the conversation stays in the Inbox with "Não é spam".
+    enabled: true,
     sensitivity: filter?.sensitivity ?? ('balanced' as const),
     expressions: filter?.expressions ?? [],
   };

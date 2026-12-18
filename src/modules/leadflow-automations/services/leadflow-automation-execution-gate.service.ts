@@ -32,6 +32,7 @@ const CANARY_ACTION_ALLOWLIST = new Set<string>([
   'schedule_appointment_reminder',
   'send_message',
   'add_tag',
+  'set_card_color',
   'request_csat',
   'generate_summary_placeholder',
 ]);

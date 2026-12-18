@@ -1,6 +1,7 @@
 import type { AgentRolePolicy } from '../../leadflow-agents/catalog/agent-role-policy.catalog';
 import {
   AGENT_HANDOFF_WHEN,
+  resolveHandoffWhen,
   type AgentAttendance,
 } from '../../leadflow-agents/catalog/agent-attendance.catalog';
 
@@ -104,7 +105,7 @@ export function buildAttendanceAnalysisPrompt(input: {
         label: item.label,
         onlyIf: item.onlyIf ?? null,
       })),
-      handoffWhen: (attendance?.handoffWhen ?? []).map(
+      handoffWhen: resolveHandoffWhen(role.type, attendance).map(
         (key) => AGENT_HANDOFF_WHEN[key],
       ),
       handoffWhenText: attendance?.handoffWhenText ?? null,
