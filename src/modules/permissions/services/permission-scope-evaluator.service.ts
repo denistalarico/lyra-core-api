@@ -1053,7 +1053,12 @@ export class PermissionScopeEvaluatorService {
       }
 
       if (scopeKey === 'assigned') {
-        return firstParam(resource.query?.assignedUserId) === context.userId;
+        // The Overview query is scoped to the authenticated actor by the service.
+        return (
+          (resource.request?.method === 'GET' &&
+            resource.request.routePath?.endsWith('/leadflow/agenda/v1/overview/appointments')) ||
+          firstParam(resource.query?.assignedUserId) === context.userId
+        );
       }
     }
 
@@ -2282,6 +2287,7 @@ export class PermissionScopeEvaluatorService {
         id: null,
         collectionSafe: true,
         query,
+        request,
       };
     }
 

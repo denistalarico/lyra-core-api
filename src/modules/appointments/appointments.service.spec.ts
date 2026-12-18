@@ -188,6 +188,21 @@ describe('AppointmentsService', () => {
         scopeKind: 'company',
       }),
     }));
+    await service.listScheduledItems(companyAContext, { relatedUserId: ctx.userId });
+    const scope = {
+      tenantId: ctx.tenantId,
+      workspaceId: ctx.workspaceId,
+      agencyClientId: companyAContext.managedContext.clientId,
+      companyContextId: companyAContext.managedContext.companyContextId,
+      scopeKind: 'company',
+    };
+    expect(repository.find).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: [
+        expect.objectContaining({ ...scope, ownerUserId: ctx.userId }),
+        expect.objectContaining({ ...scope, createdByUserId: ctx.userId }),
+        expect.objectContaining({ ...scope, assignedUserId: ctx.userId }),
+      ],
+    }));
 
     repository.findOne.mockResolvedValue(null);
     await expect(service.getScheduledItem(companyAContext, 'item-b')).rejects.toBeInstanceOf(NotFoundException);

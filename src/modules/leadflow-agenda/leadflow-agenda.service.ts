@@ -92,9 +92,24 @@ export class LeadFlowAgendaService {
     };
   }
 
-  listAppointments(context: RequestContext) {
+  listOverviewAppointments(context: RequestContext, canViewAll = false) {
+    const managesAppointments = context.moduleAccess
+      ? context.moduleAccess['leadflow.appointments'] === 'manager'
+      : context.role === 'manager';
+    if (
+      canViewAll ||
+      ['owner', 'admin', 'administrator'].includes(context.role ?? '') ||
+      managesAppointments
+    ) {
+      return this.listAppointments(context);
+    }
+    if (!context.userId) return Promise.resolve([]);
+    return this.listAppointments(context, { relatedUserId: context.userId });
+  }
+
+  listAppointments(context: RequestContext, filters?: { relatedUserId: string }) {
     return this.appointmentsService
-      .listScheduledItems(context)
+      .listScheduledItems(context, filters)
       .then((items) =>
         items.filter((item) => ['event', 'meeting', 'call'].includes(item.type)),
       );

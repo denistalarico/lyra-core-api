@@ -223,6 +223,33 @@ describe('ConversationOwnershipService manual AI activation', () => {
     };
   }
 
+  it.each([
+    ['existing-owner', 'human_active'],
+    [null, 'paused'],
+  ])('reopens a closed conversation for assignee %s as %s', async (assignedUserId, ownershipState) => {
+    const harness = activationHarness({
+      status: 'closed',
+      ownershipState: 'closed',
+      assignedUserId,
+      assignedAgentId: 'previous-agent',
+      closedAt: new Date(),
+    });
+    const ctx = { tenantId: 'tenant', workspaceId: 'workspace', userId: 'operator' };
+    await expect(harness.service.transition(ctx, 'conversation-ai', 'reopen')).resolves.toMatchObject({
+      status: 'open',
+      ownershipState,
+      assignedUserId,
+      assignedAgentId: null,
+      closedAt: null,
+      aiEnabled: false,
+    });
+    await harness.service.transition(ctx, 'conversation-ai', 'reopen');
+    expect(harness.saveConversation).toHaveBeenCalledTimes(1);
+    expect(harness.events.save).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'ownership_reopen',
+    }));
+  });
+
   it('does not overwrite a concurrent human takeover with a failure handoff', async () => {
     const harness = activationHarness({
       ownershipState: 'human_active',

@@ -98,6 +98,41 @@ describe('LeadFlowAgendaService', () => {
     );
   }
 
+  it('scopes Overview appointments to the actor unless they manage the context', async () => {
+    appointmentsService.listScheduledItems.mockResolvedValue([appointment()]);
+    const agenda = service();
+    await agenda.listOverviewAppointments({ ...CONTEXT, role: 'member' });
+    expect(appointmentsService.listScheduledItems).toHaveBeenLastCalledWith(
+      { ...CONTEXT, role: 'member' },
+      { relatedUserId: CONTEXT.userId },
+    );
+
+    for (const role of ['owner', 'admin', 'manager']) {
+      await agenda.listOverviewAppointments({ ...CONTEXT, role });
+      expect(appointmentsService.listScheduledItems).toHaveBeenLastCalledWith(
+        { ...CONTEXT, role },
+        undefined,
+      );
+    }
+
+    const limitedManager = {
+      ...CONTEXT,
+      role: 'manager',
+      moduleAccess: { 'leadflow.appointments': 'member' as const },
+    };
+    await agenda.listOverviewAppointments(limitedManager);
+    expect(appointmentsService.listScheduledItems).toHaveBeenLastCalledWith(
+      limitedManager,
+      { relatedUserId: CONTEXT.userId },
+    );
+
+    await agenda.listOverviewAppointments(CONTEXT, true);
+    expect(appointmentsService.listScheduledItems).toHaveBeenLastCalledWith(
+      CONTEXT,
+      undefined,
+    );
+  });
+
   it('maps appointments and linked LeadFlow activities with stable source IDs', async () => {
     appointmentsService.listScheduledItems.mockResolvedValue([appointment()]);
     activitiesService.list.mockResolvedValue([activity()]);

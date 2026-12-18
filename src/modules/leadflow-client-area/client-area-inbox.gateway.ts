@@ -14,12 +14,15 @@ import {
 } from '@nestjs/websockets';
 import type { Socket } from 'socket.io';
 import { resolveClientAreaAccessSecret } from '../client-area/client-area.config';
+import { isClientAreaSelfModulesEnabled } from '../client-area/client-area-self-modules';
 import {
+  AGENCY_SELF_CONTEXT_ID,
   CLIENT_AREA_TOKEN_TYPE,
   type ClientAreaTokenPayload,
 } from '../client-area/client-area.types';
 import { ClientAreaSessionService } from '../client-area/services/client-area-session.service';
 import { ClientAreaAuthorizationService } from '../client-area/services/client-area-authorization.service';
+import { ClientAreaSelfAccessService } from '../client-area/services/client-area-self-access.service';
 import {
   InboxRealtimeEventBusService,
   type InboxRealtimeEvent,
@@ -43,6 +46,7 @@ export class ClientAreaInboxGateway
     private readonly sessions: ClientAreaSessionService,
     private readonly authorization: ClientAreaAuthorizationService,
     private readonly bus: InboxRealtimeEventBusService,
+    private readonly selfAccess: ClientAreaSelfAccessService,
   ) {}
   onModuleInit() {
     this.offEvent = this.bus.onEvent((event) => {
@@ -61,13 +65,14 @@ export class ClientAreaInboxGateway
     this.subscriptions.delete(client);
   }
   private async context(client: Socket, companyContextId: unknown) {
-    if (
-      this.config
-        .get<string>('CLIENT_AREA_BRIDGE_ENABLED')
-        ?.trim()
-        .toLowerCase() !== 'true'
-    )
-      throw new UnauthorizedException();
+    const self = companyContextId === AGENCY_SELF_CONTEXT_ID;
+    const enabled = self
+      ? isClientAreaSelfModulesEnabled(this.config)
+      : this.config
+          .get<string>('CLIENT_AREA_BRIDGE_ENABLED')
+          ?.trim()
+          .toLowerCase() === 'true';
+    if (!enabled) throw new UnauthorizedException();
     const secret = resolveClientAreaAccessSecret(this.config);
     const raw: unknown =
       client.handshake.auth?.token ?? client.handshake.headers?.authorization;
@@ -84,6 +89,18 @@ export class ClientAreaInboxGateway
     )
       throw new UnauthorizedException();
     const identity = await this.sessions.authenticate(payload);
+    if (self) {
+      const context = await this.selfAccess.resolveSelfContext(identity);
+      if (!context?.memberAccess?.leadflow_inbox.available)
+        throw new UnauthorizedException();
+      return {
+        contextId: AGENCY_SELF_CONTEXT_ID,
+        tenantId: context.tenantId,
+        workspaceId: context.workspaceId,
+        agencyClientId: null,
+        companyContextId: null,
+      };
+    }
     const context = await this.authorization.authorize({
       identity,
       companyContextId,
@@ -91,7 +108,7 @@ export class ClientAreaInboxGateway
     });
     if (!context.memberAccess?.leadflow_inbox.available)
       throw new UnauthorizedException();
-    return context;
+    return { ...context, contextId: context.companyContextId };
   }
   @SubscribeMessage('client-inbox:join')
   async join(
@@ -101,12 +118,12 @@ export class ClientAreaInboxGateway
     try {
       const context = await this.context(client, payload?.companyContextId);
       const companies = this.subscriptions.get(client) ?? new Set<string>();
-      if (companies.size >= 32 && !companies.has(context.companyContextId))
+      if (companies.size >= 32 && !companies.has(context.contextId))
         throw new UnauthorizedException();
-      await client.join(room(context.companyContextId));
-      companies.add(context.companyContextId);
+      if (context.companyContextId) await client.join(room(context.companyContextId));
+      companies.add(context.contextId);
       this.subscriptions.set(client, companies);
-      return { ok: true, companyContextId: context.companyContextId };
+      return { ok: true, companyContextId: context.contextId };
     } catch {
       return { ok: false, error: 'unavailable' };
     }
@@ -122,16 +139,20 @@ export class ClientAreaInboxGateway
       companies?.has(payload.companyContextId)
     ) {
       companies.delete(payload.companyContextId);
-      await client.leave(room(payload.companyContextId));
+      if (payload.companyContextId !== AGENCY_SELF_CONTEXT_ID)
+        await client.leave(room(payload.companyContextId));
     }
     return { ok: true };
   }
   async deliver(event: InboxRealtimeEvent) {
-    if (event.scopeKind !== 'company' || !event.companyContextId) return;
+    const contextId = event.scopeKind === 'agency'
+      ? AGENCY_SELF_CONTEXT_ID
+      : event.companyContextId;
+    if (!contextId) return;
     for (const [client, companies] of this.subscriptions) {
-      if (!companies.has(event.companyContextId)) continue;
+      if (!companies.has(contextId)) continue;
       try {
-        const context = await this.context(client, event.companyContextId);
+        const context = await this.context(client, contextId);
         if (
           context.tenantId !== event.tenantId ||
           context.workspaceId !== event.workspaceId ||
@@ -162,8 +183,7 @@ export class ClientAreaInboxGateway
           ),
         });
       } catch {
-        companies.delete(event.companyContextId);
-        await client.leave(room(event.companyContextId));
+        await this.leave(client, { companyContextId: contextId });
       }
     }
   }
@@ -177,8 +197,7 @@ export class ClientAreaInboxGateway
             reason: 'listener_reconnected',
           });
         } catch {
-          companies.delete(company);
-          await client.leave(room(company));
+          await this.leave(client, { companyContextId: company });
         }
       }
   }

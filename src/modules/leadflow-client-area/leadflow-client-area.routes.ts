@@ -71,6 +71,7 @@ for (const action of [
   'return-ai',
   'not-spam',
   'close',
+  'reopen',
 ])
   inbox('conversation', 'POST', `/conversations/:id/${action}`);
 inbox('message', 'GET', '/conversations/:id/messages');

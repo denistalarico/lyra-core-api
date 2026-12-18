@@ -45,7 +45,8 @@ export type ConversationOwnershipAction =
   | 'assume'
   | 'pause'
   | 'return_ai'
-  | 'close';
+  | 'close'
+  | 'reopen';
 
 export type HandoffOpportunityTransfer = {
   pipelineId: string | null;
@@ -298,7 +299,8 @@ export class ConversationOwnershipService {
       (action === 'assume' ||
         action === 'return_ai' ||
         action === 'pause' ||
-        action === 'close') &&
+        action === 'close' ||
+        action === 'reopen') &&
       !ctx.userId
     ) {
       throw new BadRequestException('User context is required.');
@@ -319,6 +321,10 @@ export class ConversationOwnershipService {
       await this.assertManagedContext(manager, ctx, conversation);
 
       if (
+        (action === 'reopen' &&
+          (conversation.status === 'archived' ||
+            (conversation.status !== 'closed' &&
+              conversation.ownershipState !== 'closed'))) ||
         (expectedOwnershipState &&
           conversation.ownershipState !== expectedOwnershipState) ||
         (expectedOwnershipVersion !== undefined &&
@@ -413,13 +419,17 @@ export class ConversationOwnershipService {
       }
 
       const previousVersion = conversation.ownershipVersion;
-      const next = this.resolveTransition(action);
+      const next = this.resolveTransition(action, conversation);
       conversation.ownershipState = next;
       conversation.ownershipVersion += 1;
       conversation.ownershipReason = reason?.trim().slice(0, 180) || action;
       conversation.ownershipChangedAt = new Date();
       conversation.aiEnabled = next === 'ai_active';
-      if (next === 'human_active') {
+      if (action === 'reopen') {
+        conversation.status = 'open';
+        conversation.closedAt = null;
+        conversation.assignedAgentId = null;
+      } else if (next === 'human_active') {
         conversation.assignedUserId = ctx.userId!;
         conversation.assignedAgentId = null;
         // Guardamos nome/avatar de quem assumiu: listForwardTargets exclui o
@@ -520,6 +530,7 @@ export class ConversationOwnershipService {
 
   private resolveTransition(
     action: ConversationOwnershipAction,
+    conversation: InboxConversationEntity,
   ): InboxConversationOwnershipState {
     return (
       {
@@ -528,6 +539,7 @@ export class ConversationOwnershipService {
         pause: 'paused',
         return_ai: 'ai_active',
         close: 'closed',
+        reopen: conversation.assignedUserId ? 'human_active' : 'paused',
       } as const
     )[action];
   }

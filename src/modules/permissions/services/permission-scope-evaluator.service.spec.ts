@@ -375,6 +375,24 @@ describe('PermissionScopeEvaluatorService', () => {
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
+  it('allows an assigned reader to open the scoped LeadFlow appointment overview', async () => {
+    const { service } = createService();
+    const context = { ...baseContext, role: PlatformRoleKey.Member };
+    const permission = 'leadflow.appointments.item.view.assigned';
+    await expect(
+      service.assertScope(context, permission, {
+        method: 'GET',
+        routePath: '/api/leadflow/agenda/v1/overview/appointments',
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      service.assertScope(context, permission, {
+        method: 'GET',
+        routePath: '/api/leadflow/agenda/v1/appointments',
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
   it('allows assigned LeadFlow appointment updates', async () => {
     const { service, scheduledItemsRepository } = createService();
     scheduledItemsRepository.findOne.mockResolvedValue({

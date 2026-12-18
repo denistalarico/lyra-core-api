@@ -5,6 +5,8 @@ import type { Socket } from 'socket.io';
 import { ClientAreaInboxGateway } from './client-area-inbox.gateway';
 import type { ClientAreaSessionService } from '../client-area/services/client-area-session.service';
 import type { ClientAreaAuthorizationService } from '../client-area/services/client-area-authorization.service';
+import type { ClientAreaSelfAccessService } from '../client-area/services/client-area-self-access.service';
+import { AGENCY_SELF_CONTEXT_ID } from '../client-area/client-area.types';
 import type {
   InboxRealtimeEvent,
   InboxRealtimeEventBusService,
@@ -21,7 +23,8 @@ describe('CA11 isolated Client Area Inbox realtime', () => {
   const jwt = new JwtService();
   let gateway: ClientAreaInboxGateway;
   const authenticate = jest.fn(),
-    authorize = jest.fn();
+    authorize = jest.fn(),
+    resolveSelfContext = jest.fn();
   const socket = (
     token = jwt.sign(
       { sub: userId, tenantId, sessionId: randomUUID(), typ: 'client_area' },
@@ -63,6 +66,7 @@ describe('CA11 isolated Client Area Inbox realtime', () => {
         JWT_CLIENT_AREA_ACCESS_SECRET: secret,
         JWT_ACCESS_SECRET: agencySecret,
         CLIENT_AREA_BRIDGE_ENABLED: 'true',
+        CLIENT_AREA_SELF_MODULES_ENABLED: 'true',
       }),
       { authenticate } as unknown as ClientAreaSessionService,
       { authorize } as unknown as ClientAreaAuthorizationService,
@@ -70,7 +74,9 @@ describe('CA11 isolated Client Area Inbox realtime', () => {
         onEvent: jest.fn(() => jest.fn()),
         onResync: jest.fn(() => jest.fn()),
       } as unknown as InboxRealtimeEventBusService,
+      { resolveSelfContext } as unknown as ClientAreaSelfAccessService,
     );
+    resolveSelfContext.mockResolvedValue(null);
   });
   it('rejects Agency tokens and foreign rooms; ignores caller-supplied tenant/user/room', async () => {
     const agency = socket(
@@ -132,5 +138,46 @@ describe('CA11 isolated Client Area Inbox realtime', () => {
     gateway.onModuleInit();
     gateway.onModuleDestroy();
     expect(off).toHaveBeenCalledTimes(2);
+  });
+
+  it('delivers self Inbox events only to eligible operators of the same agency workspace', async () => {
+    const own = socket();
+    const external = socket();
+    expect(await gateway.join(external.client, { companyContextId: AGENCY_SELF_CONTEXT_ID }))
+      .toMatchObject({ ok: false });
+
+    resolveSelfContext.mockResolvedValue({
+      tenantId,
+      workspaceId,
+      memberAccess: { leadflow_inbox: { available: true, level: 'manager' } },
+    });
+    expect(await gateway.join(own.client, { companyContextId: AGENCY_SELF_CONTEXT_ID }))
+      .toEqual({ ok: true, companyContextId: AGENCY_SELF_CONTEXT_ID });
+    expect(own.join).not.toHaveBeenCalled();
+
+    const event: InboxRealtimeEvent = {
+      tenantId,
+      workspaceId,
+      agencyClientId: null,
+      companyContextId: null,
+      scopeKind: 'agency',
+      eventId: randomUUID(),
+      idempotencyKey: 'self-event',
+      eventVersion: 1,
+      occurredAt: new Date().toISOString(),
+      eventName: 'leadflow.inbox.message.created',
+      aggregateId: randomUUID(),
+      projection: { conversationId: randomUUID() },
+    };
+    await gateway.deliver({ ...event, workspaceId: randomUUID() });
+    await gateway.deliver({ ...event, scopeKind: 'company', agencyClientId, companyContextId });
+    expect(own.emit).not.toHaveBeenCalled();
+    await gateway.deliver(event);
+    expect(own.emit).toHaveBeenCalledTimes(1);
+    expect(external.emit).not.toHaveBeenCalled();
+
+    resolveSelfContext.mockResolvedValue(null);
+    await gateway.deliver(event);
+    expect(own.emit).toHaveBeenCalledTimes(1);
   });
 });

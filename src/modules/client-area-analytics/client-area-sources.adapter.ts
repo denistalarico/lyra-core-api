@@ -505,8 +505,11 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
       modules: ['leadflow_appointments'],
       read: async (input) => ({
         items: (
-          await this.agenda.listAppointments(
+          await this.agenda.listOverviewAppointments(
             analyticsDomainContext(input, 'leadflow'),
+            (input.context?.accountRole ?? input.context?.role) === 'client_owner' ||
+              input.context?.role === 'client_admin' ||
+              input.context?.memberAccess?.leadflow_appointments?.level === 'manager',
           )
         )
           .filter(

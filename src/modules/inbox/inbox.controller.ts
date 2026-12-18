@@ -434,6 +434,19 @@ export class InboxController {
     return this.ownershipService.transition(ctx, id, 'close', body.reason);
   }
 
+  @ClientAreaExposed('leadflow_inbox')
+  @Post('conversations/:id/reopen')
+  @RequireAnyPermission(
+    'leadflow.inbox.conversation.close.assigned',
+    'leadflow.inbox.conversation.close.client',
+  )
+  reopen(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id') id: string,
+  ) {
+    return this.ownershipService.transition(ctx, id, 'reopen');
+  }
+
   @Get('conversations/:id/agent-decisions')
   @RequireAnyPermission(
     'leadflow.inbox.conversation.view.assigned',

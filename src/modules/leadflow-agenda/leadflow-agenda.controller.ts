@@ -74,6 +74,15 @@ export class LeadFlowAgendaController {
     return this.agendaService.listAppointments(context);
   }
 
+  @Get('overview/appointments')
+  @RequireAnyPermission(
+    'leadflow.appointments.item.view.assigned',
+    'leadflow.appointments.item.view.client',
+  )
+  listOverviewAppointments(@RequestContextData() context: RequestContext) {
+    return this.agendaService.listOverviewAppointments(context);
+  }
+
   @ClientAreaExposed('leadflow_appointments')
   @Get('appointments/:id')
   @RequireAnyPermission(

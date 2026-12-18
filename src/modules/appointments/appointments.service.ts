@@ -39,6 +39,7 @@ export type ScheduledItemsFilters = {
   status?: string;
   priority?: string;
   assignedUserId?: string;
+  relatedUserId?: string;
   contactId?: string;
   sourceChannel?: string;
 };
@@ -98,8 +99,20 @@ export class AppointmentsService {
       where.sourceChannel = filters.sourceChannel;
     }
 
+    const scoped = { ...where, ...this.companyScopeWhere(ctx) };
+    const relatedUserId = filters.relatedUserId;
+    const visibility = relatedUserId
+      ? [
+          { ...scoped, ownerUserId: relatedUserId },
+          { ...scoped, createdByUserId: relatedUserId },
+          ...(!filters.assignedUserId || filters.assignedUserId === relatedUserId
+            ? [{ ...scoped, assignedUserId: relatedUserId }]
+            : []),
+        ]
+      : scoped;
+
     return this.scheduledItemsRepository.find({
-      where: { ...where, ...this.companyScopeWhere(ctx) },
+      where: visibility,
       order: {
         startAt: 'ASC',
         dueAt: 'ASC',
