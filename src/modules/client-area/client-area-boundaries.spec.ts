@@ -54,8 +54,8 @@ describe('CA7 production route boundaries and Agency preservation', () => {
       'utf8',
     );
     expect(digest(source.slice(source.indexOf('  async assertScope(')))).toBe(
-      // Re-baselined 2026-11 (Settings > Users: module levels / Manager scope).
-      'e41cb31749418835a680059dc58967ac09dbc2335fc953fe6106851653762950',
+      // 5e5371c allows assigned readers to use the actor-scoped appointment overview.
+      '4da00977fa098261d0a50156dc7d5516cf6b2e3c336740a6dc7ae4285ea312f9',
     );
   });
   it('projects only real, non-dangerous keys and no workspace configuration or automations', () => {
@@ -224,6 +224,7 @@ describe('CA7 production route boundaries and Agency preservation', () => {
        "inbox/inbox.controller.ts:patchConversation",
        "inbox/inbox.controller.ts:pauseAi",
        "inbox/inbox.controller.ts:reactToMessage",
+       "inbox/inbox.controller.ts:reopen",
        "inbox/inbox.controller.ts:requestHandoff",
        "inbox/inbox.controller.ts:returnAi",
        "inbox/inbox.controller.ts:toggleConversationFavorite",

@@ -6,6 +6,7 @@ import { ClientAreaBridgeRegistry } from '../../common/client-area-bridge/client
 import { ClientAreaModule } from '../client-area/client-area.module';
 import { ClientAreaSessionService } from '../client-area/services/client-area-session.service';
 import { ClientAreaAuthorizationService } from '../client-area/services/client-area-authorization.service';
+import { ClientAreaSelfAccessService } from '../client-area/services/client-area-self-access.service';
 import type { ClientAreaContext } from '../client-area/client-area.types';
 import { InboxModule } from '../inbox/inbox.module';
 import { InboxRealtimeEventBusService } from '../inbox/realtime/inbox-realtime-event-bus.service';
@@ -36,8 +37,13 @@ class FixtureDatabase {}
   providers: [
     { provide: ClientAreaSessionService, useValue: {} },
     { provide: ClientAreaAuthorizationService, useValue: {} },
+    { provide: ClientAreaSelfAccessService, useValue: {} },
   ],
-  exports: [ClientAreaSessionService, ClientAreaAuthorizationService],
+  exports: [
+    ClientAreaSessionService,
+    ClientAreaAuthorizationService,
+    ClientAreaSelfAccessService,
+  ],
 })
 class FixtureClientAuth {}
 @Module({
