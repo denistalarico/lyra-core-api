@@ -4,14 +4,14 @@ import {
   Entity,
   Index,
   PrimaryGeneratedColumn,
-  Unique,
   UpdateDateColumn,
 } from 'typeorm';
 
 export type ContactListVisibility = 'private' | 'workspace';
 
 @Entity('contact_lists')
-@Unique('uq_contact_lists_workspace_name', ['workspaceId', 'name'])
+// Name uniqueness (workspace + parent + name) is the SQL index
+// uq_contact_lists_workspace_parent_name (migration 1807200000000).
 @Index('idx_contact_lists_tenant_workspace', ['tenantId', 'workspaceId'])
 @Index('idx_contact_lists_source_product', ['workspaceId', 'sourceProduct'])
 export class ContactListEntity {

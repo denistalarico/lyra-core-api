@@ -6,6 +6,11 @@ import { ContactListEntity } from '../../contacts/entities/contact-list.entity';
 import { ContactListMemberEntity } from '../../contacts/entities/contact-list-member.entity';
 import { ContactMethodEntity } from '../../contacts/entities/contact-method.entity';
 import { LeadFlowContactCompanyEntity } from '../../contacts/entities/leadflow-contact-company.entity';
+import {
+  ensureCompanyFormList,
+  ensureCompanyFormsFolder,
+  ensureCompanyRootList,
+} from '../../contacts/leadflow-company-lists';
 import { phoneMatchVariants } from '../form-submission.normalizer';
 import type { NormalizedLead } from '../forms.types';
 
@@ -82,7 +87,7 @@ export class FormLeadContactResolver {
   async create(
     scope: FormContactScope,
     lead: NormalizedLead,
-    input: { formName: string; ownerUserId: string | null },
+    input: { formId: string; formName: string; ownerUserId: string | null },
   ): Promise<string> {
     const name = lead.name ?? lead.email ?? lead.phone ?? 'Lead de formulário';
     const [firstName, ...rest] = name.split(/\s+/).filter(Boolean);
@@ -137,35 +142,48 @@ export class FormLeadContactResolver {
       return contact.id;
     });
 
-    await this.addToLists(scope, contactId);
+    await this.linkToForm(scope, contactId, {
+      id: input.formId,
+      name: input.formName,
+    });
     return contactId;
   }
 
   /**
-   * "Forms" system list (the separate folder in Contacts) and, for a
-   * client company, the LeadFlow company sublist when it already exists — the
-   * LeadFlow contacts screen creates it with the company's real name, so this
-   * never invents one.
+   * Files the contact in the lists a form feeds. Agency forms: the "Forms"
+   * system list. Client company forms: also the company's own tree — its
+   * "Forms" folder gets one list per form (created here when missing), plus
+   * the company's main folder and the "LeadFlow" parent. Idempotent, so a
+   * lead that matches an existing contact is filed too.
    */
-  private async addToLists(scope: FormContactScope, contactId: string) {
+  async linkToForm(
+    scope: FormContactScope,
+    contactId: string,
+    form: { id: string; name: string },
+  ) {
     const manager = this.dataSource.manager;
     const formsList = await this.ensureFormsList(manager, scope);
     const listIds = [formsList.id];
     if (scope.companyContextId) {
-      const companyList = await manager
-        .getRepository(ContactListEntity)
-        .findOne({
-          where: {
-            tenantId: scope.tenantId,
-            workspaceId: scope.workspaceId,
-            sourceProduct: 'leadflow',
-            sourceContext: `company:${scope.companyContextId}`,
-          },
-        });
-      if (companyList) {
-        listIds.push(companyList.id);
-        if (companyList.parentListId) listIds.push(companyList.parentListId);
-      }
+      const company = {
+        tenantId: scope.tenantId,
+        workspaceId: scope.workspaceId,
+        companyContextId: scope.companyContextId,
+      };
+      const root = await ensureCompanyRootList(manager, company);
+      const formsFolder = await ensureCompanyFormsFolder(
+        manager,
+        company,
+        root,
+      );
+      const formList = await ensureCompanyFormList(
+        manager,
+        company,
+        formsFolder,
+        form,
+      );
+      listIds.push(formList.id, root.id);
+      if (root.parentListId) listIds.push(root.parentListId);
     }
     const members = manager.getRepository(ContactListMemberEntity);
     for (const listId of listIds) {

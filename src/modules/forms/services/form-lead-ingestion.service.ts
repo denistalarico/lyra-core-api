@@ -202,12 +202,22 @@ export class FormLeadIngestionService {
       let contactId = submission.contactId;
       if (!contactId) {
         contactId = await this.contacts.findExisting(scope, normalized.lead);
-        if (contactId) outcome.contactAction = 'matched';
-        else if (
+        if (contactId) {
+          outcome.contactAction = 'matched';
+          // The lead also belongs in this form's list (best effort: never blocks the opportunity).
+          await this.contacts
+            .linkToForm(scope, contactId, { id: form.id, name: form.name })
+            .catch((error: unknown) =>
+              this.logger.warn(
+                `Form ${form.id}: could not file matched contact: ${(error as Error).message}`,
+              ),
+            );
+        } else if (
           form.destination.createContact &&
           FormLeadContactResolver.hasEnoughData(normalized.lead)
         ) {
           contactId = await this.contacts.create(scope, normalized.lead, {
+            formId: form.id,
             formName: form.name,
             ownerUserId: form.destination.ownerUserId,
           });

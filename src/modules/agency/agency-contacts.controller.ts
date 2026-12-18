@@ -35,6 +35,7 @@ import {
   AgencyContactCompanyLookupDto,
   AgencyContactPostalLookupDto,
 } from './dto/agency-contact-lookup.dto';
+import { AddContactListMemberDto } from '../contacts/dto/add-contact-list-member.dto';
 import { CreateContactListDto } from '../contacts/dto/create-contact-list.dto';
 import { PatchContactListDto } from '../contacts/dto/patch-contact-list.dto';
 import { CreateContactDto } from '../contacts/dto/create-contact.dto';
@@ -271,6 +272,91 @@ export class AgencyContactsController {
   getLeadFlowCompanyContactList(@RequestContextData() ctx: RequestContext) {
     this.requireLeadFlowCompany(ctx);
     return this.agencyContactsService.getLeadFlowClientList(ctx);
+  }
+
+  // 2026-12-18: the company's folder tree. Reads follow the contacts view;
+  // every write is Manager and up (`shared.contacts.lists.manage.manager`).
+  @Get('leadflow/company-lists')
+  @ClientAreaExposed('leadflow_crm')
+  @RequireProductEntitlement('leadflow')
+  @RequireAnyPermission(...CONTACT_VIEW_PERMISSIONS)
+  listLeadFlowCompanyLists(@RequestContextData() ctx: RequestContext) {
+    return this.agencyContactsService.listLeadFlowCompanyLists(ctx);
+  }
+
+  @Post('leadflow/company-lists')
+  @ClientAreaExposed('leadflow_crm')
+  @RequireProductEntitlement('leadflow')
+  @RequirePermission('shared.contacts.lists.manage.manager')
+  createLeadFlowCompanyList(
+    @RequestContextData() ctx: RequestContext,
+    @Body() dto: CreateContactListDto,
+  ) {
+    return this.agencyContactsService.createLeadFlowCompanyList(ctx, dto);
+  }
+
+  @Patch('leadflow/company-lists/:listId')
+  @ClientAreaExposed('leadflow_crm')
+  @RequireProductEntitlement('leadflow')
+  @RequirePermission('shared.contacts.lists.manage.manager')
+  patchLeadFlowCompanyList(
+    @RequestContextData() ctx: RequestContext,
+    @Param('listId') listId: string,
+    @Body() dto: PatchContactListDto,
+  ) {
+    return this.agencyContactsService.patchLeadFlowCompanyList(
+      ctx,
+      listId,
+      dto,
+    );
+  }
+
+  @Delete('leadflow/company-lists/:listId')
+  @ClientAreaExposed('leadflow_crm')
+  @RequireProductEntitlement('leadflow')
+  @RequirePermission('shared.contacts.lists.manage.manager')
+  deleteLeadFlowCompanyList(
+    @RequestContextData() ctx: RequestContext,
+    @Param('listId') listId: string,
+    @Query() query: DeleteAgencyContactListQuery,
+  ) {
+    return this.agencyContactsService.deleteLeadFlowCompanyList(
+      ctx,
+      listId,
+      query,
+    );
+  }
+
+  @Post('leadflow/company-lists/:listId/members')
+  @ClientAreaExposed('leadflow_crm')
+  @RequireProductEntitlement('leadflow')
+  @RequirePermission('shared.contacts.lists.manage.manager')
+  addLeadFlowCompanyListMember(
+    @RequestContextData() ctx: RequestContext,
+    @Param('listId') listId: string,
+    @Body() dto: AddContactListMemberDto,
+  ) {
+    return this.agencyContactsService.addLeadFlowCompanyListMember(
+      ctx,
+      listId,
+      dto.contactId,
+    );
+  }
+
+  @Delete('leadflow/company-lists/:listId/members/:contactId')
+  @ClientAreaExposed('leadflow_crm')
+  @RequireProductEntitlement('leadflow')
+  @RequirePermission('shared.contacts.lists.manage.manager')
+  removeLeadFlowCompanyListMember(
+    @RequestContextData() ctx: RequestContext,
+    @Param('listId') listId: string,
+    @Param('contactId') contactId: string,
+  ) {
+    return this.agencyContactsService.removeLeadFlowCompanyListMember(
+      ctx,
+      listId,
+      contactId,
+    );
   }
 
   @Post('leadflow')

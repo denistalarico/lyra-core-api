@@ -10,6 +10,7 @@ import {
   DataSource,
   type EntityManager,
   In,
+  IsNull,
   QueryFailedError,
   Repository,
 } from 'typeorm';
@@ -21,6 +22,15 @@ import {
   leadFlowContactCompany,
 } from '../contacts/leadflow-contact-company-scope';
 import { ContactListEntity } from '../contacts/entities/contact-list.entity';
+import {
+  belongsToCompany,
+  canHoldCompanyFolders,
+  companyFolderContext,
+  ensureCompanyRootList,
+  isUniqueViolation,
+  loadCompanyLists,
+  syncCompanyListTree,
+} from '../contacts/leadflow-company-lists';
 import { ContactListMemberEntity } from '../contacts/entities/contact-list-member.entity';
 import { CreateContactListDto } from '../contacts/dto/create-contact-list.dto';
 import { PatchContactListDto } from '../contacts/dto/patch-contact-list.dto';
@@ -529,11 +539,13 @@ export class AgencyContactsService {
   private async ensureLeadFlowSystemList(ctx: RequestContext) {
     const workspaceId = this.requireWorkspaceId(ctx);
 
+    // Names are unique per parent now, so only the root list is the system one.
     const existing = await this.listsRepo.findOne({
       where: {
         tenantId: ctx.tenantId,
         workspaceId,
         name: 'LeadFlow',
+        parentListId: IsNull(),
       },
     });
 
@@ -593,7 +605,12 @@ export class AgencyContactsService {
       return await this.listsRepo.save(leadFlowList);
     } catch (error) {
       const raced = await this.listsRepo.findOne({
-        where: { tenantId: ctx.tenantId, workspaceId, name: 'LeadFlow' },
+        where: {
+          tenantId: ctx.tenantId,
+          workspaceId,
+          name: 'LeadFlow',
+          parentListId: IsNull(),
+        },
       });
       if (raced) return raced;
       throw error;
@@ -707,6 +724,234 @@ export class AgencyContactsService {
     }
 
     return this.ensureLeadFlowSystemList(ctx);
+  }
+
+  // ---- LeadFlow company folders (2026-12-18) ----
+  // The client's own list is its "main" folder: it can create folders inside
+  // it, never outside. "Forms" and the per-form lists are protected.
+
+  private companyListScope(ctx: RequestContext) {
+    const company = leadFlowContactCompany(ctx);
+    if (!company) throw new BadRequestException('Company context is required.');
+    return company;
+  }
+
+  private async findCompanyListOrFail(
+    scope: { tenantId: string; workspaceId: string; companyContextId: string },
+    listId: string,
+  ) {
+    const list = await this.listsRepo.findOne({
+      where: {
+        id: listId,
+        tenantId: scope.tenantId,
+        workspaceId: scope.workspaceId,
+      },
+    });
+    // A list of another company is indistinguishable from a missing one.
+    if (!list || !belongsToCompany(list, scope.companyContextId))
+      throw new NotFoundException('Lista não encontrada.');
+    return list;
+  }
+
+  private async requireCompanyFolder(
+    scope: { tenantId: string; workspaceId: string; companyContextId: string },
+    listId: string,
+  ) {
+    const list = await this.findCompanyListOrFail(scope, listId);
+    if (list.sourceContext !== companyFolderContext(scope.companyContextId))
+      throw new BadRequestException(
+        'Esta lista é protegida e não pode ser alterada.',
+      );
+    return list;
+  }
+
+  private async saveCompanyList(list: ContactListEntity) {
+    try {
+      return await this.listsRepo.save(list);
+    } catch (error) {
+      if (isUniqueViolation(error))
+        throw new ConflictException(
+          'Já existe uma pasta com este nome neste nível.',
+        );
+      throw error;
+    }
+  }
+
+  /** Root + Forms + one list per form (created on first read) + free folders. */
+  async listLeadFlowCompanyLists(ctx: RequestContext) {
+    const scope = this.companyListScope(ctx);
+    const manager = this.listsRepo.manager;
+    await syncCompanyListTree(manager, scope, {
+      name: ctx.managedContext?.companyName,
+      createdByUserId: ctx.userId ?? null,
+    });
+    return loadCompanyLists(manager, scope);
+  }
+
+  async createLeadFlowCompanyList(
+    ctx: RequestContext,
+    dto: CreateContactListDto,
+  ) {
+    const scope = this.companyListScope(ctx);
+    const root = await ensureCompanyRootList(this.listsRepo.manager, scope, {
+      name: ctx.managedContext?.companyName,
+      createdByUserId: ctx.userId ?? null,
+    });
+    const parent = dto.parentListId
+      ? await this.findCompanyListOrFail(scope, dto.parentListId)
+      : root;
+    if (!canHoldCompanyFolders(parent, scope.companyContextId))
+      throw new BadRequestException(
+        'Novas pastas só podem ser criadas dentro da pasta da empresa ou de pastas próprias.',
+      );
+    return this.saveCompanyList(
+      this.listsRepo.create({
+        tenantId: scope.tenantId,
+        workspaceId: scope.workspaceId,
+        name: dto.name.trim(),
+        description: dto.description?.trim() || null,
+        color: dto.color ?? '#2563EB',
+        parentListId: parent.id,
+        visibility: 'workspace',
+        isSystem: false,
+        isProtected: false,
+        sourceProduct: 'leadflow',
+        sourceContext: companyFolderContext(scope.companyContextId),
+        createdByUserId: ctx.userId ?? null,
+      }),
+    );
+  }
+
+  async patchLeadFlowCompanyList(
+    ctx: RequestContext,
+    listId: string,
+    dto: PatchContactListDto,
+  ) {
+    const scope = this.companyListScope(ctx);
+    const list = await this.requireCompanyFolder(scope, listId);
+    if (dto.name !== undefined) list.name = dto.name.trim();
+    if (dto.description !== undefined)
+      list.description = dto.description?.trim() || null;
+    if (dto.color !== undefined) list.color = dto.color;
+    if (dto.parentListId !== undefined) {
+      const all = await loadCompanyLists(this.listsRepo.manager, scope);
+      const byId = new Map(all.map((item) => [item.id, item]));
+      const parent = dto.parentListId
+        ? await this.findCompanyListOrFail(scope, dto.parentListId)
+        : all.find(
+            (item) =>
+              item.sourceContext === `company:${scope.companyContextId}`,
+          );
+      if (!parent || !canHoldCompanyFolders(parent, scope.companyContextId))
+        throw new BadRequestException(
+          'Pastas só podem ficar dentro da pasta da empresa ou de pastas próprias.',
+        );
+      // A folder cannot move into itself or into one of its own subfolders.
+      for (
+        let node: ContactListEntity | undefined = parent;
+        node;
+        node = node.parentListId ? byId.get(node.parentListId) : undefined
+      )
+        if (node.id === list.id)
+          throw new BadRequestException(
+            'Uma pasta não pode ser movida para dentro dela mesma.',
+          );
+      list.parentListId = parent.id;
+    }
+    return this.saveCompanyList(list);
+  }
+
+  async deleteLeadFlowCompanyList(
+    ctx: RequestContext,
+    listId: string,
+    options: DeleteListOptions = {},
+  ) {
+    const scope = this.companyListScope(ctx);
+    const list = await this.requireCompanyFolder(scope, listId);
+    const target =
+      options.contactAction === 'move'
+        ? options.targetListId
+          ? await this.findCompanyListOrFail(scope, options.targetListId)
+          : null
+        : null;
+    if (options.contactAction === 'move') {
+      if (!target) throw new BadRequestException('Target list is required.');
+      if (
+        target.id === list.id ||
+        !canHoldCompanyFolders(target, scope.companyContextId)
+      )
+        throw new BadRequestException('Target list must be different.');
+    }
+    await this.listsRepo.manager.transaction(async (manager) => {
+      const members = manager.getRepository(ContactListMemberEntity);
+      const where = {
+        tenantId: scope.tenantId,
+        workspaceId: scope.workspaceId,
+      };
+      if (target) {
+        const rows = await members.find({
+          where: { ...where, listId: list.id },
+        });
+        for (const row of rows) {
+          const exists = await members.findOne({
+            where: { ...where, listId: target.id, contactId: row.contactId },
+          });
+          if (!exists)
+            await members.save(
+              members.create({
+                ...where,
+                listId: target.id,
+                contactId: row.contactId,
+                addedByUserId: ctx.userId ?? null,
+              }),
+            );
+        }
+      }
+      await members.delete({ ...where, listId: list.id });
+      // Subfolders go up one level instead of leaving the company tree.
+      await manager
+        .getRepository(ContactListEntity)
+        .update(
+          { ...where, parentListId: list.id },
+          { parentListId: list.parentListId },
+        );
+      await manager
+        .getRepository(ContactListEntity)
+        .delete({ ...where, id: list.id });
+    });
+    return { deleted: true };
+  }
+
+  async addLeadFlowCompanyListMember(
+    ctx: RequestContext,
+    listId: string,
+    contactId: string,
+  ) {
+    const scope = this.companyListScope(ctx);
+    const list = await this.findCompanyListOrFail(scope, listId);
+    // Forms lists are filled by the forms, never by hand.
+    if (!canHoldCompanyFolders(list, scope.companyContextId))
+      throw new BadRequestException('Esta lista é preenchida automaticamente.');
+    await assertLeadFlowContactCompany(this.listsRepo.manager, ctx, contactId);
+    await this.ensureListMembership(ctx, list.id, contactId);
+    return { added: true };
+  }
+
+  async removeLeadFlowCompanyListMember(
+    ctx: RequestContext,
+    listId: string,
+    contactId: string,
+  ) {
+    const scope = this.companyListScope(ctx);
+    const list = await this.requireCompanyFolder(scope, listId);
+    await assertLeadFlowContactCompany(this.listsRepo.manager, ctx, contactId);
+    await this.listMembersRepo.delete({
+      tenantId: scope.tenantId,
+      workspaceId: scope.workspaceId,
+      listId: list.id,
+      contactId,
+    });
+    return { deleted: true };
   }
 
   private async ensureListMembership(

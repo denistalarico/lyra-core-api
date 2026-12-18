@@ -136,11 +136,17 @@ describe('CA7 production route boundaries and Agency preservation', () => {
     // LeadFlow settings bridge; its scope matrix is pinned by the bridge spec.
     expect(exposed.sort()).toMatchInlineSnapshot(`
      [
+       "agency/agency-contacts.controller.ts:addLeadFlowCompanyListMember",
        "agency/agency-contacts.controller.ts:createLeadFlowCompanyContact",
+       "agency/agency-contacts.controller.ts:createLeadFlowCompanyList",
+       "agency/agency-contacts.controller.ts:deleteLeadFlowCompanyList",
        "agency/agency-contacts.controller.ts:getLeadFlowCompanyContact",
        "agency/agency-contacts.controller.ts:getLeadFlowCompanyContactList",
        "agency/agency-contacts.controller.ts:listLeadFlowCompanyContacts",
+       "agency/agency-contacts.controller.ts:listLeadFlowCompanyLists",
        "agency/agency-contacts.controller.ts:patchLeadFlowCompanyContact",
+       "agency/agency-contacts.controller.ts:patchLeadFlowCompanyList",
+       "agency/agency-contacts.controller.ts:removeLeadFlowCompanyListMember",
        "analytics-overview/analytics-overview-header.controller.ts:get",
        "brand-kit/brand-kit.controller.ts:getAssetContent",
        "brand-kit/brand-kit.controller.ts:getBrandKit",

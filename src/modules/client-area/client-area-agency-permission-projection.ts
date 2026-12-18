@@ -78,6 +78,12 @@ function projectLeadFlowPermissions(
       grant('shared.contacts.update.client', ['PATCH'], own),
       ...(level === 'manager'
         ? [
+            // Company folders: the Manager organizes them, no other level does.
+            grant('shared.contacts.lists.manage.manager', [
+              'POST',
+              'PATCH',
+              'DELETE',
+            ]),
             grant('leadflow.crm.pipeline.manage.admin', ['POST', 'PATCH']),
             grant('leadflow.crm.stage.manage.manager_or_admin', [
               'POST',

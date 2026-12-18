@@ -117,6 +117,8 @@ const RAW_PERMISSIONS: RawPermission[] = [
   ['shared.contacts.create', ALL_ROLES],
   ['shared.contacts.update.assigned', ALL_ROLES],
   ['shared.contacts.update.client', MANAGER_UP],
+  // LeadFlow company folders (create/rename/delete, add contacts): Manager and up.
+  ['shared.contacts.lists.manage.manager', MANAGER_UP],
   ['shared.contacts.import.admin', ADMIN_UP],
   ['shared.contacts.export.admin', ADMIN_UP, true],
   ['shared.contacts.merge.admin', ADMIN_UP, true],

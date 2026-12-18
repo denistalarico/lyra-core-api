@@ -109,6 +109,7 @@ function setup() {
   const contacts = {
     findExisting: jest.fn().mockResolvedValue(null),
     create: jest.fn().mockResolvedValue('contact-new'),
+    linkToForm: jest.fn().mockResolvedValue(undefined),
   };
   const crm = {
     createOpportunity: jest.fn().mockResolvedValue({ id: 'crm-opp' }),
@@ -155,7 +156,7 @@ describe('FormLeadIngestionService', () => {
         companyContextId: null,
       },
       expect.objectContaining({ email: 'maria@x.com' }),
-      { formName: 'Contato LP', ownerUserId: null },
+      { formId: 'form-1', formName: 'Contato LP', ownerUserId: null },
     );
     const [salesCtx, salesDto] = sales.createQuickOpportunity.mock.calls[0] as [
       unknown,
@@ -200,6 +201,12 @@ describe('FormLeadIngestionService', () => {
     const result = await service.process(form, makeSubmission());
 
     expect(contacts.create).not.toHaveBeenCalled();
+    // A matched contact is filed in the form's list too.
+    expect(contacts.linkToForm).toHaveBeenCalledWith(
+      expect.objectContaining({ companyContextId: COMPANY }),
+      'contact-old',
+      expect.objectContaining({ id: 'form-1' }),
+    );
     const [ctx, dto, options] = crm.createOpportunity.mock.calls[0] as [
       RequestContext,
       Record<string, unknown>,

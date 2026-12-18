@@ -159,6 +159,34 @@ add(
   `${contacts}/company-contacts/:contactId`,
 );
 add('leadflow_crm', 'contact-list', 'GET', `${contacts}/company-list`);
+// 2026-12-18: the company's folder tree (root, Forms and free folders). The Bridge
+// proves `:listId` and `parentListId` belong to the company; writes are Manager-only.
+add('leadflow_crm', 'contact-list', 'GET', `${contacts}/company-lists`);
+add('leadflow_crm', 'contact-list', 'POST', `${contacts}/company-lists`);
+add(
+  'leadflow_crm',
+  'contact-list',
+  'PATCH',
+  `${contacts}/company-lists/:listId`,
+);
+add(
+  'leadflow_crm',
+  'contact-list',
+  'DELETE',
+  `${contacts}/company-lists/:listId`,
+);
+add(
+  'leadflow_crm',
+  'contact-list',
+  'POST',
+  `${contacts}/company-lists/:listId/members`,
+);
+add(
+  'leadflow_crm',
+  'contact-list',
+  'DELETE',
+  `${contacts}/company-lists/:listId/members/:contactId`,
+);
 const agenda = (kind: LeadFlowClientKind, method: string, path: string) =>
   add('leadflow_appointments', kind, method, `/leadflow/agenda/v1${path}`);
 agenda('agenda', 'GET', '/items');
