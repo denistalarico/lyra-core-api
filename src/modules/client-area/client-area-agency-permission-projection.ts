@@ -23,6 +23,7 @@ const writes = ['POST', 'PATCH', 'PUT', 'DELETE'];
 function projectLeadFlowPermissions(
   module: ClientAreaModuleKey,
   level: ClientAreaAccessLevel,
+  accountRole?: ClientAreaAccountRole,
 ): readonly ClientAreaAgencyGrant[] {
   // 2026-12-03: module settings (Inbox settings and follow-up templates, CRM
   // pipelines and stages, agenda settings) belong to the module's Manager
@@ -135,6 +136,14 @@ function projectLeadFlowPermissions(
           // OR3: listing the room proposals (`GET room/actions`) is part of
           // acting on them, as in the Agency; no other exposed GET uses it.
           grant('leadflow.agents.agent.configure.admin', read),
+          ...(accountRole === 'client_owner'
+            ? [
+                grant('leadflow.agents.runtime.preview.admin', [
+                  ...read,
+                  'POST',
+                ]),
+              ]
+            : []),
           // CA11.1: only the exposed binding route carries this key; the scope adapter
           // requires an explicit company channel and agent (never the workspace sweep).
           grant('leadflow.channels.channel.update.admin', ['POST']),
@@ -282,7 +291,7 @@ export function projectAgencyPermissions(
   if (module === 'analytics')
     return level === 'viewer' ? [] : projectAnalyticsPermissions();
   if (module.startsWith('leadflow_'))
-    return projectLeadFlowPermissions(module, level);
+    return projectLeadFlowPermissions(module, level, accountRole);
   if (module !== 'agency_projects')
     return projectSocialPermissions(module, level, accountRole);
   const reads = [

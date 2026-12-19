@@ -34,6 +34,7 @@ import {
   type AgentAttendance,
 } from '../catalog/agent-attendance.catalog';
 import { newAgentAttendanceFlow } from '../catalog/attendance-flow.default';
+import { verifyAttendanceFlow } from '../catalog/attendance-flow.verify';
 import {
   ATTENDANCE_REVIEW_METADATA_KEY,
   attendanceTextHash,
@@ -1074,6 +1075,44 @@ export class LeadFlowAgentService {
       throw new BadRequestException(
         'Desarquive o agente antes de ativar, pausar ou publicar.',
       );
+    }
+
+    if (
+      status === LeadFlowAgentStatus.Active &&
+      options.reasonCode !== 'agent_pause_expired'
+    ) {
+      const attendance = agent.behaviorConfig.attendance;
+      if (
+        attendance &&
+        typeof attendance === 'object' &&
+        !Array.isArray(attendance) &&
+        attendance.mode === 'flow'
+      ) {
+        let flow: AgentAttendance['flow'];
+        try {
+          flow = normalizeAgentAttendance(attendance)?.flow;
+        } catch (error) {
+          if (!(error instanceof AgentAttendanceInvalidError)) throw error;
+          throw new BadRequestException(
+            'Corrija o fluxo salvo antes de ativar o agente.',
+          );
+        }
+        if (!flow) {
+          throw new BadRequestException(
+            'Adicione um fluxo antes de ativar o agente.',
+          );
+        }
+        const businessMode = active.isCustomBusinessMode
+          ? null
+          : active.businessModeKey;
+        const verification = verifyAttendanceFlow(flow, businessMode);
+        if (!verification.ok) {
+          throw new BadRequestException({
+            message: verification.errors.map(({ message }) => message),
+            code: 'attendance_flow_invalid',
+          });
+        }
+      }
     }
 
     agent.status = status;

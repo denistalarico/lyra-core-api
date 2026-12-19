@@ -219,6 +219,10 @@ agent('preset', 'GET', '/presets');
 agent('catalog', 'GET', '/attendance/step-catalog');
 agent('agent', 'POST', '/provision');
 agent('agent', 'PATCH', '/:id');
+agent('agent', 'GET', '/:id/flow-test');
+agent('agent', 'POST', '/:id/flow-test/message');
+agent('agent', 'POST', '/:id/flow-test/paths');
+agent('agent', 'GET', '/:id/flow-test/paths/:runId');
 for (const action of ['activate', 'pause', 'publish', 'archive', 'unarchive'])
   agent('agent', 'POST', `/:id/${action}`);
 // CA11.1: the agent page binds a company channel to an explicit agent (or clears it).

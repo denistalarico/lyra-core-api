@@ -130,6 +130,53 @@ const ctx = {
 } as never;
 
 describe('LeadFlowAgentService automatic publishing', () => {
+  it('rejects an invalid active flow before changing status or publishing', async () => {
+    const { service, agent, versions } = buildService(
+      buildAgent({
+        status: LeadFlowAgentStatus.Draft,
+        behaviorConfig: {
+          attendance: {
+            mode: 'flow',
+            flow: {
+              version: 1,
+              entryNodeId: 'start',
+              nodes: [{ id: 'start', type: 'greeting', title: 'Olá' }],
+            },
+          },
+        },
+      }),
+    );
+
+    await expect(service.activate(ctx, agent.id)).rejects.toMatchObject({
+      response: { code: 'attendance_flow_invalid' },
+    });
+    expect(agent.status).toBe(LeadFlowAgentStatus.Draft);
+    expect(versions).toHaveLength(0);
+  });
+
+  it('activates a flow whose only issue is a warning', async () => {
+    const { service, agent, versions } = buildService(
+      buildAgent({
+        status: LeadFlowAgentStatus.Draft,
+        behaviorConfig: {
+          attendance: {
+            mode: 'flow',
+            flow: {
+              version: 1,
+              entryNodeId: 'end',
+              nodes: [{ id: 'end', type: 'handoff', title: 'Transferir' }],
+            },
+          },
+        },
+      }),
+    );
+
+    await expect(service.activate(ctx, agent.id)).resolves.toMatchObject({
+      status: LeadFlowAgentStatus.Active,
+    });
+    expect(versions).toHaveLength(1);
+  });
+
   it('publishes when an agent is activated, without a separate publish step', async () => {
     const { service, agent, versions } = buildService(
       buildAgent({ status: LeadFlowAgentStatus.Draft }),

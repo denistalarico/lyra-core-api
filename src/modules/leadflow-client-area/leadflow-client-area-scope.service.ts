@@ -123,6 +123,13 @@ const policyFields: Record<string, readonly string[]> = {
   ],
   // OR4: scope never travels in an Orion turn; the selected agent is proved below.
   'POST /orion/turns': ['text', 'surface', 'agentId', 'clientTurnId'],
+  'POST /leadflow/agents/:id/flow-test/message': [
+    'messages',
+    'flowState',
+    'scopeRedirected',
+    'outOfScopeStreak',
+    'inboundScreening',
+  ],
 };
 /** R2 LeadFlow settings routes a company reaches (see `resolveSettings`). */
 const LEADFLOW_SETTINGS_ROUTES = new Set([

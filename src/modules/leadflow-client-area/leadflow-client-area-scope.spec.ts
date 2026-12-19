@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DataSource } from 'typeorm';
 import { ClientAreaBridgeRegistry } from '../../common/client-area-bridge/client-area-bridge.registry';
+import { projectAgencyPermissions } from '../client-area/client-area-agency-permission-projection';
 import type { ClientAreaContext } from '../client-area/client-area.types';
 import { LeadFlowClientAreaScopeService } from './leadflow-client-area-scope.service';
 
@@ -42,6 +43,68 @@ describe('CA11 closed scope adapter', () => {
     service.onModuleInit();
     return { query, registry, service };
   };
+  it.each([
+    ['GET', '/leadflow/agents/:id/flow-test'],
+    ['POST', '/leadflow/agents/:id/flow-test/message'],
+    ['POST', '/leadflow/agents/:id/flow-test/paths'],
+    ['GET', '/leadflow/agents/:id/flow-test/paths/:runId'],
+  ])(
+    'restricts %s %s to the company Owner and the company agent',
+    async (method, routePath) => {
+      const { service, query } = setup();
+      const key = 'leadflow.agents.runtime.preview.admin';
+      const owner = {
+        ...context,
+        accountRole: 'client_owner',
+        memberAccess: {
+          leadflow_agents: { available: true, level: 'manager' },
+        },
+      } as ClientAreaContext;
+      const request = { method, routePath, params: { id } };
+      expect(
+        projectAgencyPermissions('leadflow_agents', 'manager', 'client_owner'),
+      ).toContainEqual(
+        expect.objectContaining({
+          key,
+          methods: expect.arrayContaining([method]),
+        }),
+      );
+      expect(
+        projectAgencyPermissions('leadflow_agents', 'manager', 'client_member'),
+      ).not.toContainEqual(expect.objectContaining({ key }));
+      await expect(
+        service.resolve('leadflow_agents', owner, key, request),
+      ).resolves.not.toBeNull();
+      expect(query).toHaveBeenCalledWith(expect.any(String), [
+        tenantId,
+        workspaceId,
+        agencyClientId,
+        companyContextId,
+        id,
+      ]);
+      query.mockResolvedValue([{ ...row, company: randomUUID() }]);
+      await expect(
+        service.resolve('leadflow_agents', owner, key, request),
+      ).resolves.toBeNull();
+    },
+  );
+
+  it('refuses to compile or expose the simulation prompt from the Client Area', async () => {
+    const { service, query } = setup();
+    const request = {
+      method: 'POST',
+      routePath: '/leadflow/agents/:id/flow-test/message',
+      params: { id },
+      body: {
+        messages: [{ from: 'lead', text: 'Quero uma pizza' }],
+        includePrompt: true,
+      },
+    };
+    await expect(
+      service.resolve('leadflow_agents', context, '', request),
+    ).resolves.toBeNull();
+    expect(query).not.toHaveBeenCalled();
+  });
   it('registers all four product resolvers and never resolves unknown/admin/automation routes', async () => {
     const { registry, query } = setup();
     for (const routePath of [

@@ -6,11 +6,14 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { RequestContextData } from '../../common/context/request-context.decorator';
 import type { RequestContext } from '../../common/context/request-context.interface';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { ClientAreaExposed } from '../client-area/client-area.decorators';
+import type { ClientAreaRequest } from '../client-area/client-area.types';
 import { LEADFLOW_AGENTS_PERMISSIONS } from '../leadflow-agents/leadflow-agents.permissions';
 import {
   PermissionsGuard,
@@ -78,6 +81,7 @@ export class InboxAgentSimulationController {
    * "Antes de ativar": the static verification of the saved flow (no model, no
    * cost) and what is left of today's test allowances.
    */
+  @ClientAreaExposed('leadflow_agents')
   @Get(':id/flow-test')
   @RequirePermission(LEADFLOW_AGENTS_PERMISSIONS.runtimePreview)
   flowTestOverview(
@@ -88,18 +92,40 @@ export class InboxAgentSimulationController {
   }
 
   /** One message of the "Testar fluxo" chat: a simulation on the test allowance. */
+  @ClientAreaExposed('leadflow_agents')
   @Post(':id/flow-test/message')
   @HttpCode(200)
   @RequirePermission(LEADFLOW_AGENTS_PERMISSIONS.runtimePreview)
-  flowTestMessage(
+  async flowTestMessage(
     @RequestContextData() ctx: RequestContext,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SimulateAgentDecisionDto,
+    @Req() request: ClientAreaRequest,
   ) {
-    return this.flowTest.message(ctx, id, dto);
+    const result = await this.flowTest.message(ctx, id, dto);
+    if (!request.clientAreaContext || !('decision' in result)) return result;
+    const decision = result.decision;
+    return {
+      flow: result.flow,
+      scope: { redirected: result.scope.redirected },
+      disposition: { outOfScopeStreak: result.disposition.outOfScopeStreak },
+      inboundClassification: {
+        screeningOpen: result.inboundClassification.screeningOpen,
+      },
+      decision: decision && {
+        reply: decision.reply,
+        handoff: decision.handoff,
+        handoff_reason: decision.handoff_reason,
+        agent_summary: decision.agent_summary,
+        flow: decision.flow,
+        close_reason: decision.close_reason,
+      },
+      quota: result.quota,
+    };
   }
 
   /** Starts "testar todos os caminhos"; poll the run for the result. */
+  @ClientAreaExposed('leadflow_agents')
   @Post(':id/flow-test/paths')
   @HttpCode(202)
   @RequirePermission(LEADFLOW_AGENTS_PERMISSIONS.runtimePreview)
@@ -110,6 +136,7 @@ export class InboxAgentSimulationController {
     return this.flowTest.startRun(ctx, id);
   }
 
+  @ClientAreaExposed('leadflow_agents')
   @Get(':id/flow-test/paths/:runId')
   @RequirePermission(LEADFLOW_AGENTS_PERMISSIONS.runtimePreview)
   flowTestRun(
