@@ -163,8 +163,9 @@ describe('InboxAgentSimulationService disposition (§8A.3)', () => {
       [{ from: 'lead', text: REFUSAL }],
       { dispositionMode: 'live' },
     );
+    // Live: the goodbye the model wrote stays; the rest of the decision goes.
     expect(turn.decision).toMatchObject({
-      reply: null,
+      reply: 'Tudo bem, obrigado!',
       follow_text: null,
       close_reason: null,
     });
@@ -175,8 +176,9 @@ describe('InboxAgentSimulationService disposition (§8A.3)', () => {
       closure: 'lost',
       lossReason: 'no_longer_interested',
       wouldClose: true,
-      modelReply: 'Tudo bem, obrigado!',
     });
+    // The reply was kept as written, so there is no separate model reply.
+    expect(turn.disposition).not.toHaveProperty('modelReply');
   });
 
   it('in shadow it only reports what would have closed, and keeps the reply', async () => {
@@ -328,7 +330,10 @@ describe('InboxAgentSimulationService disposition (§8A.3)', () => {
       lossReason: 'out_of_scope',
       wouldClose: true,
     });
-    expect(turn.decision?.reply).toBeNull();
+    // The model's reply is a question ("posso ajudar?"), which is not a
+    // goodbye: the fixed text of the agent's language goes instead.
+    expect(turn.decision?.reply).toMatch(/não faz parte do que oferecemos/);
+    expect(turn.decision?.reply).not.toContain('?');
   });
 
   it('a thank-you after an answer gets no reply, but "ok" to a question does', async () => {

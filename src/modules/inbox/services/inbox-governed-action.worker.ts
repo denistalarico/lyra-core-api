@@ -1,3 +1,4 @@
+import { agentSendBlocked } from '../channels/agent-send-guard';
 import {
   Injectable,
   Logger,
@@ -101,13 +102,20 @@ export class InboxGovernedActionWorker
           tenantId: action.tenantId,
           workspaceId: action.workspaceId,
         });
+      // The goodbye of a conversation the agent itself closed (live close
+      // mode) is the one reply that may leave a closed thread, at the exact
+      // ownership version the close produced.
+      const farewell =
+        action.actionType === 'reply' &&
+        decision?.policyResult?.farewell === true;
       if (
         !decision ||
         !conversation ||
         action.policyOutcome !== 'allowed' ||
-        conversation.ownershipState !== 'ai_active' ||
-        !conversation.aiEnabled ||
-        conversation.ownershipVersion !== action.ownershipVersion
+        agentSendBlocked(conversation, {
+          ownershipVersion: action.ownershipVersion,
+          farewell,
+        })
       ) {
         await this.finish(action, 'stale', 'ownership_or_decision_stale', {});
         return action;
@@ -151,6 +159,7 @@ export class InboxGovernedActionWorker
           decisionId: decision.id,
           policyVersion: action.policyVersion,
           idempotencyKey: action.idempotencyKey,
+          ...(farewell ? { farewell: true } : {}),
         });
         await this.finish(action, 'applied', null, {
           messageId: sent.message.id,

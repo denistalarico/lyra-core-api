@@ -69,17 +69,20 @@ import {
 } from '../runtime/agent-decision-inputs';
 import { resolveFlowState } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { readFormsAddonEnabled } from '../../forms/forms-addon.state';
+import { scopeCompanyContext } from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import { agentPromptProfileFrom } from '../runtime/agent-prompt-profile';
 import {
   applyDispositionOutcome,
   dispositionAudit,
   dispositionLossNote,
   dispositionStopsOutreach,
+  farewellLanguageOf,
   outOfScopeStreakBefore,
   readDispositionState,
   recordDispositionState,
   resolveAgentDisposition,
   resolveDispositionCloseMode,
+  resolveFarewell,
   type DispositionLossReason,
   type DispositionOutcome,
 } from '../runtime/agent-disposition';
@@ -706,9 +709,13 @@ export class InboxAgentRuntimeService {
         typeof canonicalFacts.lead_name?.value === 'string'
           ? canonicalFacts.lead_name.value
           : null;
-      const allowedServices = canonicalStringList(
-        settings?.companyContextPublished?.offers,
+      // The company context as this agent sees it: only the offers it serves.
+      const publishedContext = settings?.companyContextPublished ?? {};
+      const agentContext = scopeCompanyContext(
+        publishedContext,
+        agentProfile.attendance,
       );
+      const allowedServices = canonicalStringList(agentContext.offers);
       const operationalRules = settings
         ? projectLeadFlowOperationalRules(
             await this.dataSource
@@ -826,9 +833,29 @@ export class InboxAgentRuntimeService {
         knownFields: knownFlowFieldsFrom(currentProgress, canonicalFacts),
         agent: agentProfile,
         agentProfileVersion: version?.version ?? 0,
-        companyContext: settings?.companyContextPublished ?? {},
+        companyContext: agentContext,
         companyContextVersion: settings?.companyContextPublishedVersion ?? 0,
-        companyContextHash: settings?.companyContextPublishedHash ?? null,
+        companyContextHash:
+          agentContext === publishedContext
+            ? (settings?.companyContextPublishedHash ?? null)
+            : createHash('sha256')
+                .update(
+                  `${settings?.companyContextPublishedHash ?? ''}\n${JSON.stringify(agentContext.offers)}`,
+                )
+                .digest('hex'),
+        farewellOnClose:
+          resolveDispositionCloseMode(this.config.dispositionCloseMode) ===
+          'live'
+            ? {
+                outOfScopeStreak: outOfScopeStreakBefore(
+                  readDispositionState(conversation.metadata),
+                  [...messageProjection]
+                    .reverse()
+                    .find((message) => message.direction === 'inbound')
+                    ?.evidenceRef ?? null,
+                ),
+              }
+            : null,
         operationalRules,
         stageTransitionCatalog,
         refusalReview: Boolean(pendingStop?.awaitingAgent),
@@ -1099,7 +1126,16 @@ export class InboxAgentRuntimeService {
               disposition: proposal.disposition ?? null,
               reason: 'scope',
             };
-      proposal = applyDispositionOutcome(proposal, dispositionOutcome);
+      // Live mode only: ending the conversation says goodbye (§8A.3 follow-up).
+      const farewell =
+        dispositionMode === 'live'
+          ? { language: farewellLanguageOf(agentProfile) }
+          : undefined;
+      proposal = applyDispositionOutcome(
+        proposal,
+        dispositionOutcome,
+        farewell,
+      );
       const holdsBack = inboundHoldsBack(inboundOutcome);
       const actionPlan = suppressed
         ? []
@@ -1400,11 +1436,30 @@ export class InboxAgentRuntimeService {
           .getRepository(InboxConversationEntity)
           .save(lockedConversation);
         // The server has just closed the conversation: there is nothing left to
-        // send, create or queue for review.
+        // create or queue for review. In live mode the only thing that still
+        // goes out is the goodbye, a single `reply` sent as the last word.
+        const closedNow = refusalConfirmed || Boolean(dispositionApplied);
+        if (refusalConfirmed && farewell)
+          proposal.reply = resolveFarewell(
+            proposal.reply,
+            'declined',
+            farewell.language,
+          );
+        // A live close that did not happen (stale context, state changed) is
+        // silent, as before: the goodbye belongs to a conversation that ended.
+        else if (
+          dispositionOutcome.kind === 'close' &&
+          dispositionOutcome.live &&
+          !dispositionApplied
+        )
+          proposal.reply = null;
+        const sendsFarewell =
+          closedNow && Boolean(farewell) && proposal.reply !== null;
         const policyActions =
-          refusalConfirmed || dispositionApplied || suppressed
+          suppressed || (closedNow && !sendsFarewell)
             ? []
             : this.evaluateGovernedActions({
+                replyOnly: closedNow,
                 decisionId,
                 batch,
                 conversation: lockedConversation,
@@ -1419,7 +1474,7 @@ export class InboxAgentRuntimeService {
                   Boolean(settings?.companyContextPublishedVersion) &&
                   Boolean(settings?.companyContextPublishedHash),
                 companyContext: {
-                  ...(settings?.companyContextPublished ?? {}),
+                  ...agentContext,
                   operationalRules,
                 },
                 companyContextHash:
@@ -1517,6 +1572,7 @@ export class InboxAgentRuntimeService {
               actions: policyActions,
               ...(refusalReview ? { refusalReview } : {}),
               ...(refusalClosed ? { refusalClosed: true } : {}),
+              ...(sendsFarewell ? { farewell: true } : {}),
               ...(inboundAudit ? { inboundClassification: inboundAudit } : {}),
               ...(dispositionAuditRecord
                 ? { disposition: dispositionAuditRecord }
@@ -2051,6 +2107,8 @@ export class InboxAgentRuntimeService {
     canonicalIdentityResolved: boolean;
     activeOpportunityResolved: boolean;
     holdOpportunity?: boolean;
+    /** The conversation just ended: only the goodbye `reply` may go out. */
+    replyOnly?: boolean;
   }) {
     const actions: Array<{
       type: InboxGovernedActionType;
@@ -2128,7 +2186,11 @@ export class InboxAgentRuntimeService {
     }
     const inboundText = input.latestInbound?.content ?? '';
     const contextText = stableLowercase(input.companyContext);
-    return actions.map((action) =>
+    return (
+      input.replyOnly
+        ? actions.filter((action) => action.type === 'reply')
+        : actions
+    ).map((action) =>
       (
         this.autonomyPolicy ?? new InboxGovernedAutonomyPolicyService()
       ).evaluate({
@@ -2137,7 +2199,11 @@ export class InboxAgentRuntimeService {
         conversationId: input.conversation.id,
         ownershipVersion: input.conversation.ownershipVersion,
         currentOwnershipVersion: input.conversation.ownershipVersion,
-        ownershipState: input.conversation.ownershipState,
+        // The goodbye is sent for a conversation the server closed in this very
+        // transaction; the ownership version it carries is the closed one.
+        ownershipState: input.replyOnly
+          ? 'ai_active'
+          : input.conversation.ownershipState,
         decisionId: input.decisionId,
         decisionSchemaVersion: 1,
         promptVersion: input.promptVersion,

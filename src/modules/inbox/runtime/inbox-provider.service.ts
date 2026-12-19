@@ -487,6 +487,8 @@ export class InboxProviderService
     correlationId?: string;
     systemPolicy: string;
     untrustedData: string;
+    /** Another closed schema over the same call ("gerar fluxo"). */
+    schema?: { name: string; schema: object; mockOutput: unknown };
   }): Promise<{
     output: unknown;
     provider: string;
@@ -500,7 +502,7 @@ export class InboxProviderService
     const started = Date.now();
     if (this.config.decisionMode === 'mock') {
       return {
-        output: {
+        output: input.schema?.mockOutput ?? {
           understanding: ['O agente deve seguir as instruções (teste).'],
           ambiguities: [],
           conflicts: [],
@@ -531,9 +533,9 @@ export class InboxProviderService
             response_format: {
               type: 'json_schema',
               json_schema: {
-                name: 'attendance_analysis_v1',
+                name: input.schema?.name ?? 'attendance_analysis_v1',
                 strict: true,
-                schema: ATTENDANCE_ANALYSIS_SCHEMA,
+                schema: input.schema?.schema ?? ATTENDANCE_ANALYSIS_SCHEMA,
               },
             },
           }),

@@ -170,7 +170,7 @@ const STEP_TYPES: AttendanceStepTypeSpec[] = [
     color: 'emerald',
     description: 'Apresenta produtos ou serviços do cadastro.',
     prompt:
-      'Apresente somente itens de produtos e serviços do contexto da empresa que sirvam ao que o contato quer, sem inventar preço, prazo ou disponibilidade.',
+      'Apresente somente itens de produtos e serviços do contexto da empresa que sirvam ao que o contato quer, sem inventar preço, prazo ou disponibilidade. Se o contexto não trouxer nenhum produto ou serviço cadastrado, não apresente nada: diga que não tem essa lista por aqui e ofereça chamar uma pessoa.',
     canCollect: false,
     terminal: false,
     mergeable: false,

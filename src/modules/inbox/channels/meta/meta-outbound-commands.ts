@@ -45,6 +45,7 @@ export type MetaTextActor =
       ownershipVersion: number;
       decisionId: string;
       policyVersion: string;
+      farewell?: boolean;
     }
   | {
       type: 'automation';

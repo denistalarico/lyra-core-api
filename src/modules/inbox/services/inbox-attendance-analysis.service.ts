@@ -13,7 +13,16 @@ import { readAgentAttendance } from '../../leadflow-agents/catalog/agent-attenda
 import { attendanceTextHash } from '../../leadflow-agents/catalog/agent-attendance-review';
 import { resolveAgentRolePolicy } from '../../leadflow-agents/catalog/agent-role-policy.catalog';
 import { LeadFlowAgentService } from '../../leadflow-agents/services/leadflow-agent.service';
+import { isCustomBusinessMode } from '../../leadflow-agents/catalog/agent-presets.catalog';
+import { scopeCompanyContext } from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import type { AnalyzeAgentAttendanceDto } from '../dto/analyze-agent-attendance.dto';
+import type { DraftAgentAttendanceFlowDto } from '../dto/draft-agent-attendance-flow.dto';
+import {
+  ATTENDANCE_FLOW_DRAFT_MOCK,
+  ATTENDANCE_FLOW_DRAFT_SCHEMA,
+  buildAttendanceFlowDraftPrompt,
+  parseAttendanceFlowDraft,
+} from '../runtime/attendance-flow-draft';
 import {
   buildAttendanceAnalysisPrompt,
   parseAttendanceAnalysis,
@@ -103,6 +112,104 @@ export class InboxAttendanceAnalysisService {
       model: result.model,
       remainingToday: ATTENDANCE_ANALYSIS_DAILY_LIMIT - used - 1,
     };
+  }
+
+  /**
+   * "Revisar com IA" for the flow: the description becomes a proposed flow plus
+   * the review the analysis already gives. Nothing is saved. The answer is
+   * checked with the rules of a save and, if refused, goes back to the model
+   * once with the reason. It shares the day's counter with the analysis.
+   */
+  async draftFlow(
+    ctx: RequestContext,
+    agentId: string,
+    dto: DraftAgentAttendanceFlowDto,
+  ) {
+    const workspaceId = ctx.workspaceId;
+    if (!workspaceId)
+      throw new BadRequestException('Workspace context is required.');
+    const instructions = dto.text.trim();
+    if (!instructions)
+      throw new BadRequestException('Descreva como o agente deve atender.');
+
+    const { agent, settings } = await this.agents.getSimulationSubject(
+      ctx,
+      agentId,
+    );
+    const attendance = readAgentAttendance(agent.behaviorConfig?.attendance);
+    const mode = settings?.businessModeKey ?? agent.businessModeKey;
+    const businessMode = isCustomBusinessMode(mode) ? null : mode;
+    const correlationId = `attendance-analysis:${agent.id}`;
+    const used = await this.usedToday(ctx.tenantId, workspaceId, correlationId);
+    if (used >= ATTENDANCE_ANALYSIS_DAILY_LIMIT)
+      throw new HttpException(
+        `Limite de ${ATTENDANCE_ANALYSIS_DAILY_LIMIT} revisões por dia para este agente. Tente amanhã.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    const unavailable = new ServiceUnavailableException({
+      message: 'O Orion não conseguiu montar o fluxo agora. Tente novamente.',
+      code: 'flow_draft_unavailable',
+    });
+
+    let repair: string | undefined;
+    let calls = 0;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const prompt = buildAttendanceFlowDraftPrompt({
+        businessMode,
+        role: resolveAgentRolePolicy(agent.type),
+        companyContext: scopeCompanyContext(
+          settings?.companyContextPublished ?? {},
+          attendance,
+        ),
+        attendance,
+        instructions,
+        repair,
+      });
+      let result: Awaited<
+        ReturnType<InboxProviderService['analyzeAttendance']>
+      >;
+      try {
+        calls += 1;
+        result = await this.provider.analyzeAttendance({
+          tenantId: ctx.tenantId,
+          workspaceId,
+          correlationId,
+          idempotencyKey: `${correlationId}:${randomUUID()}`,
+          ...prompt,
+          schema: {
+            name: 'attendance_flow_draft_v1',
+            schema: ATTENDANCE_FLOW_DRAFT_SCHEMA,
+            mockOutput: ATTENDANCE_FLOW_DRAFT_MOCK,
+          },
+        });
+      } catch (error) {
+        if (error instanceof InboxProviderError)
+          throw new ServiceUnavailableException({
+            message:
+              'O Orion não conseguiu montar o fluxo agora. Tente novamente.',
+            code: error.code,
+          });
+        throw error;
+      }
+      const parsed = parseAttendanceFlowDraft(result.output, {
+        instructions,
+        businessMode,
+      });
+      if (parsed.ok)
+        return {
+          flow: parsed.draft.flow,
+          analysis: parsed.draft.analysis,
+          unmappedRules: parsed.draft.unmappedRules,
+          textHash: attendanceTextHash(instructions),
+          model: result.model,
+          remainingToday: Math.max(
+            ATTENDANCE_ANALYSIS_DAILY_LIMIT - used - calls,
+            0,
+          ),
+        };
+      repair = parsed.reason;
+    }
+    throw unavailable;
   }
 
   /** Failed calls do not count: the person got nothing for them. */

@@ -588,6 +588,95 @@ describe('InboxAgentRuntimeService safety contracts', () => {
     });
   });
 
+  describe('the goodbye after a live close', () => {
+    const evaluate = (replyOnly: boolean, reply: string | null) => {
+      const service = serviceWith({});
+      Object.assign(service, {
+        config: {
+          pilotMode: true,
+          autoReplyEnabled: true,
+          autoCrmEnabled: true,
+        },
+      });
+      const internals = service as unknown as {
+        evaluateGovernedActions: (input: unknown) => Array<{
+          actionType: string;
+          outcome: string;
+          reasonCode: string;
+          ownershipVersion: number;
+        }>;
+      };
+      return internals.evaluateGovernedActions({
+        replyOnly,
+        decisionId: 'decision-1',
+        batch: { tenantId: 't', workspaceId: 'w' },
+        // What the transaction hands over right after closing the thread.
+        conversation: {
+          id: 'c-1',
+          ownershipState: 'closed',
+          ownershipVersion: 5,
+          qualificationStatus: 'disqualified',
+        },
+        channel: {
+          id: 'ch-1',
+          status: 'active',
+          connectionStatus: 'connected',
+          aiEnabled: true,
+        },
+        agentId: 'agent-1',
+        agentVersionId: 'version-1',
+        proposal: { reply },
+        actionPlan: [
+          {
+            type: 'set_service',
+            key: 'service',
+            value: 'Tráfego pago',
+            allowed: true,
+          },
+        ],
+        promptVersion: 'p',
+        modelVersion: 'm',
+        companyContextPublished: true,
+        companyContext: {},
+        companyContextHash: 'hash',
+        latestContext: true,
+        latestInbound: {
+          id: 'm-1',
+          content: 'Não quero, obrigado.',
+          occurredAt: new Date(),
+        },
+        recipientAllowed: true,
+        humanRouteConfigured: true,
+        opportunityDefaultsResolved: true,
+        defaultPipelineId: null,
+        initialStageId: null,
+        canonicalIdentityResolved: true,
+        activeOpportunityResolved: true,
+      });
+    };
+
+    it('lets only the goodbye reply through, stamped with the closing version', () => {
+      const actions = evaluate(true, 'Tudo bem, obrigado!');
+      expect(actions.map((action) => action.actionType)).toEqual(['reply']);
+      expect(actions[0]).toMatchObject({
+        outcome: 'allowed',
+        ownershipVersion: 5,
+      });
+    });
+
+    it('sends nothing at all when there is no goodbye', () => {
+      expect(evaluate(true, null)).toEqual([]);
+    });
+
+    it('without the flag a closed thread still blocks every action', () => {
+      const actions = evaluate(false, 'Tudo bem, obrigado!');
+      expect(actions.length).toBeGreaterThan(1);
+      expect(actions.every((action) => action.outcome !== 'allowed')).toBe(
+        true,
+      );
+    });
+  });
+
   it('claims due batches with transactional SKIP LOCKED', async () => {
     const query = jest.fn().mockResolvedValue([]);
     const dataSource = {

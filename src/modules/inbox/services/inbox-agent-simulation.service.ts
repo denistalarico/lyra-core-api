@@ -1,3 +1,4 @@
+import { scopeCompanyContext } from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import {
   BadRequestException,
   Injectable,
@@ -39,6 +40,7 @@ import {
 import { isAgentIntent } from '../../leadflow-agents/catalog/agent-scope.catalog';
 import {
   applyDispositionOutcome,
+  farewellLanguageOf,
   dispositionAudit,
   resolveAgentDisposition,
   resolveDispositionCloseMode,
@@ -274,6 +276,16 @@ export class InboxAgentSimulationService {
       : null;
     const ownership = { state: 'ai_active', version: 1 };
     const contact = { id: null, displayName: leadName };
+    // Same switch and counter the live runtime reads, so the preview shows the
+    // goodbye only when the company would send one.
+    const dispositionMode =
+      dto.dispositionMode ??
+      resolveDispositionCloseMode(process.env.LEADFLOW_DISPOSITION_CLOSE_MODE);
+    const outOfScopeStreak = dto.outOfScopeStreak ?? 0;
+    const agentContext = scopeCompanyContext(
+      settings?.companyContextPublished ?? {},
+      agentProfile.attendance,
+    );
     const prompt = this.promptBuilder.build({
       businessMode,
       ownership,
@@ -304,7 +316,8 @@ export class InboxAgentSimulationService {
       knownFields: knownFlowFieldsFrom(previous, canonicalFacts),
       agent: agentProfile,
       agentProfileVersion: 0,
-      companyContext: settings?.companyContextPublished ?? {},
+      farewellOnClose: dispositionMode === 'live' ? { outOfScopeStreak } : null,
+      companyContext: agentContext,
       companyContextVersion: settings?.companyContextPublishedVersion ?? 0,
       companyContextHash: settings?.companyContextPublishedHash ?? null,
       operationalRules,
@@ -514,16 +527,12 @@ export class InboxAgentSimulationService {
     // The same rules the live runtime applies (§8A.3), under the company-wide
     // mode unless the request previews another one. The simulation keeps no
     // conversation, so it only reports what would be closed, never closes.
-    const dispositionMode =
-      dto.dispositionMode ??
-      resolveDispositionCloseMode(process.env.LEADFLOW_DISPOSITION_CLOSE_MODE);
     const lastLead = [...messages]
       .reverse()
       .find((message) => message.direction === 'inbound');
     const lastAgent = [...messages]
       .reverse()
       .find((message) => message.direction === 'outbound');
-    const outOfScopeStreak = dto.outOfScopeStreak ?? 0;
     const dispositionOutcome: DispositionOutcome = !decision
       ? { kind: 'none', disposition: null, reason: 'unclassified' }
       : scopeOutcome.kind === 'in_scope' && !scopeForced
@@ -543,7 +552,13 @@ export class InboxAgentSimulationService {
           };
     const dispositionModelReply = decision?.reply ?? null;
     if (decision)
-      decision = applyDispositionOutcome(decision, dispositionOutcome);
+      decision = applyDispositionOutcome(
+        decision,
+        dispositionOutcome,
+        dispositionMode === 'live'
+          ? { language: farewellLanguageOf(agentProfile) }
+          : undefined,
+      );
     const actionPlan =
       decision && !inboundSuppresses(inboundOutcome)
         ? await this.actionPlanner.plan({
@@ -555,9 +570,7 @@ export class InboxAgentSimulationService {
             playbook,
             transitionCatalog: null,
             opportunityWillBeEnsured: !inboundHoldsBack(inboundOutcome),
-            allowedServices: canonicalStringList(
-              settings?.companyContextPublished?.offers,
-            ),
+            allowedServices: canonicalStringList(agentContext.offers),
             allowedDecisionActions: roleAllows,
           })
         : [];

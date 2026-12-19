@@ -17,6 +17,7 @@ import {
   RequireProductEntitlement,
 } from '../permissions';
 import { AnalyzeAgentAttendanceDto } from './dto/analyze-agent-attendance.dto';
+import { DraftAgentAttendanceFlowDto } from './dto/draft-agent-attendance-flow.dto';
 import { SimulateAgentDecisionDto } from './dto/simulate-agent-decision.dto';
 import { InboxAgentSimulationService } from './services/inbox-agent-simulation.service';
 import { InboxAttendanceAnalysisService } from './services/inbox-attendance-analysis.service';
@@ -56,5 +57,17 @@ export class InboxAgentSimulationController {
     @Body() dto: AnalyzeAgentAttendanceDto,
   ) {
     return this.attendanceAnalysis.analyze(ctx, id, dto);
+  }
+
+  /** Paid model call: proposes a flow from the description; stores nothing. */
+  @Post(':id/attendance/flow-draft')
+  @HttpCode(200)
+  @RequirePermission(LEADFLOW_AGENTS_PERMISSIONS.manage)
+  draftAttendanceFlow(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: DraftAgentAttendanceFlowDto,
+  ) {
+    return this.attendanceAnalysis.draftFlow(ctx, id, dto);
   }
 }

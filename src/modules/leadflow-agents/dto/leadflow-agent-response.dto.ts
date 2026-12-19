@@ -62,6 +62,8 @@ export interface LeadFlowAgentDetailResponse extends LeadFlowAgentSummaryRespons
   attendanceReview: { textHash: string; reviewedAt: string } | null;
   attendanceAccess?: { companyLocked: boolean; companyScoped: boolean };
   attendanceBusinessMode?: string | null;
+  /** The company's registered offers, for the "Produtos/serviços" picker. */
+  attendanceOffers?: string[];
   createdAt: string;
 }
 

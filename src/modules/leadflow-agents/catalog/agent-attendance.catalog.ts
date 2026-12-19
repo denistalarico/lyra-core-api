@@ -67,6 +67,12 @@ export type AgentAttendance = {
   handoffWhenText?: string;
   instructions?: string;
   responseLength?: AgentResponseLength;
+  /**
+   * The company offers (`companyContextPublished.offers`) this agent serves.
+   * Absent or empty = all of them. A name that is no longer registered is
+   * ignored at read time; when none is left the agent has no offers at all.
+   */
+  offerScope?: string[];
 };
 
 export const AGENT_ATTENDANCE_LIMITS = {
@@ -77,6 +83,8 @@ export const AGENT_ATTENDANCE_LIMITS = {
   essentialOnlyIf: 120,
   handoffWhenText: 500,
   instructions: 1500,
+  offerScope: 100,
+  offerScopeText: 300,
 } as const;
 
 /**
@@ -245,6 +253,31 @@ export function normalizeAgentAttendance(
       throw new AgentAttendanceInvalidError('mode flow needs a valid flow.');
     result.mode = input.mode;
   }
+  if (input.offerScope !== undefined && input.offerScope !== null) {
+    if (!Array.isArray(input.offerScope))
+      throw new AgentAttendanceInvalidError('offerScope must be a list.');
+    const offers = [
+      ...new Set(
+        input.offerScope.map((item) => {
+          if (typeof item !== 'string')
+            throw new AgentAttendanceInvalidError(
+              'offerScope accepts only text.',
+            );
+          const offer = item.trim();
+          if (offer.length > AGENT_ATTENDANCE_LIMITS.offerScopeText)
+            throw new AgentAttendanceInvalidError(
+              `offerScope accepts at most ${AGENT_ATTENDANCE_LIMITS.offerScopeText} characters per item.`,
+            );
+          return offer;
+        }),
+      ),
+    ].filter(Boolean);
+    if (offers.length > AGENT_ATTENDANCE_LIMITS.offerScope)
+      throw new AgentAttendanceInvalidError(
+        `offerScope accepts at most ${AGENT_ATTENDANCE_LIMITS.offerScope} items.`,
+      );
+    if (offers.length) result.offerScope = offers;
+  }
   if (input.scope !== undefined && input.scope !== null) {
     const scope = normalizeAgentScope(input.scope);
     if (scope) result.scope = scope;
@@ -256,8 +289,18 @@ export function normalizeAgentAttendance(
   // The closing rules (refusal, off-topic twice, acknowledgements) and the
   // message filter are always on: a stored `closure` or `inboundFilter.enabled`
   // from an older screen is ignored on purpose.
-  if (result.flow || result.mode || result.scope || result.inboundFilter)
+  if (
+    result.flow ||
+    result.mode ||
+    result.scope ||
+    result.inboundFilter ||
+    result.offerScope
+  )
     result.version = 2;
+  // Turning the flow on is the only moment it has to be whole: a saved flow
+  // that is off, and any flow read back at runtime, stay as they were.
+  if (options.requireCompleteFlow && result.mode === 'flow' && result.flow)
+    assertAttendanceFlowComplete(result.flow);
 
   return Object.keys(result).length > 1 ? result : undefined;
 }
@@ -400,6 +443,38 @@ export function readAgentAttendance(value: unknown): AgentAttendance | null {
   }
 }
 
+/** The registered offers as plain names, the shape the model and the planner read. */
+export function registeredOffers(context: unknown): string[] {
+  const offers =
+    context && typeof context === 'object' && !Array.isArray(context)
+      ? (context as Record<string, unknown>).offers
+      : undefined;
+  if (!Array.isArray(offers)) return [];
+  return offers
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 100);
+}
+
+/**
+ * The company context as this agent sees it. With no `offerScope` it is the
+ * very same object (nothing changes for an existing agent); with one, only
+ * the selected offers that are still registered stay. A selection that no
+ * longer matches anything leaves no offers, the same as a company without.
+ */
+export function scopeCompanyContext<T extends Record<string, unknown>>(
+  context: T,
+  attendance: Pick<AgentAttendance, 'offerScope'> | null | undefined,
+): T {
+  const scope = attendance?.offerScope;
+  if (!scope?.length) return context;
+  return {
+    ...context,
+    offers: registeredOffers(context).filter((offer) => scope.includes(offer)),
+  };
+}
+
 /** The flow the runtime walks, or null when the agent works from text. */
 export function activeAttendanceFlow(
   attendance: AgentAttendance | null | undefined,
@@ -412,7 +487,28 @@ export function activeAttendanceFlow(
 export type AttendanceFlowOptions = {
   /** When known, `templateKey` must belong to this Business Mode. */
   businessMode?: string | null;
+  /**
+   * Writes only: with the flow on, it must start at the entry step and every
+   * path must end in `end` or `handoff`.
+   */
+  requireCompleteFlow?: boolean;
 };
+
+/**
+ * "Início e fim": the entry step is the one nothing points to (the tree check
+ * in `normalizeAttendanceFlow` already refuses loops), and every path has to
+ * stop in a terminal step. A branch always has its targets (checked there).
+ */
+export function assertAttendanceFlowComplete(flow: AttendanceFlow): void {
+  for (const node of flow.nodes) {
+    if (ATTENDANCE_STEP_TYPES[node.type].terminal || node.type === 'branch')
+      continue;
+    if (!node.next)
+      throw new AgentAttendanceInvalidError(
+        `flow: step ${node.id} has no next step; every path must end in an "end" or "handoff" step.`,
+      );
+  }
+}
 
 const FLOW_ID = /^[a-z][a-z0-9_]*$/;
 const FLOW_KEY = /^[A-Za-z][A-Za-z0-9_]*$/;

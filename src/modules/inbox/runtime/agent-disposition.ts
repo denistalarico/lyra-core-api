@@ -262,15 +262,74 @@ function withoutCommercialMoves(decision: AgentDecisionV1): AgentDecisionV1 {
   };
 }
 
+/** The language the agent speaks by default, for the fixed goodbye. */
+export function farewellLanguageOf(profile: {
+  behavior: Record<string, unknown>;
+}): string {
+  const language = profile.behavior.language;
+  return typeof language === 'string' ? language : 'pt-BR';
+}
+
+/** A goodbye is one short line: longer or with a question is not a goodbye. */
+export const FAREWELL_MAX_CHARS = 240;
+
+type FarewellLanguage = 'pt' | 'en' | 'es';
+
+const FAREWELLS: Record<
+  'declined' | 'out_of_scope_topic',
+  Record<FarewellLanguage, string>
+> = {
+  declined: {
+    pt: 'Tudo bem, obrigado pelo contato! Se precisar de algo mais adiante, é só chamar.',
+    en: 'No problem, thanks for getting in touch! If you need anything later, just message us.',
+    es: '¡Está bien, gracias por escribirnos! Si necesitas algo más adelante, solo avísanos.',
+  },
+  out_of_scope_topic: {
+    pt: 'Obrigado pelo contato! Infelizmente esse assunto não faz parte do que oferecemos por aqui. Se precisar de algo da nossa área, é só chamar.',
+    en: 'Thanks for getting in touch! Unfortunately that is not something we offer here. If you need anything in our area, just message us.',
+    es: '¡Gracias por escribirnos! Lamentablemente eso no forma parte de lo que ofrecemos aquí. Si necesitas algo de nuestra área, solo avísanos.',
+  },
+};
+
+function farewellLanguage(language: string): FarewellLanguage {
+  const code = language.trim().toLowerCase();
+  return code.startsWith('en') ? 'en' : code.startsWith('es') ? 'es' : 'pt';
+}
+
+/**
+ * The goodbye sent when the agent ends the conversation. The model writes it
+ * in the contact's language and the agent's tone; the server only accepts a
+ * single short statement. Anything else (empty, a question, too long) is
+ * replaced by the fixed text of the agent's language. The operator's
+ * "Finalização preferida" never reaches the fixed text.
+ */
+export function resolveFarewell(
+  reply: string | null | undefined,
+  disposition: 'declined' | 'out_of_scope_topic',
+  language: string,
+): string {
+  const text = (reply ?? '').trim();
+  if (
+    text &&
+    text.length <= FAREWELL_MAX_CHARS &&
+    !/[?？¿]/.test(text) &&
+    !text.includes('\n\n')
+  )
+    return text;
+  return FAREWELLS[disposition][farewellLanguage(language)];
+}
+
 /**
  * Applies the outcome to the validated decision. The reply is kept whenever the
  * conversation goes on: an answer already written is still an answer. Only a
  * live close (the server ends the conversation itself) and an acknowledgement
- * (nothing to say) drop it.
+ * (nothing to say) drop it. A live close may keep a goodbye when the caller
+ * asks for one (`farewell`); an acknowledgement never does.
  */
 export function applyDispositionOutcome(
   decision: AgentDecisionV1,
   outcome: DispositionOutcome,
+  farewell?: { language: string },
 ): AgentDecisionV1 {
   switch (outcome.kind) {
     case 'none':
@@ -289,7 +348,13 @@ export function applyDispositionOutcome(
       return outcome.live
         ? {
             ...withoutCommercialMoves(decision),
-            reply: null,
+            reply: farewell
+              ? resolveFarewell(
+                  decision.reply,
+                  outcome.disposition,
+                  farewell.language,
+                )
+              : null,
             handoff: false,
             handoff_reason: null,
             close_reason: null,

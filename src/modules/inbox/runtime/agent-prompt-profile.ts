@@ -167,6 +167,12 @@ export function compileAgentRoleLayer(
   const audience = AUDIENCE[String(behavior.serviceAudience)];
   if (audience) lines.push(audience);
   lines.push(...scopeLines(profile));
+  // The operator limited the offers this agent serves: companyContext already
+  // lists only those, and anything else goes through the off-topic mechanism.
+  if (profile.attendance?.offerScope?.length)
+    lines.push(
+      'Produtos e serviços: você atende somente os itens de companyContext.offers. Pedido sobre outro produto ou serviço é assunto fora do que a empresa oferece para este agente (disposition out_of_scope_topic): diga com educação que por aqui não atende isso e cite o que atende, sem inventar.',
+    );
   const handoffWhen = resolveHandoffWhen(profile.type, profile.attendance).map(
     (key) => AGENT_HANDOFF_WHEN[key],
   );

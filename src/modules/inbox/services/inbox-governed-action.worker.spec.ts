@@ -700,11 +700,59 @@ describe('InboxGovernedActionWorker readable effect failures', () => {
     });
   });
 
+  describe('the goodbye of a conversation the agent closed', () => {
+    const closed = {
+      aiEnabled: false,
+      ownershipState: 'closed',
+      ownershipVersion: 2,
+    };
+
+    it('leaves a closed thread only for the goodbye, at the version the close produced', async () => {
+      const sendAgentText = jest.fn().mockRejectedValue(new Error('stop'));
+      await failReply(new Error('stop'), {
+        sendAgentText,
+        conversation: closed,
+        policyResult: { farewell: true },
+        ownershipVersion: 2,
+      });
+      expect(sendAgentText).toHaveBeenCalledTimes(1);
+      expect(sendAgentText.mock.calls[0][0]).toMatchObject({
+        farewell: true,
+        ownershipVersion: 2,
+        text: 'private reply body',
+      });
+    });
+
+    it.each([
+      ['an ordinary reply', { policyResult: {}, ownershipVersion: 2 }],
+      [
+        'a goodbye after a person took the thread over',
+        { policyResult: { farewell: true }, ownershipVersion: 1 },
+      ],
+    ])('does not send %s into a closed thread', async (_name, options) => {
+      const sendAgentText = jest.fn();
+      await failReply(new Error('stop'), {
+        sendAgentText,
+        conversation: closed,
+        ...options,
+      });
+      expect(sendAgentText).not.toHaveBeenCalled();
+    });
+
+    it('never marks an ordinary reply as a goodbye', async () => {
+      const sendAgentText = jest.fn().mockRejectedValue(new Error('stop'));
+      await failReply(new Error('stop'), { sendAgentText });
+      expect(sendAgentText.mock.calls[0][0]).not.toHaveProperty('farewell');
+    });
+  });
+
   async function failReply(
     error: Error,
     options: {
       sendAgentText?: jest.Mock;
       conversation?: Record<string, unknown>;
+      policyResult?: Record<string, unknown>;
+      ownershipVersion?: number;
     } = {},
   ) {
     const action = {
@@ -714,7 +762,7 @@ describe('InboxGovernedActionWorker readable effect failures', () => {
       conversationId: 'conversation',
       decisionId: 'decision',
       actionType: 'reply',
-      ownershipVersion: 1,
+      ownershipVersion: options.ownershipVersion ?? 1,
       policyOutcome: 'allowed',
       applicationResult: {},
     };
@@ -733,6 +781,7 @@ describe('InboxGovernedActionWorker readable effect failures', () => {
             id: 'decision',
             agentId: 'agent',
             proposal: { reply: 'private reply body' },
+            policyResult: options.policyResult ?? {},
           }),
         },
       ],

@@ -7,6 +7,8 @@ import {
   outOfScopeStreakBefore,
   recordDispositionState,
   resolveAgentDisposition,
+  resolveFarewell,
+  farewellLanguageOf,
   resolveDispositionCloseMode,
   type DispositionContext,
 } from './agent-disposition';
@@ -366,6 +368,93 @@ describe('applyDispositionOutcome', () => {
     expect(applied.close_reason).toBe('lost');
     expect(applied.stage_key).toBe('qualified');
     expect(applied.follow_text).toBeNull();
+  });
+});
+
+describe('the goodbye of a live close', () => {
+  const close = (disposition: 'declined' | 'out_of_scope_topic', live = true) =>
+    ({
+      kind: 'close',
+      disposition,
+      closure: 'lost',
+      lossReason: 'no_longer_interested',
+      evidenceRef: 'message:last',
+      live,
+    }) as const;
+
+  it('keeps a short statement the model wrote and drops everything else', () => {
+    const applied = applyDispositionOutcome(
+      decision({
+        reply: 'Sem problemas, obrigado pelo contato!',
+        close_reason: 'lost',
+        handoff: true,
+        handoff_reason: 'x',
+      }),
+      close('declined'),
+      { language: 'pt-BR' },
+    );
+    expect(applied).toMatchObject({
+      reply: 'Sem problemas, obrigado pelo contato!',
+      handoff: false,
+      handoff_reason: null,
+      close_reason: null,
+      follow_text: null,
+      stage_key: null,
+    });
+  });
+
+  it.each([
+    ['empty', null],
+    ['a question', 'Tem certeza? Posso ajudar com outra coisa?'],
+    ['too long', 'a'.repeat(300)],
+    ['several paragraphs', 'Tudo bem.\n\nSe mudar de ideia, fale com a gente.'],
+  ])('uses the fixed text when the model reply is %s', (_name, reply) => {
+    const applied = applyDispositionOutcome(
+      decision({ reply }),
+      close('declined'),
+      { language: 'pt-BR' },
+    );
+    expect(applied.reply).toBe(resolveFarewell(null, 'declined', 'pt-BR'));
+    expect(applied.reply).toMatch(/obrigado pelo contato/);
+  });
+
+  it('the fixed text follows the language and never uses the preferred closing', () => {
+    expect(resolveFarewell(null, 'declined', 'en')).toMatch(/thanks/);
+    expect(resolveFarewell(null, 'out_of_scope_topic', 'es-MX')).toMatch(
+      /ofrecemos/,
+    );
+    expect(resolveFarewell(null, 'declined', 'fr')).toMatch(/obrigado/);
+    expect(farewellLanguageOf({ behavior: {} })).toBe('pt-BR');
+    expect(farewellLanguageOf({ behavior: { language: 'en' } })).toBe('en');
+  });
+
+  it('is not sent without the caller asking, in shadow, nor after a thank-you', () => {
+    expect(
+      applyDispositionOutcome(decision(), close('declined')).reply,
+    ).toBeNull();
+    // Shadow: the model's own reply goes as it always did.
+    expect(
+      applyDispositionOutcome(decision(), close('declined', false), {
+        language: 'pt-BR',
+      }).reply,
+    ).toBe('Combinado!');
+    // Spam and a thank-you stay silent even in live mode.
+    expect(
+      applyDispositionOutcome(
+        decision(),
+        { kind: 'acknowledgement' },
+        { language: 'pt-BR' },
+      ).reply,
+    ).toBeNull();
+  });
+
+  it('a handoff never ends with a goodbye: the disposition is not even resolved', () => {
+    expect(
+      resolveAgentDisposition(
+        decision({ disposition: 'declined', handoff: true }),
+        context(),
+      ),
+    ).toMatchObject({ kind: 'none', reason: 'handoff' });
   });
 });
 

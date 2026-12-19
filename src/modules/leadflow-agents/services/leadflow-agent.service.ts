@@ -28,6 +28,7 @@ import type { LeadFlowAgentPresetCatalogItem } from '../catalog/agent-presets.ca
 import {
   AgentAttendanceInvalidError,
   normalizeAgentAttendance,
+  registeredOffers,
   type AgentAttendance,
 } from '../catalog/agent-attendance.catalog';
 import {
@@ -523,6 +524,7 @@ export class LeadFlowAgentService {
         input.mode !== undefined ||
         input.scope !== undefined ||
         input.inboundFilter !== undefined ||
+        input.offerScope !== undefined ||
         (this.isRecord(previous) && previous.mode === 'flow'))
     ) {
       throw new ForbiddenException(
@@ -544,11 +546,14 @@ export class LeadFlowAgentService {
     const scope = input.scope === undefined ? previous.scope : undefined;
     const inboundFilter =
       input.inboundFilter === undefined ? previous.inboundFilter : undefined;
+    const offerScope =
+      input.offerScope === undefined ? previous.offerScope : undefined;
     if (
       mode === undefined &&
       flow === undefined &&
       scope === undefined &&
-      inboundFilter === undefined
+      inboundFilter === undefined &&
+      offerScope === undefined
     )
       return;
     if (mode === 'flow' && input.flow === null) {
@@ -564,6 +569,7 @@ export class LeadFlowAgentService {
       ...(flow === undefined ? {} : { flow }),
       ...(scope === undefined ? {} : { scope }),
       ...(inboundFilter === undefined ? {} : { inboundFilter }),
+      ...(offerScope === undefined ? {} : { offerScope }),
     };
   }
 
@@ -1125,6 +1131,9 @@ export class LeadFlowAgentService {
       attendanceBusinessMode: active.isCustomBusinessMode
         ? null
         : active.businessModeKey,
+      attendanceOffers: registeredOffers(
+        active.settings.companyContextPublished,
+      ),
       attendanceAccess: {
         companyLocked: active.settings.clientAttendanceLocked === true,
         companyScoped: Boolean(active.companyContextId),
@@ -1605,7 +1614,8 @@ export class LeadFlowAgentService {
     value: LeadFlowAgentBehaviorConfig,
     businessMode?: string | null,
   ) {
-    const introduction = value.introductionPolicy ?? 'when_asked';
+    // What the screen has always sent and the runtime assumes when absent.
+    const introduction = value.introductionPolicy ?? 'first_reply';
     if (!['never', 'first_reply', 'when_asked'].includes(introduction)) {
       throw new BadRequestException('Agent introduction policy is invalid.');
     }
@@ -1625,6 +1635,7 @@ export class LeadFlowAgentService {
     try {
       attendance = normalizeAgentAttendance(value.attendance, {
         businessMode,
+        requireCompleteFlow: true,
       });
     } catch (error) {
       throw new BadRequestException(

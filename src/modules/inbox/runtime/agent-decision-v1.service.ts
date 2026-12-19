@@ -258,6 +258,12 @@ export class AgentDecisionPromptBuilder {
     /** Fields already known, so steps they fill can be offered as skips. */
     knownFields?: KnownFlowFields;
     stageTransitionCatalog?: CrmAiStageTransitionCatalog | null;
+    /**
+     * Only with the company in `live` close mode: when the conversation ends
+     * the agent says goodbye, so the model is told so. In `shadow` or `off`
+     * the prompt stays as it always was.
+     */
+    farewellOnClose?: { outOfScopeStreak: number } | null;
     /** The server suspects a refusal and waits for this decision to judge it. */
     refusalReview?: boolean;
     /** The message that raised the suspicion; confirming it must cite it. */
@@ -295,7 +301,7 @@ export class AgentDecisionPromptBuilder {
       'Não insista após recusa clara. reply pode ser vazio quando não houver resposta útil.',
       ...(input.refusalReview
         ? [
-            'Uma mensagem recente do lead parece recusa; o follow-up está suspenso e a sua decisão diz o que ela é. Julgue pelo histórico, principalmente pela última pergunta feita ao lead. Se ele dispensa o atendimento ou o contato, proponha close_reason="lost" (engano ou número errado: "mistake"), com reply null e handoff=false. Se a negativa responde só a uma opção, item, horário ou pergunta específica (ex.: "quer uma bebida?" seguido de "não quero"; "mais alguma coisa?" seguido de "não quero nada"), não é recusa: deixe close_reason null e continue o atendimento. Aqui close_reason é o seu julgamento: preencha-o quando for recusa mesmo que close não conste nas ações permitidas. Nesse caso use também disposition="declined" (e continue nos demais).',
+            `Uma mensagem recente do lead parece recusa; o follow-up está suspenso e a sua decisão diz o que ela é. Julgue pelo histórico, principalmente pela última pergunta feita ao lead. Se ele dispensa o atendimento ou o contato, proponha close_reason="lost" (engano ou número errado: "mistake"), ${input.farewellOnClose ? 'com reply uma despedida curta e cordial (uma frase, sem pergunta e sem nova oferta) e handoff=false' : 'com reply null e handoff=false'}. Se a negativa responde só a uma opção, item, horário ou pergunta específica (ex.: "quer uma bebida?" seguido de "não quero"; "mais alguma coisa?" seguido de "não quero nada"), não é recusa: deixe close_reason null e continue o atendimento. Aqui close_reason é o seu julgamento: preencha-o quando for recusa mesmo que close não conste nas ações permitidas. Nesse caso use também disposition="declined" (e continue nos demais).`,
             `A mensagem em julgamento é message:${input.refusalMessageId}. A recusa só é confirmada se evidence_refs contiver essa referência e close_reason for "lost" ou "mistake". Um pedido de encerrar ou arquivar outra coisa (um orçamento antigo, um pedido anterior) enquanto o lead segue interessado não é recusa.`,
           ]
         : []),
@@ -310,8 +316,15 @@ export class AgentDecisionPromptBuilder {
       'Siga o Escopo de agent_role: o assunto que não é do seu papel você não atende, não vende e não resolve, mesmo que o contexto da empresa tenha a resposta. Nunca ofereça preço, plano ou compra em suporte, nem diagnóstico, garantia ou reembolso em vendas.',
       `Preencha sempre disposition com exatamente um destes valores: ${AGENT_DISPOSITIONS.map((key) => `${key} (${AGENT_DISPOSITION_SPEC[key]})`).join('; ')}. Na dúvida, use continue.`,
       `Só use acknowledgement, done_success, declined ou out_of_scope_topic com confidence de pelo menos ${DISPOSITION_MIN_CONFIDENCE}; abaixo disso use continue. Para declined e out_of_scope_topic, cite a última mensagem do contato em evidence_refs. Recusar uma opção, item, horário ou oferta (por exemplo "não quero a bebida") é continue, nunca declined. Recusar só um canal ou uma forma de contato ("dispenso a ligação, pode mandar por aqui") também é continue. Se o contato parece querer encerrar mas você não tem certeza, use continue e pergunte numa frase curta se pode encerrar por aqui.`,
-      'Com acknowledgement ou declined, reply deve ser null (o servidor não envia despedida), handoff=false e todos os follow-ups nulos. Com done_success, reply é a resposta final ao contato e os follow-ups são nulos. Com declined, close_reason pode ser "mistake" para engano ou número errado; nos demais casos deixe-o null. Exceção: na revisão de uma recusa suspensa (mensagem em julgamento acima), close_reason é o seu veredito e deve continuar "lost" ou "mistake" junto com disposition="declined".',
-      'Com out_of_scope_topic, responda com educação o que a empresa faz e pergunte se pode ajudar; follow-ups nulos. Se o contato insistir no mesmo assunto fora do que a empresa oferece, use out_of_scope_topic de novo: o servidor encerra na segunda vez seguida.',
+      (input.farewellOnClose
+        ? 'Com acknowledgement, reply deve ser null (um agradecimento não recebe resposta), handoff=false e todos os follow-ups nulos. Com declined, reply é uma despedida curta e cordial no idioma do contato (uma frase, sem pergunta, sem nova oferta e sem insistir), handoff=false e todos os follow-ups nulos.'
+        : 'Com acknowledgement ou declined, reply deve ser null (o servidor não envia despedida), handoff=false e todos os follow-ups nulos.') +
+        ' Com done_success, reply é a resposta final ao contato e os follow-ups são nulos. Com declined, close_reason pode ser "mistake" para engano ou número errado; nos demais casos deixe-o null. Exceção: na revisão de uma recusa suspensa (mensagem em julgamento acima), close_reason é o seu veredito e deve continuar "lost" ou "mistake" junto com disposition="declined".',
+      'Com out_of_scope_topic, responda com educação o que a empresa faz e pergunte se pode ajudar; follow-ups nulos. Se o contato insistir no mesmo assunto fora do que a empresa oferece, use out_of_scope_topic de novo: o servidor encerra na segunda vez seguida.' +
+        (input.farewellOnClose && input.farewellOnClose.outOfScopeStreak >= 1
+          ? ' Este contato já teve um assunto fora do que a empresa oferece: se a nova mensagem insistir nele, o servidor encerra o atendimento depois da sua resposta; então a reply é uma despedida curta e cordial, sem pergunta, que diga com educação que a empresa não oferece isso e cite em poucas palavras o que ela faz. Se a nova mensagem voltou ao que a empresa faz, use continue e atenda normalmente.'
+          : ''),
+      ...companyContextGapLines(input.companyContext),
       `Preencha sempre inbound_kind com quem está escrevendo, usando exatamente um destes valores: ${INBOUND_KINDS.map((key) => `${key} (${INBOUND_KIND_SPEC[key]})`).join('; ')}. Na dúvida entre cliente e outra coisa, use customer ou unclear. Para marketing, spam ou automated, cite a mensagem do contato em evidence_refs. Preencha reply e os demais campos normalmente: o efeito da classificação é decidido pelo servidor. Com unclear, faça uma única pergunta curta e neutra ("Em que posso ajudar?"), sem oferecer nada.`,
       ...(input.previousCycle
         ? [
@@ -342,7 +355,9 @@ export class AgentDecisionPromptBuilder {
     ].join('\n');
     const platformLayer = this.layer(
       'platform_policy',
-      'platform-system-policy-v20',
+      input.farewellOnClose
+        ? 'platform-system-policy-v21'
+        : 'platform-system-policy-v20',
       'trusted',
       platformPolicy,
     );
@@ -1055,4 +1070,43 @@ function tagSlug(value: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
+}
+
+/**
+ * What the company has not registered, said once so the agent does not fill
+ * the gap: an agent without offers, hours or region must admit it does not
+ * know, never invent a service, a schedule or a coverage area.
+ */
+export function companyContextGapLines(context: unknown): string[] {
+  const root = (
+    context && typeof context === 'object' && !Array.isArray(context)
+      ? context
+      : {}
+  ) as Record<string, unknown>;
+  const section = (key: string) =>
+    (root[key] && typeof root[key] === 'object' ? root[key] : {}) as Record<
+      string,
+      unknown
+    >;
+  const filled = (value: unknown) =>
+    Array.isArray(value)
+      ? value.length > 0
+      : typeof value === 'string'
+        ? value.trim().length > 0
+        : Boolean(value);
+  const segment = section('segment');
+  const missing = [
+    ...(filled(root.offers) ? [] : ['produtos e serviços']),
+    ...(filled(section('service').businessHours)
+      ? []
+      : ['horário de atendimento']),
+    ...(filled(section('identity').regionsServed) || filled(segment.serviceArea)
+      ? []
+      : ['região atendida']),
+  ];
+  return missing.length
+    ? [
+        `companyContext não traz: ${missing.join(', ')}. Sobre isso não afirme, não confirme nem negue nada e não cite exemplos: diga que não tem essa informação por aqui e ofereça chamar uma pessoa (handoff) ou siga com a próxima pergunta.`,
+      ]
+    : [];
 }

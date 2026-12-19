@@ -1,3 +1,4 @@
+import { agentSendBlocked } from '../../agent-send-guard';
 import { assertInboxMediaSize } from '../../../inbox-media-limits';
 import {
   BadRequestException,
@@ -53,6 +54,8 @@ type SendWhatsAppAgentTextInput = SendWhatsAppTextInput & {
   ownershipVersion: number;
   decisionId: string;
   policyVersion: string;
+  /** The goodbye of a conversation the agent just ended. */
+  farewell?: boolean;
 };
 
 export type SendWhatsAppAutomationMessageInput = {
@@ -99,6 +102,7 @@ type WhatsAppTextActor =
       ownershipVersion: number;
       decisionId: string;
       policyVersion: string;
+      farewell?: boolean;
     }
   | {
       type: 'automation';
@@ -203,6 +207,7 @@ export class WhatsAppOutboundService {
       ownershipVersion: input.ownershipVersion,
       decisionId: input.decisionId,
       policyVersion: input.policyVersion,
+      farewell: input.farewell,
     });
   }
 
@@ -357,12 +362,7 @@ export class WhatsAppOutboundService {
         'A user must assume the conversation before replying through its channel.',
       );
     }
-    if (
-      actor.type === 'agent' &&
-      (conversation.ownershipState !== 'ai_active' ||
-        !conversation.aiEnabled ||
-        conversation.ownershipVersion !== actor.ownershipVersion)
-    ) {
+    if (actor.type === 'agent' && agentSendBlocked(conversation, actor)) {
       throw new ConflictException(
         'AI send blocked by current conversation ownership.',
       );

@@ -46,6 +46,8 @@ import type {
 } from './dto/leadflow-agent-runtime-config-response.dto';
 import { LEADFLOW_AGENTS_PERMISSIONS } from './leadflow-agents.permissions';
 import { attendanceStepCatalog } from './catalog/attendance-flow.catalog';
+import { defaultAttendanceFlow } from './catalog/attendance-flow.default';
+import { LeadFlowAgentType } from './enums/leadflow-agent-type.enum';
 import { LeadFlowBusinessMode } from '../leadflow-settings/enums/leadflow-business-mode.enum';
 import {
   LeadFlowAgentService,
@@ -189,7 +191,10 @@ export class LeadFlowAgentsController {
   @ClientAreaExposed('leadflow_agents')
   @Get('attendance/step-catalog')
   @RequirePermission(LEADFLOW_AGENTS_PERMISSIONS.view)
-  getAttendanceStepCatalog(@Query('businessMode') businessMode?: string) {
+  getAttendanceStepCatalog(
+    @Query('businessMode') businessMode?: string,
+    @Query('type') type?: string,
+  ) {
     if (
       businessMode !== undefined &&
       !Object.values(LeadFlowBusinessMode).includes(
@@ -197,7 +202,18 @@ export class LeadFlowAgentsController {
       )
     )
       throw new BadRequestException('Business Mode is invalid.');
-    return attendanceStepCatalog(businessMode ?? null);
+    if (
+      type !== undefined &&
+      !Object.values(LeadFlowAgentType).includes(type as LeadFlowAgentType)
+    )
+      throw new BadRequestException('Agent type is invalid.');
+    return {
+      ...attendanceStepCatalog(businessMode ?? null),
+      // The flow the editor starts from when the operator turns the flow on.
+      ...(type !== undefined
+        ? { defaultFlow: defaultAttendanceFlow(type, businessMode ?? null) }
+        : {}),
+    };
   }
 
   @Get('handoff-targets')
