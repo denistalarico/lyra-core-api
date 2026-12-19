@@ -229,6 +229,28 @@ describe('reception handoff routes in the prompt', () => {
     expect(layer).not.toContain(MARINA);
   });
 
+  it('lists a pipeline route the same way, without its id or stage', () => {
+    const PIPELINE = '7c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f';
+    const STAGE = '9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a';
+    const layer = compileAgentOperatorLayer(
+      profile('reception', {
+        routes: [
+          {
+            id: 'sales',
+            description: 'comprar',
+            targetType: 'pipeline',
+            targetId: PIPELINE,
+            stageId: STAGE,
+          },
+        ],
+        defaultRouteId: 'sales',
+      }),
+    );
+    expect(layer).toContain('"sales" = quando o contato quiser comprar');
+    expect(layer).not.toContain(PIPELINE);
+    expect(layer).not.toContain(STAGE);
+  });
+
   it('does not change the prompt of an agent without routes', () => {
     const without = compileAgentOperatorLayer(profile('reception', {}));
     expect(without).not.toContain('handoff_route_id');

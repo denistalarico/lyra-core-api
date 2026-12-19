@@ -1,4 +1,6 @@
 import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
+import { CrmPipelineEntity } from '../../crm/entities/crm-pipeline.entity';
+import { CrmStageEntity } from '../../crm/entities/crm-stage.entity';
 import { InboxConversationEntity } from '../entities/inbox-conversation.entity';
 import { InboxConversationEventEntity } from '../entities/inbox-conversation-event.entity';
 import { InboxDomainOutboxEntity } from '../entities/inbox-domain-outbox.entity';
@@ -231,29 +233,40 @@ describe('ConversationOwnershipService manual AI activation', () => {
   it.each([
     ['existing-owner', 'human_active'],
     [null, 'paused'],
-  ])('reopens a closed conversation for assignee %s as %s', async (assignedUserId, ownershipState) => {
-    const harness = activationHarness({
-      status: 'closed',
-      ownershipState: 'closed',
-      assignedUserId,
-      assignedAgentId: 'previous-agent',
-      closedAt: new Date(),
-    });
-    const ctx = { tenantId: 'tenant', workspaceId: 'workspace', userId: 'operator' };
-    await expect(harness.service.transition(ctx, 'conversation-ai', 'reopen')).resolves.toMatchObject({
-      status: 'open',
-      ownershipState,
-      assignedUserId,
-      assignedAgentId: null,
-      closedAt: null,
-      aiEnabled: false,
-    });
-    await harness.service.transition(ctx, 'conversation-ai', 'reopen');
-    expect(harness.saveConversation).toHaveBeenCalledTimes(1);
-    expect(harness.events.save).toHaveBeenCalledWith(expect.objectContaining({
-      eventType: 'ownership_reopen',
-    }));
-  });
+  ])(
+    'reopens a closed conversation for assignee %s as %s',
+    async (assignedUserId, ownershipState) => {
+      const harness = activationHarness({
+        status: 'closed',
+        ownershipState: 'closed',
+        assignedUserId,
+        assignedAgentId: 'previous-agent',
+        closedAt: new Date(),
+      });
+      const ctx = {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        userId: 'operator',
+      };
+      await expect(
+        harness.service.transition(ctx, 'conversation-ai', 'reopen'),
+      ).resolves.toMatchObject({
+        status: 'open',
+        ownershipState,
+        assignedUserId,
+        assignedAgentId: null,
+        closedAt: null,
+        aiEnabled: false,
+      });
+      await harness.service.transition(ctx, 'conversation-ai', 'reopen');
+      expect(harness.saveConversation).toHaveBeenCalledTimes(1);
+      expect(harness.events.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: 'ownership_reopen',
+        }),
+      );
+    },
+  );
 
   it('does not overwrite a concurrent human takeover with a failure handoff', async () => {
     const harness = activationHarness({
@@ -522,18 +535,18 @@ describe('ConversationOwnershipService routed handoff (reception routes)', () =>
     } as unknown as InboxConversationEntity;
     const events = { save: jest.fn() };
     const workspaceUsers = {
-      findOne: jest.fn(
-        ({ where }: { where: { userId: string } }) =>
-          activeUserIds.includes(where.userId)
-            ? Promise.resolve({ userId: where.userId, name: 'Marina' })
-            : Promise.resolve(null),
+      findOne: jest.fn(({ where }: { where: { userId: string } }) =>
+        activeUserIds.includes(where.userId)
+          ? Promise.resolve({ userId: where.userId, name: 'Marina' })
+          : Promise.resolve(null),
       ),
-      find: jest.fn(({ where }: { where: Array<{ userId: string }> | unknown }) =>
-        Promise.resolve(
-          (Array.isArray(where) ? where : [])
-            .filter((item) => activeUserIds.includes(item.userId))
-            .map((item) => ({ userId: item.userId })),
-        ),
+      find: jest.fn(
+        ({ where }: { where: Array<{ userId: string }> | unknown }) =>
+          Promise.resolve(
+            (Array.isArray(where) ? where : [])
+              .filter((item) => activeUserIds.includes(item.userId))
+              .map((item) => ({ userId: item.userId })),
+          ),
       ),
     };
     const repositories = new Map<unknown, unknown>([
@@ -544,10 +557,16 @@ describe('ConversationOwnershipService routed handoff (reception routes)', () =>
           save: jest.fn((value) => Promise.resolve(value)),
         },
       ],
-      [InboxConversationEventEntity, { create: jest.fn((v) => v), save: events.save }],
+      [
+        InboxConversationEventEntity,
+        { create: jest.fn((v) => v), save: events.save },
+      ],
       [InboxDomainOutboxEntity, { save: jest.fn() }],
       [AgencyWorkspaceUserEntity, workspaceUsers],
-      [AgencyUserProfileEntity, { findOne: jest.fn().mockResolvedValue({ avatarUrl: null }) }],
+      [
+        AgencyUserProfileEntity,
+        { findOne: jest.fn().mockResolvedValue({ avatarUrl: null }) },
+      ],
       [
         LeadFlowAgentEntity,
         {
@@ -666,5 +685,402 @@ describe('ConversationOwnershipService routed handoff (reception routes)', () =>
     expect(h.events.save).not.toHaveBeenCalledWith(
       expect.objectContaining({ eventType: 'handoff_routed' }),
     );
+  });
+});
+
+describe('ConversationOwnershipService routed handoff to a pipeline', () => {
+  const ctx = { tenantId: 'tenant', workspaceId: 'workspace' };
+  const OWNER = 'user-owner';
+  const PAULO = 'user-paulo';
+  const routing = {
+    routeId: 'sales',
+    source: 'model' as const,
+    targetType: 'pipeline' as const,
+    userId: null,
+    pipelineId: 'pipe-b',
+    stageId: null,
+    idempotencyKey: 'handoff:action:route-pipeline',
+    agentId: 'agent',
+  };
+
+  type Setup = {
+    opportunity?: Record<string, unknown> | null;
+    pipeline?: Record<string, unknown> | null;
+    stages?: Array<Record<string, unknown>>;
+    activeUserIds?: string[];
+    transferError?: Error;
+    distributeError?: Error;
+  };
+
+  function harness(setup: Setup = {}) {
+    const conversation = {
+      id: 'conversation',
+      tenantId: 'tenant',
+      workspaceId: 'workspace',
+      opportunityId: 'opp',
+    } as InboxConversationEntity;
+    const opportunity =
+      setup.opportunity === null
+        ? null
+        : {
+            id: 'opp',
+            tenantId: 'tenant',
+            workspaceId: 'workspace',
+            status: 'open',
+            pipelineId: 'pipe-a',
+            businessMode: 'general',
+            companyContextId: null,
+            agencyClientId: null,
+            rowVersion: 5,
+            assignedUserId: null,
+            ...(setup.opportunity ?? {}),
+          };
+    const pipeline =
+      setup.pipeline === null
+        ? null
+        : {
+            id: 'pipe-b',
+            tenantId: 'tenant',
+            workspaceId: 'workspace',
+            status: 'active',
+            businessMode: 'general',
+            companyContextId: null,
+            agencyClientId: null,
+            allowedUserIds: [OWNER, PAULO],
+            ownerUserId: null,
+            ...(setup.pipeline ?? {}),
+          };
+    const stages = setup.stages ?? [
+      {
+        id: 'stage-ai',
+        type: 'open',
+        operationMode: 'ai_managed',
+        sortOrder: 1,
+      },
+      {
+        id: 'stage-human',
+        type: 'open',
+        operationMode: 'human_managed',
+        sortOrder: 2,
+      },
+      {
+        id: 'stage-won',
+        type: 'won',
+        isWonStage: true,
+        operationMode: 'human_managed',
+        sortOrder: 3,
+      },
+    ];
+    const active = setup.activeUserIds ?? [OWNER, PAULO];
+    const findPipeline = jest.fn(
+      (where: { id: string; tenantId: string; workspaceId: string }) =>
+        Promise.resolve(
+          pipeline &&
+            where.id === pipeline.id &&
+            where.tenantId === pipeline.tenantId &&
+            where.workspaceId === pipeline.workspaceId
+            ? pipeline
+            : null,
+        ),
+    );
+    const dataSource = {
+      transaction: jest.fn(),
+      getRepository: jest.fn((entity) => {
+        if (entity === InboxConversationEntity)
+          return { findOneBy: jest.fn().mockResolvedValue(conversation) };
+        if (entity === CrmOpportunityEntity)
+          return {
+            findOneBy: jest.fn().mockResolvedValue(opportunity),
+            findOne: jest.fn().mockResolvedValue(opportunity),
+          };
+        if (entity === CrmPipelineEntity) return { findOneBy: findPipeline };
+        if (entity === CrmStageEntity)
+          return { find: jest.fn().mockResolvedValue(stages) };
+        if (entity === AgencyWorkspaceUserEntity)
+          return {
+            find: jest.fn(
+              ({ where }: { where: { userId: { value: string[] } } }) =>
+                Promise.resolve(
+                  where.userId.value
+                    .filter((id) => active.includes(id))
+                    .map((userId) => ({ userId })),
+                ),
+            ),
+          };
+        throw new Error('Unexpected repository');
+      }),
+    };
+    const transferPipeline = jest.fn(() =>
+      setup.transferError
+        ? Promise.reject(setup.transferError)
+        : Promise.resolve({
+            opportunity: {
+              ...(opportunity ?? {}),
+              pipelineId: 'pipe-b',
+              rowVersion: 6,
+            },
+            event: {},
+          }),
+    );
+    const distributeOpportunityOwner = jest.fn(() =>
+      setup.distributeError
+        ? Promise.reject(setup.distributeError)
+        : Promise.resolve({
+            opportunity: {},
+            assignedUserId: PAULO,
+            reasonCode: 'least_volume',
+          }),
+    );
+    const service = new ConversationOwnershipService(
+      dataSource as never,
+      undefined,
+      { transferPipeline, distributeOpportunityOwner } as never,
+    );
+    const transition = jest
+      .spyOn(service, 'transition')
+      .mockResolvedValue(conversation);
+    return {
+      service,
+      dataSource,
+      transferPipeline,
+      distributeOpportunityOwner,
+      transition,
+      findPipeline,
+    };
+  }
+
+  const routedWith = (h: ReturnType<typeof harness>) =>
+    h.transition.mock.calls[0][6] as unknown as Record<string, unknown>;
+
+  it('moves the deal to the pipeline, distributes it and hands the contact to the new owner', async () => {
+    const h = harness();
+
+    await h.service.requestHandoff(
+      ctx,
+      'conversation',
+      'sales',
+      {
+        pipelineId: 'legacy-pipe',
+        stageId: 'legacy-stage',
+        idempotencyKey: 'handoff:action:pipeline-transfer',
+      },
+      routing,
+    );
+
+    expect(h.transferPipeline).toHaveBeenCalledTimes(1);
+    expect(h.transferPipeline).toHaveBeenCalledWith(
+      ctx,
+      'opp',
+      'pipe-b',
+      // The first stage a person works in: the AI-only stage is skipped.
+      'stage-human',
+      expect.objectContaining({
+        transferMode: 'handoff',
+        expectedVersion: 5,
+        actor: { type: 'ai', agentId: 'agent' },
+        idempotencyKey: 'handoff:action:route-pipeline:pipeline-transfer',
+      }),
+    );
+    expect(h.distributeOpportunityOwner).toHaveBeenCalledWith(
+      ctx,
+      'opp',
+      { strategy: 'least_volume' },
+      expect.objectContaining({
+        expectedVersion: 6,
+        idempotencyKey: 'handoff:action:route-pipeline:owner',
+      }),
+    );
+    expect(routedWith(h)).toMatchObject({
+      targetType: 'pipeline',
+      userId: PAULO,
+      stageId: 'stage-human',
+      fallbackReason: null,
+      detail: { opportunityId: 'opp', owner: 'distributed' },
+    });
+    // The inherited transfer would move the same deal twice: it is replaced.
+    expect(h.dataSource.transaction).not.toHaveBeenCalled();
+  });
+
+  it('keeps an owner who already takes part in the pipeline', async () => {
+    const h = harness({ opportunity: { assignedUserId: OWNER } });
+
+    await h.service.requestHandoff(
+      ctx,
+      'conversation',
+      'sales',
+      undefined,
+      routing,
+    );
+
+    expect(h.transferPipeline).toHaveBeenCalledTimes(1);
+    expect(h.distributeOpportunityOwner).not.toHaveBeenCalled();
+    expect(routedWith(h)).toMatchObject({
+      userId: OWNER,
+      detail: { owner: 'kept' },
+    });
+  });
+
+  it('does not move a deal whose owner is outside the pipeline', async () => {
+    const h = harness({ opportunity: { assignedUserId: 'someone-else' } });
+
+    await h.service.requestHandoff(
+      ctx,
+      'conversation',
+      'sales',
+      undefined,
+      routing,
+    );
+
+    expect(h.transferPipeline).not.toHaveBeenCalled();
+    expect(routedWith(h)).toMatchObject({
+      userId: null,
+      fallbackReason: 'owner_outside_pipeline',
+    });
+  });
+
+  it('uses the configured entry stage only when a person can work in it', async () => {
+    const ok = harness();
+    await ok.service.requestHandoff(ctx, 'conversation', 'sales', undefined, {
+      ...routing,
+      stageId: 'stage-human',
+    });
+    expect(ok.transferPipeline).toHaveBeenCalledWith(
+      ctx,
+      'opp',
+      'pipe-b',
+      'stage-human',
+      expect.anything(),
+    );
+
+    for (const stageId of ['stage-ai', 'stage-won', 'stage-from-elsewhere']) {
+      const bad = harness();
+      await bad.service.requestHandoff(
+        ctx,
+        'conversation',
+        'sales',
+        undefined,
+        {
+          ...routing,
+          stageId,
+        },
+      );
+      expect(bad.transferPipeline).not.toHaveBeenCalled();
+      expect(routedWith(bad)).toMatchObject({
+        fallbackReason: 'target_stage_unavailable',
+      });
+    }
+  });
+
+  it.each([
+    [
+      'the pipeline has nobody active to receive',
+      { activeUserIds: [] },
+      'pipeline_no_eligible_users',
+    ],
+    [
+      'the pipeline is inactive',
+      { pipeline: { status: 'archived' } },
+      'target_pipeline_unavailable',
+    ],
+    [
+      'the pipeline has another business mode',
+      { pipeline: { businessMode: 'restaurant' } },
+      'business_mode_mismatch',
+    ],
+    [
+      'the pipeline belongs to another company',
+      { pipeline: { companyContextId: 'company-x' } },
+      'pipeline_scope_mismatch',
+    ],
+    ['the pipeline is gone', { pipeline: null }, 'target_pipeline_unavailable'],
+    [
+      'the conversation has no deal',
+      { opportunity: null },
+      'handoff_opportunity_missing',
+    ],
+    [
+      'the deal is closed',
+      { opportunity: { status: 'won' } },
+      'opportunity_not_open',
+    ],
+  ] as Array<[string, Setup, string]>)(
+    'falls back to the usual handoff, without moving the deal, when %s',
+    async (_label, setup, reason) => {
+      const h = harness(setup);
+
+      await h.service.requestHandoff(
+        ctx,
+        'conversation',
+        'sales',
+        undefined,
+        routing,
+      );
+
+      expect(h.transferPipeline).not.toHaveBeenCalled();
+      expect(h.distributeOpportunityOwner).not.toHaveBeenCalled();
+      expect(h.transition).toHaveBeenCalledTimes(1);
+      expect(routedWith(h)).toMatchObject({
+        userId: null,
+        fallbackReason: reason,
+      });
+    },
+  );
+
+  it('never reads a pipeline of another tenant', async () => {
+    const h = harness({ pipeline: { tenantId: 'other-tenant' } });
+
+    await h.service.requestHandoff(
+      ctx,
+      'conversation',
+      'sales',
+      undefined,
+      routing,
+    );
+
+    expect(h.findPipeline).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: 'tenant', workspaceId: 'workspace' }),
+    );
+    expect(h.transferPipeline).not.toHaveBeenCalled();
+    expect(routedWith(h).fallbackReason).toBe('target_pipeline_unavailable');
+  });
+
+  it('still hands off when the CRM refuses the transfer', async () => {
+    const h = harness({
+      transferError: Object.assign(new Error('blocked'), {
+        response: { reasonCode: 'business_mode_mismatch' },
+      }),
+    });
+
+    await h.service.requestHandoff(
+      ctx,
+      'conversation',
+      'sales',
+      undefined,
+      routing,
+    );
+
+    expect(h.transition).toHaveBeenCalledTimes(1);
+    expect(h.distributeOpportunityOwner).not.toHaveBeenCalled();
+    expect(routedWith(h)).toMatchObject({ userId: null });
+    expect(routedWith(h).fallbackReason).toBeTruthy();
+  });
+
+  it('keeps the deal in the pipeline when nobody could be distributed', async () => {
+    const h = harness({ distributeError: new Error('no_eligible_assignee') });
+
+    await h.service.requestHandoff(
+      ctx,
+      'conversation',
+      'sales',
+      undefined,
+      routing,
+    );
+
+    expect(h.transferPipeline).toHaveBeenCalledTimes(1);
+    expect(routedWith(h)).toMatchObject({
+      userId: null,
+      fallbackReason: 'owner_not_distributed',
+      detail: { owner: 'none' },
+    });
   });
 });

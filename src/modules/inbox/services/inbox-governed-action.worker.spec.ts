@@ -356,18 +356,24 @@ describe('InboxGovernedActionWorker handoff routing (reception routes)', () => {
     );
     const resolve = (
       worker as unknown as {
-        resolveHandoffRouting: (decision: unknown) => Promise<unknown>;
+        resolveHandoffRouting: (
+          action: unknown,
+          decision: unknown,
+        ) => Promise<unknown>;
       }
     ).resolveHandoffRouting.bind(worker);
     return {
       findOneBy,
       run: () =>
-        resolve({
-          agentId: 'agent',
-          tenantId: 'tenant',
-          workspaceId: 'workspace',
-          proposal: { handoff_route_id: handoffRouteId },
-        }),
+        resolve(
+          { id: 'action-1', tenantId: 'tenant', workspaceId: 'workspace' },
+          {
+            agentId: 'agent',
+            tenantId: 'tenant',
+            workspaceId: 'workspace',
+            proposal: { handoff_route_id: handoffRouteId },
+          },
+        ),
     };
   }
 
@@ -415,6 +421,34 @@ describe('InboxGovernedActionWorker handoff routing (reception routes)', () => {
     },
   );
 
+  it('routes to a pipeline by id, with the entry stage when it has one', async () => {
+    const PIPELINE = '7c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f';
+    const STAGE = '9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a';
+    const h = routing(
+      reception({
+        routes: [
+          route('a', MARINA),
+          {
+            ...route('p', PIPELINE),
+            targetType: 'pipeline',
+            stageId: STAGE,
+          },
+        ],
+      }),
+      'p',
+    );
+    await expect(h.run()).resolves.toEqual({
+      routeId: 'p',
+      source: 'model',
+      targetType: 'pipeline',
+      userId: null,
+      pipelineId: PIPELINE,
+      stageId: STAGE,
+      idempotencyKey: 'handoff:action-1:route-pipeline',
+      agentId: 'agent',
+    });
+  });
+
   it('keeps the usual handoff without a default route and no match', async () => {
     const h = routing(reception({ routes: [route('a', MARINA)] }), null);
     await expect(h.run()).resolves.toBeUndefined();
@@ -428,7 +462,10 @@ describe('InboxGovernedActionWorker handoff routing (reception routes)', () => {
 
   it('does not route for an agent that is not the reception one', async () => {
     const h = routing(
-      { ...reception({ routes: [route('a', MARINA)], defaultRouteId: 'a' }), type: 'sales' },
+      {
+        ...reception({ routes: [route('a', MARINA)], defaultRouteId: 'a' }),
+        type: 'sales',
+      },
       'a',
     );
     await expect(h.run()).resolves.toBeUndefined();

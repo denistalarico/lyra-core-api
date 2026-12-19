@@ -17,9 +17,9 @@ export const HANDOFF_ROUTE_TARGET_TYPES = ['user', 'pipeline'] as const;
 export type HandoffRouteTargetType =
   (typeof HANDOFF_ROUTE_TARGET_TYPES)[number];
 
-/** O que o runtime já sabe executar. O pipeline entra na etapa 2. */
+/** O que o runtime sabe executar: pessoa (etapa 1) e pipeline (etapa 2). */
 export const HANDOFF_ROUTE_ACTIVE_TARGET_TYPES: readonly HandoffRouteTargetType[] =
-  ['user'];
+  ['user', 'pipeline'];
 
 /** Papéis que têm rotas. Outros tipos guardam o valor, mas ele não age. */
 export const HANDOFF_ROUTE_AGENT_TYPES: readonly string[] = [
@@ -101,7 +101,9 @@ export function readHandoffRoutes(policy: unknown): HandoffRoutes {
         ),
         targetType: route.targetType as HandoffRouteTargetType,
         targetId: route.targetId,
-        ...(typeof route.stageId === 'string' && UUID.test(route.stageId)
+        ...(route.targetType === 'pipeline' &&
+        typeof route.stageId === 'string' &&
+        UUID.test(route.stageId)
           ? { stageId: route.stageId }
           : {}),
       });
@@ -176,11 +178,22 @@ export function normalizeHandoffRoutes(input: {
       throw new HandoffRoutesError('route_target_type_unsupported');
     if (typeof route.targetId !== 'string' || !UUID.test(route.targetId))
       throw new HandoffRoutesError('route_target_invalid');
+    // O estágio de entrada só existe para pipeline; vazio = o primeiro estágio
+    // humano ou híbrido do pipeline, escolhido no envio.
+    let stageId: string | null = null;
+    if (route.targetType === 'pipeline') {
+      if (route.stageId !== undefined && route.stageId !== null) {
+        if (typeof route.stageId !== 'string' || !UUID.test(route.stageId))
+          throw new HandoffRoutesError('route_stage_invalid');
+        stageId = route.stageId;
+      }
+    }
     routes.push({
       id: route.id,
       description,
       targetType: route.targetType as HandoffRouteTargetType,
       targetId: route.targetId,
+      ...(stageId ? { stageId } : {}),
     });
   }
   const defaultRouteId =

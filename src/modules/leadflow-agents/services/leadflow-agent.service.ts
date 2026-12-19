@@ -12,6 +12,8 @@ import { randomUUID } from 'node:crypto';
 import type { RequestContext } from '../../../common/context/request-context.interface';
 import { resolveCompanyAwareScope } from '../../../common/context/company-aware-scope';
 import { CLIENT_AREA_ACTOR_ROLE } from '../../client-area/client-area.types';
+import { CrmPipelineEntity } from '../../crm/entities/crm-pipeline.entity';
+import { CrmStageEntity } from '../../crm/entities/crm-stage.entity';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
 import { InboxChannelEntity } from '../../inbox/entities/inbox-channel.entity';
 import {
@@ -1434,7 +1436,10 @@ export class LeadFlowAgentService {
     ctx: RequestContext,
     stored: LeadFlowAgentEntity['handoffPolicy'],
     incoming: NonNullable<PatchAgentDto['handoffPolicy']>,
-  ): Promise<{ routes?: LeadFlowJsonObject[]; defaultRouteId?: string | null }> {
+  ): Promise<{
+    routes?: LeadFlowJsonObject[];
+    defaultRouteId?: string | null;
+  }> {
     if (incoming.routes === undefined && incoming.defaultRouteId === undefined)
       return {};
     const previous = readHandoffRoutes(stored);
@@ -1455,16 +1460,18 @@ export class LeadFlowAgentService {
       }
       throw error;
     }
-    const retained = new Set(
-      previous.routes.map((route) => `${route.id}:${route.targetId}`),
-    );
+    const keyOf = (route: {
+      id: string;
+      targetId: string;
+      stageId?: string | null;
+    }) => `${route.id}:${route.targetId}:${route.stageId ?? ''}`;
+    const retained = new Set(previous.routes.map(keyOf));
     const toCheck = [
       ...new Set(
         normalized.routes
           .filter(
             (route) =>
-              route.targetType === 'user' &&
-              !retained.has(`${route.id}:${route.targetId}`),
+              route.targetType === 'user' && !retained.has(keyOf(route)),
           )
           .map((route) => route.targetId),
       ),
@@ -1486,6 +1493,42 @@ export class LeadFlowAgentService {
         throw new BadRequestException(
           'Handoff routes are invalid: route_target_not_member.',
         );
+      }
+    }
+    // Pipeline novo: precisa existir neste tenant e workspace, estar ativo, e o
+    // estágio de entrada (se houver) precisa ser dele. O envio confere de novo.
+    const pipelinesToCheck = normalized.routes.filter(
+      (route) => route.targetType === 'pipeline' && !retained.has(keyOf(route)),
+    );
+    if (pipelinesToCheck.length && ctx.role !== CLIENT_AREA_ACTOR_ROLE) {
+      const workspaceId = this.requireWorkspaceId(ctx);
+      const manager = this.agentsRepository.manager;
+      for (const route of pipelinesToCheck) {
+        const pipeline = await manager
+          .getRepository(CrmPipelineEntity)
+          .findOneBy({
+            id: route.targetId,
+            tenantId: ctx.tenantId,
+            workspaceId,
+          });
+        if (!pipeline || pipeline.status !== 'active') {
+          throw new BadRequestException(
+            'Handoff routes are invalid: route_target_not_pipeline.',
+          );
+        }
+        if (route.stageId) {
+          const stage = await manager.getRepository(CrmStageEntity).findOneBy({
+            id: route.stageId,
+            tenantId: ctx.tenantId,
+            workspaceId,
+            pipelineId: pipeline.id,
+          });
+          if (!stage) {
+            throw new BadRequestException(
+              'Handoff routes are invalid: route_stage_not_in_pipeline.',
+            );
+          }
+        }
       }
     }
     return {

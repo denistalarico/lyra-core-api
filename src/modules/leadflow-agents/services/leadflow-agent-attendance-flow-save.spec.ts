@@ -109,6 +109,7 @@ describe('saving the handoff routes', () => {
   const PAULO = '5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
   type RoutesInternals = {
     workspaceUsersRepository: { find: jest.Mock };
+    agentsRepository: { manager: { getRepository: jest.Mock } };
     requireWorkspaceId: (ctx: unknown) => string;
     validateHandoffRoutes: (
       ctx: { tenantId: string; workspaceId: string; role?: string },
@@ -137,9 +138,25 @@ describe('saving the handoff routes', () => {
       LeadFlowAgentService.prototype,
     ) as unknown as RoutesInternals;
     instance.workspaceUsersRepository = { find };
+    const pipelines: Array<Record<string, unknown>> = [];
+    const stages: Array<Record<string, unknown>> = [];
+    const match = (list: Array<Record<string, unknown>>, where: Record<string, unknown>) =>
+      Promise.resolve(
+        list.find((item) =>
+          Object.entries(where).every(([key, value]) => item[key] === value),
+        ) ?? null,
+      );
+    instance.agentsRepository = {
+      manager: {
+        getRepository: jest.fn((entity: { name: string }) => ({
+          findOneBy: (where: Record<string, unknown>) =>
+            match(entity.name === 'CrmPipelineEntity' ? pipelines : stages, where),
+        })),
+      },
+    };
     instance.requireWorkspaceId = (value) =>
       (value as { workspaceId: string }).workspaceId;
-    return { instance, find };
+    return { instance, find, pipelines, stages };
   }
 
   it('leaves the routes alone when the screen does not send them', async () => {
@@ -163,6 +180,61 @@ describe('saving the handoff routes', () => {
         workspaceId: 'workspace',
         status: 'active',
       }) as unknown,
+    });
+  });
+
+  describe('routes to a pipeline', () => {
+    const PIPE = '7c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f';
+    const STAGE = '9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a';
+    const pipelineRoute = (stageId?: string) => ({
+      id: 'p',
+      description: 'comprar',
+      targetType: 'pipeline',
+      targetId: PIPE,
+      ...(stageId ? { stageId } : {}),
+    });
+    const scoped = { tenantId: 'tenant', workspaceId: 'workspace' };
+
+    it('saves a route to an active pipeline of this workspace, with its own stage', async () => {
+      const { instance, pipelines, stages } = routesService([]);
+      pipelines.push({ id: PIPE, ...scoped, status: 'active' });
+      stages.push({ id: STAGE, ...scoped, pipelineId: PIPE });
+      await expect(
+        instance.validateHandoffRoutes(ctx, {}, { routes: [pipelineRoute(STAGE)] }),
+      ).resolves.toMatchObject({
+        routes: [expect.objectContaining({ targetId: PIPE, stageId: STAGE })],
+      });
+    });
+
+    it.each([
+      ['a pipeline of another tenant', { tenantId: 'other' }],
+      ['an archived pipeline', { status: 'archived' }],
+    ])('refuses %s (400)', async (_label, override) => {
+      const { instance, pipelines } = routesService([]);
+      pipelines.push({ id: PIPE, ...scoped, status: 'active', ...override });
+      await expect(
+        instance.validateHandoffRoutes(ctx, {}, { routes: [pipelineRoute()] }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('refuses an entry stage from another pipeline (400)', async () => {
+      const { instance, pipelines, stages } = routesService([]);
+      pipelines.push({ id: PIPE, ...scoped, status: 'active' });
+      stages.push({ id: STAGE, ...scoped, pipelineId: 'another-pipeline' });
+      await expect(
+        instance.validateHandoffRoutes(ctx, {}, { routes: [pipelineRoute(STAGE)] }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('keeps a stored route as it is, without asking the CRM again', async () => {
+      const { instance } = routesService([]);
+      await expect(
+        instance.validateHandoffRoutes(
+          ctx,
+          { routes: [pipelineRoute()] },
+          { routes: [pipelineRoute()] },
+        ),
+      ).resolves.toMatchObject({ routes: [expect.objectContaining({ id: 'p' })] });
     });
   });
 

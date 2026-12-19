@@ -34,6 +34,26 @@ describe('reception handoff routes', () => {
       });
     });
 
+    it('accepts a route to a pipeline, with or without an entry stage', () => {
+      const stageId = '9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a';
+      const normalized = normalizeHandoffRoutes({
+        routes: [
+          { ...route('p1'), targetType: 'pipeline', targetId: PIPELINE },
+          {
+            ...route('p2'),
+            targetType: 'pipeline',
+            targetId: PIPELINE,
+            stageId,
+          },
+          // A person has no stage: it is dropped, never trusted.
+          { ...route('u'), stageId },
+        ],
+      });
+      expect(normalized.routes[0]).not.toHaveProperty('stageId');
+      expect(normalized.routes[1].stageId).toBe(stageId);
+      expect(normalized.routes[2]).not.toHaveProperty('stageId');
+    });
+
     it('treats no default as no default', () => {
       expect(
         normalizeHandoffRoutes({ routes: [route('a')] }).defaultRouteId,
@@ -52,9 +72,17 @@ describe('reception handoff routes', () => {
         { routes: [{ ...route('a'), targetType: 'sector' }] },
       ],
       [
-        // Pipelines are part of the model but not executable yet.
-        'route_target_type_unsupported',
-        { routes: [{ ...route('a'), targetType: 'pipeline', targetId: PIPELINE }] },
+        'route_stage_invalid',
+        {
+          routes: [
+            {
+              ...route('a'),
+              targetType: 'pipeline',
+              targetId: PIPELINE,
+              stageId: 'primeira',
+            },
+          ],
+        },
       ],
       ['default_route_unknown', { routes: [route('a')], defaultRouteId: 'z' }],
     ])('refuses with %s', (code, input) => {
@@ -107,7 +135,7 @@ describe('reception handoff routes', () => {
     };
 
     it('only acts for the reception agent', () => {
-      expect(activeHandoffRoutes('reception', policy).routes).toHaveLength(1);
+      expect(activeHandoffRoutes('reception', policy).routes).toHaveLength(2);
       for (const type of ['sales', 'qualifier', 'support', 'custom', null]) {
         expect(activeHandoffRoutes(type, policy)).toEqual({
           routes: [],
@@ -116,10 +144,17 @@ describe('reception handoff routes', () => {
       }
     });
 
-    it('does not act on destinations the runtime cannot run yet', () => {
+    it('acts on people and on pipelines', () => {
       const active = activeHandoffRoutes('reception', policy);
+      expect(active.routes.map((item) => item.id)).toEqual(['a', 'p']);
+      expect(active.defaultRouteId).toBe('p');
+    });
+
+    it('does not act on a destination type it does not know', () => {
+      const active = activeHandoffRoutes('reception', {
+        routes: [route('a'), { ...route('s'), targetType: 'sector' }],
+      });
       expect(active.routes.map((item) => item.id)).toEqual(['a']);
-      expect(active.defaultRouteId).toBeNull();
     });
   });
 

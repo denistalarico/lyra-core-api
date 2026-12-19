@@ -6,13 +6,15 @@ import {
   Optional,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource, EntityManager, In } from 'typeorm';
 import type { RequestContext } from '../../../common/context/request-context.interface';
 import {
   AgencyWorkspaceUserEntity as WorkspaceUserEntity,
   AgencyUserProfileEntity as UserProfileEntity,
 } from '../../agency/entities/agency-settings.entities';
 import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
+import { CrmPipelineEntity } from '../../crm/entities/crm-pipeline.entity';
+import { CrmStageEntity } from '../../crm/entities/crm-stage.entity';
 import { CrmOpportunityCommandService } from '../../crm/services/crm-opportunity-command.service';
 import { LeadFlowAgentEntity } from '../../leadflow-agents/entities/leadflow-agent.entity';
 import { InboxAgentDecisionEntity } from '../entities/inbox-agent-decision.entity';
@@ -59,13 +61,26 @@ export type HandoffOpportunityTransfer = {
  * Para quem o handoff foi roteado (rota de transferência do agente de
  * Recepção). O destino já passou pela escolha do modelo e pelo catálogo; aqui
  * ele é validado de novo no momento do envio.
+ *
+ * `user`: `userId` é a pessoa. `pipeline`: o handoff leva a oportunidade ao
+ * pipeline e `userId` passa a ser quem recebeu a oportunidade lá (preenchido
+ * por `routeToPipeline`; null = ninguém, e o handoff segue pelo caminho de
+ * sempre, com `fallbackReason` registrado).
  */
 export type HandoffRouting = {
   routeId: string;
   /** `model`: o modelo escolheu a rota. `default`: valeu a rota padrão. */
   source: 'model' | 'default';
-  targetType: 'user';
-  userId: string;
+  targetType: 'user' | 'pipeline';
+  userId: string | null;
+  pipelineId?: string | null;
+  stageId?: string | null;
+  /** Base das chaves de idempotência da transferência e da distribuição. */
+  idempotencyKey?: string;
+  agentId?: string | null;
+  fallbackReason?: string | null;
+  /** Só ids e rótulos curtos: vão para o evento da conversa. */
+  detail?: Record<string, string | boolean | null>;
 };
 
 @Injectable()
@@ -206,6 +221,17 @@ export class ConversationOwnershipService {
     transfer?: HandoffOpportunityTransfer,
     routing?: HandoffRouting,
   ): Promise<InboxConversationEntity> {
+    // Rota para pipeline: a oportunidade vai antes, porque quem a recebe é
+    // quem a conversa e o aviso do handoff passam a ter. Qualquer falha cai no
+    // handoff de sempre (inclusive na transferência herdada): o contato nunca
+    // fica sem destino.
+    let effective = routing;
+    let routedToPipeline = false;
+    if (routing?.targetType === 'pipeline') {
+      const routed = await this.routeToPipeline(ctx, conversationId, routing);
+      effective = routed.routing;
+      routedToPipeline = routed.transferred;
+    }
     const conversation = await this.transition(
       ctx,
       conversationId,
@@ -213,9 +239,11 @@ export class ConversationOwnershipService {
       reason,
       undefined,
       undefined,
-      routing,
+      effective,
     );
-    if (!transfer) return conversation;
+    // A rota que levou a oportunidade ao pipeline substitui a transferência
+    // herdada: as duas juntas moveriam o mesmo negócio duas vezes.
+    if (!transfer || routedToPipeline) return conversation;
 
     try {
       if (!transfer.pipelineId || !transfer.stageId) {
@@ -731,6 +759,211 @@ export class ConversationOwnershipService {
   }
 
   /**
+   * Rota para pipeline: leva a oportunidade da conversa ao pipeline escolhido e
+   * entrega a quem vai cuidar dela. Valida tudo de novo agora (a configuração
+   * pode ter mudado desde que o modelo escolheu): pipeline do mesmo tenant,
+   * workspace e empresa, ativo, no mesmo Business Mode da oportunidade, com
+   * estágio de entrada humano ou híbrido e ao menos uma pessoa ativa para
+   * receber. Nunca lança: a falha devolve `fallbackReason` e o handoff segue
+   * pelo caminho de sempre, sem mexer na oportunidade.
+   *
+   * Dono da oportunidade: sem dono, o pipeline distribui entre as pessoas
+   * dele (menor carga); com dono que participa do pipeline, o dono fica (a
+   * distribuição nunca sobrescreve uma atribuição); com dono de fora do
+   * pipeline, a rota não vale. A distribuição do CRM não avisa ninguém, então
+   * o único aviso é o do handoff, que vai para quem recebeu.
+   */
+  private async routeToPipeline(
+    ctx: RequestContext,
+    conversationId: string,
+    routing: HandoffRouting,
+  ): Promise<{ routing: HandoffRouting; transferred: boolean }> {
+    const fail = (reason: string) => ({
+      routing: { ...routing, userId: null, fallbackReason: reason },
+      transferred: false,
+    });
+    try {
+      if (!this.opportunityCommands)
+        return fail('crm_command_authority_unavailable');
+      if (!routing.pipelineId) return fail('route_pipeline_missing');
+      const tenantId = ctx.tenantId;
+      const workspaceId = ctx.workspaceId;
+      if (!workspaceId) return fail('workspace_missing');
+      const conversation = await this.dataSource
+        .getRepository(InboxConversationEntity)
+        .findOneBy({ id: conversationId, tenantId, workspaceId });
+      if (!conversation) return fail('conversation_not_found');
+      const opportunity = conversation.opportunityId
+        ? await this.dataSource.getRepository(CrmOpportunityEntity).findOneBy({
+            id: conversation.opportunityId,
+            tenantId,
+            workspaceId,
+          })
+        : await this.dataSource.getRepository(CrmOpportunityEntity).findOne({
+            where: {
+              inboxConversationId: conversation.id,
+              tenantId,
+              workspaceId,
+              status: 'open',
+            },
+            order: { createdAt: 'DESC' },
+          });
+      if (!opportunity) return fail('handoff_opportunity_missing');
+      if (opportunity.status !== 'open') return fail('opportunity_not_open');
+
+      const pipeline = await this.dataSource
+        .getRepository(CrmPipelineEntity)
+        .findOneBy({ id: routing.pipelineId, tenantId, workspaceId });
+      if (!pipeline || pipeline.status !== 'active')
+        return fail('target_pipeline_unavailable');
+      if (pipeline.businessMode !== opportunity.businessMode)
+        return fail('business_mode_mismatch');
+      if (
+        (pipeline.companyContextId ?? null) !==
+          (opportunity.companyContextId ?? null) ||
+        (pipeline.agencyClientId ?? null) !==
+          (opportunity.agencyClientId ?? null)
+      )
+        return fail('pipeline_scope_mismatch');
+
+      const stage = await this.pickEntryStage(
+        pipeline,
+        routing.stageId ?? null,
+      );
+      if (!stage) return fail('target_stage_unavailable');
+
+      // Quem pode receber: participantes e dono do pipeline, só os ativos.
+      const pool = [
+        ...new Set(
+          [
+            ...(Array.isArray(pipeline.allowedUserIds)
+              ? pipeline.allowedUserIds
+              : []),
+            pipeline.ownerUserId,
+          ].filter((id): id is string => typeof id === 'string' && id !== ''),
+        ),
+      ];
+      const members = pool.length
+        ? await this.dataSource.getRepository(WorkspaceUserEntity).find({
+            where: {
+              tenantId,
+              workspaceId,
+              userId: In(pool),
+              status: 'active',
+            },
+          })
+        : [];
+      const eligible = new Set(
+        members
+          .map((member) => member.userId)
+          .filter((id): id is string => Boolean(id)),
+      );
+      if (eligible.size === 0) return fail('pipeline_no_eligible_users');
+      const currentOwner = opportunity.assignedUserId;
+      if (currentOwner && !eligible.has(currentOwner))
+        return fail('owner_outside_pipeline');
+
+      const key = routing.idempotencyKey ?? `handoff-route:${conversationId}`;
+      const actor = routing.agentId
+        ? ({ type: 'ai', agentId: routing.agentId } as const)
+        : ({ type: 'system' } as const);
+      let current = opportunity;
+      if (opportunity.pipelineId !== pipeline.id) {
+        const moved = await this.opportunityCommands.transferPipeline(
+          ctx,
+          opportunity.id,
+          pipeline.id,
+          stage.id,
+          {
+            actor,
+            expectedVersion: opportunity.rowVersion,
+            idempotencyKey: `${key}:pipeline-transfer`,
+            correlationId: conversation.id,
+            causationId: conversation.id,
+            reason: 'handoff_pipeline_transfer',
+            transferMode: 'handoff',
+            metadata: {
+              conversationId: conversation.id,
+              routeId: routing.routeId,
+            },
+          },
+        );
+        current = moved.opportunity;
+      }
+
+      let ownerUserId = current.assignedUserId ?? null;
+      let ownerSource: 'kept' | 'distributed' | 'none' = ownerUserId
+        ? 'kept'
+        : 'none';
+      if (!ownerUserId) {
+        try {
+          const distributed =
+            await this.opportunityCommands.distributeOpportunityOwner(
+              ctx,
+              current.id,
+              { strategy: 'least_volume' },
+              {
+                actor,
+                expectedVersion: current.rowVersion,
+                idempotencyKey: `${key}:owner`,
+                correlationId: conversation.id,
+                causationId: conversation.id,
+                reason: 'handoff_pipeline_route',
+              },
+            );
+          ownerUserId = distributed.assignedUserId || null;
+          if (ownerUserId) ownerSource = 'distributed';
+        } catch {
+          // A oportunidade já está no pipeline; sem dono, o aviso segue pelo
+          // caminho de sempre e o evento registra que ninguém recebeu.
+        }
+      }
+      return {
+        routing: {
+          ...routing,
+          stageId: stage.id,
+          userId: ownerUserId,
+          fallbackReason: ownerUserId ? null : 'owner_not_distributed',
+          detail: { opportunityId: current.id, owner: ownerSource },
+        },
+        transferred: true,
+      };
+    } catch (error) {
+      return fail(ownershipErrorCode(error));
+    }
+  }
+
+  /**
+   * Estágio de entrada do pipeline: o configurado na rota, se for do pipeline,
+   * aberto e não gerido só pela IA; senão o primeiro por ordem que cumpre isso.
+   */
+  private async pickEntryStage(
+    pipeline: CrmPipelineEntity,
+    configuredStageId: string | null,
+  ): Promise<CrmStageEntity | null> {
+    const stages = await this.dataSource.getRepository(CrmStageEntity).find({
+      where: {
+        tenantId: pipeline.tenantId,
+        workspaceId: pipeline.workspaceId,
+        pipelineId: pipeline.id,
+      },
+      order: { sortOrder: 'ASC' },
+    });
+    const usable = stages.filter(
+      (stage) =>
+        !stage.isWonStage &&
+        !stage.isLostStage &&
+        stage.type !== 'won' &&
+        stage.type !== 'lost' &&
+        stage.operationMode !== 'ai_managed',
+    );
+    if (configuredStageId) {
+      return usable.find((stage) => stage.id === configuredStageId) ?? null;
+    }
+    return usable[0] ?? null;
+  }
+
+  /**
    * A conversa passa a ser da pessoa da rota, e só ela é avisada (a rota
    * substitui `targetUserIds`). A pessoa é conferida agora: se saiu da equipe
    * ou não é do mesmo workspace, devolve null e o handoff segue pela rota de
@@ -741,6 +974,7 @@ export class ConversationOwnershipService {
     conversation: InboxConversationEntity,
     routing: HandoffRouting,
   ): Promise<string | null> {
+    if (!routing.userId) return null;
     const member = await manager.getRepository(WorkspaceUserEntity).findOne({
       where: {
         tenantId: conversation.tenantId,
@@ -783,9 +1017,14 @@ export class ConversationOwnershipService {
         routeId: routing.routeId,
         source: routing.source,
         targetType: routing.targetType,
+        ...(routing.pipelineId ? { pipelineId: routing.pipelineId } : {}),
+        ...(routing.stageId ? { stageId: routing.stageId } : {}),
+        ...(routing.detail ?? {}),
         // Só o id: quem recebeu está na conversa, o nome não precisa do log.
         userId: routedUserId,
-        ...(routedUserId ? {} : { reason: 'target_user_unavailable' }),
+        ...(routedUserId
+          ? {}
+          : { reason: routing.fallbackReason ?? 'target_user_unavailable' }),
         ownershipVersion: conversation.ownershipVersion,
       },
     });

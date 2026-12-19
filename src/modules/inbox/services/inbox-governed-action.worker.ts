@@ -180,7 +180,7 @@ export class InboxGovernedActionWorker
       } else if (action.actionType === 'handoff') {
         const planned = this.plannedAction(decision, action.actionKey);
         const transfer = await this.resolveHandoffTransfer(action, decision);
-        const routing = await this.resolveHandoffRouting(decision);
+        const routing = await this.resolveHandoffRouting(action, decision);
         await this.ownership.requestHandoff(
           {
             tenantId: action.tenantId,
@@ -241,6 +241,7 @@ export class InboxGovernedActionWorker
    * de sempre (undefined). A pessoa é conferida de novo no ownership.
    */
   private async resolveHandoffRouting(
+    action: InboxGovernedActionEntity,
     decision: InboxAgentDecisionEntity,
   ): Promise<HandoffRouting | undefined> {
     if (!decision.agentId) return undefined;
@@ -259,6 +260,18 @@ export class InboxGovernedActionWorker
         ?.handoff_route_id,
     );
     if (!picked.route || picked.source === 'none') return undefined;
+    if (picked.route.targetType === 'pipeline') {
+      return {
+        routeId: picked.route.id,
+        source: picked.source,
+        targetType: 'pipeline',
+        userId: null,
+        pipelineId: picked.route.targetId,
+        stageId: picked.route.stageId ?? null,
+        idempotencyKey: `handoff:${action.id}:route-pipeline`,
+        agentId: agent.id,
+      };
+    }
     return {
       routeId: picked.route.id,
       source: picked.source,

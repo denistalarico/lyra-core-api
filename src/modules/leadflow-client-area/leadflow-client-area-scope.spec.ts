@@ -342,6 +342,7 @@ describe('CA11 closed scope adapter', () => {
     const { service, query } = setup();
     const agencyUser = randomUUID();
     const clientUser = randomUUID();
+    const foreignPipeline = randomUUID();
     const route = (routeId: string, targetId: string) => ({
       id: routeId,
       description: 'falar sobre uma reclamação',
@@ -351,6 +352,7 @@ describe('CA11 closed scope adapter', () => {
     query.mockImplementation((sql: string, values: unknown[]) => {
       if (sql.includes('client_area_memberships'))
         return Promise.resolve(values[4] === clientUser ? [{ id: 'm' }] : []);
+      if (values[4] === foreignPipeline) return Promise.resolve([]);
       return Promise.resolve([
         {
           ...row,
@@ -381,11 +383,26 @@ describe('CA11 closed scope adapter', () => {
     expect(
       await patch({ handoffPolicy: { routes: [route('b', randomUUID())] } }),
     ).toBeNull();
-    // Destinations other than a person are not accepted from the client area.
+    // A new pipeline route must point to a pipeline of this company.
+    const pipelineRoute = (targetId: string) => ({
+      ...route('b', targetId),
+      targetType: 'pipeline',
+    });
+    expect(
+      await patch({
+        handoffPolicy: { routes: [pipelineRoute(randomUUID())] },
+      }),
+    ).not.toBeNull();
+    expect(
+      await patch({
+        handoffPolicy: { routes: [pipelineRoute(foreignPipeline)] },
+      }),
+    ).toBeNull();
+    // Destinations that are neither a person nor a pipeline are refused.
     expect(
       await patch({
         handoffPolicy: {
-          routes: [{ ...route('b', clientUser), targetType: 'pipeline' }],
+          routes: [{ ...route('b', clientUser), targetType: 'sector' }],
         },
       }),
     ).toBeNull();

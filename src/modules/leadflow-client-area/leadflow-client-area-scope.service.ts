@@ -524,22 +524,40 @@ export class LeadFlowClientAreaScopeService implements OnModuleInit {
       }
       if (body.handoffPolicy.routes !== undefined) {
         if (!Array.isArray(body.handoffPolicy.routes)) return null;
-        // As rotas de transferência apontam para pessoas: as que a agência já
-        // definiu ficam como estão; uma nova precisa ser membro.
+        // As rotas de transferência apontam para pessoas ou pipelines: as que a
+        // agência já definiu ficam como estão; uma nova precisa ser membro ou
+        // um pipeline da própria empresa.
         const retainedRoutes = new Set(
           object(primary?.handoff) && Array.isArray(primary.handoff.routes)
             ? (primary.handoff.routes as unknown[]).map((route) =>
-                object(route) ? `${route.id}:${route.targetId}` : '',
+                object(route)
+                  ? `${route.id}:${route.targetId}:${route.stageId ?? ''}`
+                  : '',
               )
             : [],
         );
         for (const route of body.handoffPolicy.routes as unknown[]) {
           if (!object(route)) return null;
           if (
-            !retainedRoutes.has(`${route.id}:${route.targetId}`) &&
-            (route.targetType !== 'user' || !(await member(route.targetId)))
+            retainedRoutes.has(
+              `${route.id}:${route.targetId}:${route.stageId ?? ''}`,
+            )
           )
+            continue;
+          if (route.targetType === 'user') {
+            if (!(await member(route.targetId))) return null;
+          } else if (route.targetType === 'pipeline') {
+            // Pipeline novo: da própria empresa, e o estágio de entrada é dele.
+            const routePipeline = await load('pipeline', route.targetId);
+            if (!routePipeline) return null;
+            if (route.stageId !== undefined && route.stageId !== null) {
+              const routeStage = await load('stage', route.stageId);
+              if (!routeStage || routeStage.parent !== routePipeline.id)
+                return null;
+            }
+          } else {
             return null;
+          }
         }
       }
     }
