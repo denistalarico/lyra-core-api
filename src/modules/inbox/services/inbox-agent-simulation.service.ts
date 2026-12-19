@@ -39,6 +39,7 @@ import {
   type ScopeRedirects,
 } from '../runtime/agent-scope';
 import { isAgentIntent } from '../../leadflow-agents/catalog/agent-scope.catalog';
+import { flowTestIdempotencyKey } from '../flow-test/flow-test.limits';
 import {
   applyDispositionOutcome,
   farewellLanguageOf,
@@ -143,10 +144,16 @@ export class InboxAgentSimulationService {
     private readonly playbookState: ConversationPlaybookStateService,
   ) {}
 
+  /**
+   * `options.flowTest` marks the calls as a "Testar fluxo" test: the ledger
+   * rows get the `flow_test:` key, which the live budget does not count (see
+   * `flow-test.limits.ts`). Only server code passes it, never a request.
+   */
   async simulate(
     ctx: RequestContext,
     agentId: string,
     dto: SimulateAgentDecisionDto,
+    options: { flowTest?: { scope: string } } = {},
   ) {
     const workspaceId = ctx.workspaceId;
     if (!workspaceId)
@@ -405,7 +412,14 @@ export class InboxAgentSimulationService {
           tenantId: ctx.tenantId,
           workspaceId,
           correlationId,
-          idempotencyKey: `simulation:${correlationId}:decision${attempt ? ':repair' : ''}`,
+          idempotencyKey: options.flowTest
+            ? flowTestIdempotencyKey(
+                agent.id,
+                options.flowTest.scope,
+                correlationId,
+                attempt > 0,
+              )
+            : `simulation:${correlationId}:decision${attempt ? ':repair' : ''}`,
           agent: { id: agent.id, versionId: null, snapshot: contract },
           businessMode,
           workspaceConfig: settings?.agentConfig ?? {},

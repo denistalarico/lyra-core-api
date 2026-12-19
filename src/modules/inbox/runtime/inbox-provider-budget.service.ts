@@ -1,6 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+import {
+  FLOW_TEST_KEY_PREFIX,
+  FLOW_TEST_LIMITS,
+  isFlowTestKey,
+} from '../flow-test/flow-test.limits';
 import { InboxRuntimeConfigService } from './inbox-runtime-config.service';
 import {
   InboxProviderError,
@@ -49,6 +54,9 @@ export class InboxProviderBudgetService {
     imageCount?: number;
   }): Promise<InboxBudgetReservation> {
     const reservedCostUsd = this.reservationCost(input.operation);
+    // A "Testar fluxo" call is counted on its own, against its own ceiling: the
+    // live budget never sees it, and it never sees the live calls.
+    const flowTest = isFlowTestKey(input.idempotencyKey);
     return this.dataSource.transaction(async (manager) => {
       const lockKey = [
         input.tenantId,
@@ -116,8 +124,14 @@ export class InboxProviderBudgetService {
            COALESCE(SUM(image_count), 0)::int AS image_inputs
          FROM inbox_provider_usage_ledger
          WHERE tenant_id = $1 AND workspace_id = $2 AND session_id = $3
-           AND created_at >= date_trunc('day', now())`,
-        [input.tenantId, input.workspaceId, this.config.activationSessionId],
+           AND created_at >= date_trunc('day', now())
+           AND (left(idempotency_key, ${FLOW_TEST_KEY_PREFIX.length}) = '${FLOW_TEST_KEY_PREFIX}') = $4`,
+        [
+          input.tenantId,
+          input.workspaceId,
+          this.config.activationSessionId,
+          flowTest,
+        ],
       );
       assertBudgetAvailable(
         {
@@ -127,13 +141,21 @@ export class InboxProviderBudgetService {
           visionCalls: Number(rows[0]?.vision_calls ?? 0),
           imageInputs: Number(rows[0]?.image_inputs ?? 0),
         },
-        {
-          budgetUsd: this.config.budgetUsd,
-          maxDecisionCalls: this.config.maxDecisionCalls,
-          maxTranscriptionCalls: this.config.maxTranscriptionCalls,
-          maxVisionCalls: this.config.maxVisionCalls,
-          maxImageInputs: this.config.maxImageInputs,
-        },
+        flowTest
+          ? {
+              budgetUsd: FLOW_TEST_LIMITS.usdPerTenantPerDay,
+              maxDecisionCalls: FLOW_TEST_LIMITS.callsPerTenantPerDay,
+              maxTranscriptionCalls: 0,
+              maxVisionCalls: 0,
+              maxImageInputs: 0,
+            }
+          : {
+              budgetUsd: this.config.budgetUsd,
+              maxDecisionCalls: this.config.maxDecisionCalls,
+              maxTranscriptionCalls: this.config.maxTranscriptionCalls,
+              maxVisionCalls: this.config.maxVisionCalls,
+              maxImageInputs: this.config.maxImageInputs,
+            },
         input.operation,
         reservedCostUsd,
         input.imageCount ?? 0,

@@ -88,6 +88,7 @@ import { InboxAutonomyAdminService } from './services/inbox-autonomy-admin.servi
 import { InboxAutonomyAdminController } from './inbox-autonomy-admin.controller';
 import { InboxAgentSimulationController } from './inbox-agent-simulation.controller';
 import { InboxAgentSimulationService } from './services/inbox-agent-simulation.service';
+import { InboxFlowTestService } from './services/inbox-flow-test.service';
 import { InboxAttendanceAnalysisService } from './services/inbox-attendance-analysis.service';
 import { ConversationPlaybookStateService } from './runtime/conversation-playbook-state.service';
 import { CrmModule } from '../crm/crm.module';
@@ -254,6 +255,7 @@ import { InboxContactBlockService } from './services/inbox-contact-block.service
     InboxWebchatLeadService,
     InboxAutonomyAdminService,
     InboxAgentSimulationService,
+    InboxFlowTestService,
     InboxAttendanceAnalysisService,
     ConversationPlaybookStateService,
     InstagramOAuthService,
