@@ -767,7 +767,22 @@ export function normalizeAttendanceFlow(
   walk(entryNodeId, 0);
   if (reached.size !== nodes.length)
     fail('every step must be reachable from the entry step.');
-  return { version: 1, entryNodeId: entryNodeId, nodes };
+  // The checklist marker only survives while the flow is a straight line: a
+  // canvas edit that adds a branch silently turns it into a plain flow.
+  const origin =
+    input.origin === 'checklist' && isLinearAttendanceFlow(nodes)
+      ? ({ origin: 'checklist' } as const)
+      : {};
+  return { version: 1, ...origin, entryNodeId: entryNodeId, nodes };
+}
+
+/** No branch: with the tree check, the steps form a single chain. */
+export function isLinearAttendanceFlow(
+  nodes: readonly AttendanceFlowNode[],
+): boolean {
+  return nodes.every(
+    (node) => node.type !== 'branch' && !node.branches?.length,
+  );
 }
 
 function boundedText(

@@ -3,6 +3,7 @@ import {
   playbookKeyOf,
 } from '../../leadflow-settings/catalog/business-mode-fields.catalog';
 import { LeadFlowAgentType } from '../enums/leadflow-agent-type.enum';
+import { isLinearAttendanceFlow } from './agent-attendance.catalog';
 import {
   ATTENDANCE_FLOW_MODELS,
   findAttendanceStepTemplate,
@@ -235,6 +236,67 @@ export function defaultAttendanceFlow(
         ]),
       );
   }
+}
+
+/**
+ * Roles whose new agents start in the Checklist view: the simple, linear form
+ * of the flow (greeting → minimum to collect → invitation → handoff).
+ */
+const CHECKLIST_TYPES: ReadonlySet<string> = new Set([
+  LeadFlowAgentType.Reception,
+  LeadFlowAgentType.Qualifier,
+  LeadFlowAgentType.Sales,
+]);
+
+/**
+ * The minimum the Reception and the Qualifier collect: the name plus up to two
+ * fields of the Business Mode (the mode's own qualification fields).
+ */
+function checklistFlow(
+  businessMode: string | null | undefined,
+  handoffReason: string,
+): AttendanceFlow {
+  const fields = qualificationFields(businessMode, 6)
+    .filter((field) => field.key !== 'lead_name')
+    .slice(0, 2);
+  return flowOf(
+    chain([
+      greeting(),
+      collect('details', 'Entender o que o contato precisa', [
+        { key: 'lead_name', label: 'Nome' },
+        ...fields,
+      ]),
+      invite(),
+      handoff('call', handoffReason),
+    ]),
+  );
+}
+
+/**
+ * What a brand-new agent is created with: `mode: 'flow'` and a flow that is
+ * already whole, so it works without the operator opening the editor. Reception,
+ * Qualification and Sales get the linear checklist (`origin: 'checklist'`); the
+ * other roles, and the restaurant Reception, keep the full default flow.
+ * Existing agents never go through here, and the runtime has no fallback.
+ */
+export function newAgentAttendanceFlow(
+  type: string | null | undefined,
+  businessMode: string | null | undefined,
+): AttendanceFlow {
+  const agentType = (type ?? LeadFlowAgentType.Custom) as LeadFlowAgentType;
+  if (!CHECKLIST_TYPES.has(agentType))
+    return defaultAttendanceFlow(agentType, businessMode);
+  const base =
+    agentType === LeadFlowAgentType.Reception
+      ? businessMode === 'restaurants_food'
+        ? defaultAttendanceFlow(agentType, businessMode)
+        : checklistFlow(businessMode, 'Contato pronto para a equipe seguir')
+      : agentType === LeadFlowAgentType.Qualifier
+        ? checklistFlow(businessMode, 'Lead qualificado para a equipe seguir')
+        : defaultAttendanceFlow(agentType, businessMode);
+  return isLinearAttendanceFlow(base.nodes)
+    ? { ...base, origin: 'checklist' }
+    : base;
 }
 
 function receptionFlow(businessMode: string | null | undefined) {

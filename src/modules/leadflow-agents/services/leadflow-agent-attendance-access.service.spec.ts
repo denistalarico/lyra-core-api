@@ -1,4 +1,6 @@
 import { ForbiddenException } from '@nestjs/common';
+import { LEADFLOW_AGENT_PRESETS } from '../catalog/agent-presets.catalog';
+import { normalizeAgentAttendance } from '../catalog/agent-attendance.catalog';
 import { LeadFlowAgentService } from './leadflow-agent.service';
 import { LeadFlowAgentStatus } from '../enums/leadflow-agent-status.enum';
 import { LeadFlowAgentType } from '../enums/leadflow-agent-type.enum';
@@ -193,5 +195,77 @@ describe('company attendance access', () => {
       ...attendance,
       mode: 'text',
     });
+  });
+});
+
+describe('new agent flow materialization', () => {
+  const materialize = (service: unknown, agent: object, mode: string) =>
+    (
+      service as {
+        materializeNewAgentFlow: (a: object, m: string) => boolean;
+      }
+    ).materializeNewAgentFlow(agent, mode);
+
+  it('turns the flow on with the role checklist and keeps the other attendance fields', () => {
+    const { service } = fixture();
+    const agent = {
+      type: LeadFlowAgentType.Qualifier,
+      behaviorConfig: {
+        attendance: { version: 1, instructions: 'Seja breve.' },
+      },
+    };
+    expect(materialize(service, agent, 'agency_services')).toBe(true);
+    expect(agent.behaviorConfig.attendance).toMatchObject({
+      version: 2,
+      mode: 'flow',
+      instructions: 'Seja breve.',
+      flow: { origin: 'checklist', entryNodeId: 'greet' },
+    });
+  });
+
+  it('works for an agent with an empty behavior config', () => {
+    const { service } = fixture();
+    const agent = { type: LeadFlowAgentType.Custom, behaviorConfig: {} };
+    expect(materialize(service, agent, 'agency_services')).toBe(true);
+    expect(agent.behaviorConfig).toMatchObject({
+      attendance: { mode: 'flow' },
+    });
+  });
+
+  it('never overrides a preset that already chose a mode or a flow', () => {
+    const { service } = fixture();
+    const text = {
+      type: LeadFlowAgentType.Reception,
+      behaviorConfig: { attendance: { version: 2, mode: 'text' } },
+    };
+    expect(materialize(service, text, 'agency_services')).toBe(false);
+    expect(text.behaviorConfig.attendance).toEqual({
+      version: 2,
+      mode: 'text',
+    });
+    const withFlow = {
+      type: LeadFlowAgentType.Reception,
+      behaviorConfig: { attendance },
+    };
+    expect(materialize(service, withFlow, 'restaurants_food')).toBe(false);
+    expect(withFlow.behaviorConfig.attendance).toBe(attendance);
+  });
+
+  it('produces a valid attendance for every preset of every Business Mode', () => {
+    const { service } = fixture();
+    for (const preset of LEADFLOW_AGENT_PRESETS) {
+      const agent = {
+        type: preset.type,
+        behaviorConfig: structuredClone(preset.behaviorConfig),
+      };
+      const changed = materialize(service, agent, preset.businessModeKey);
+      if (!changed) continue;
+      expect(() =>
+        normalizeAgentAttendance(agent.behaviorConfig.attendance, {
+          businessMode: preset.businessModeKey,
+          requireCompleteFlow: true,
+        }),
+      ).not.toThrow();
+    }
   });
 });

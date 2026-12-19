@@ -33,6 +33,7 @@ import {
   registeredOffers,
   type AgentAttendance,
 } from '../catalog/agent-attendance.catalog';
+import { newAgentAttendanceFlow } from '../catalog/attendance-flow.default';
 import {
   ATTENDANCE_REVIEW_METADATA_KEY,
   attendanceTextHash,
@@ -312,7 +313,11 @@ export class LeadFlowAgentService {
     // No bindings exist yet at creation; readiness honestly reports them
     // missing rather than a hard-coded placeholder.
     agent.readiness = this.computeReadiness(agent, active.settings, []);
-    if (dto.behaviorConfig?.attendance !== undefined) {
+    const materialized =
+      dto.behaviorConfig?.attendance === undefined &&
+      !active.isCustomBusinessMode &&
+      this.materializeNewAgentFlow(agent, active.businessModeKey);
+    if (dto.behaviorConfig?.attendance !== undefined || materialized) {
       agent.behaviorConfig = this.validateBehaviorConfig(
         agent.behaviorConfig,
         active.businessModeKey,
@@ -545,6 +550,36 @@ export class LeadFlowAgentService {
         'Somente o proprietário da empresa pode editar o fluxo, o escopo, e o filtro de mensagens.',
       );
     }
+  }
+
+  /**
+   * A new agent is born working: flow on, with the role's checklist/flow. Only
+   * creation calls this (agents that already exist are never touched) and an
+   * attendance that already chose a mode or a flow is left alone.
+   */
+  private materializeNewAgentFlow(
+    agent: LeadFlowAgentEntity,
+    businessMode: string | null | undefined,
+  ): boolean {
+    const current = agent.behaviorConfig.attendance;
+    if (
+      this.isRecord(current) &&
+      (current.mode !== undefined || current.flow !== undefined)
+    )
+      return false;
+    agent.behaviorConfig = {
+      ...agent.behaviorConfig,
+      attendance: {
+        ...(this.isRecord(current) ? current : {}),
+        version: 2,
+        mode: 'flow',
+        flow: newAgentAttendanceFlow(
+          agent.type,
+          businessMode,
+        ) as unknown as LeadFlowJsonObject,
+      },
+    };
+    return true;
   }
 
   private preserveAttendanceFlow(

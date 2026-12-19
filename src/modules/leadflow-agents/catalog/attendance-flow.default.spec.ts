@@ -5,7 +5,11 @@ import {
   normalizeAgentAttendance,
   normalizeAttendanceFlow,
 } from './agent-attendance.catalog';
-import { defaultAttendanceFlow } from './attendance-flow.default';
+import type { AttendanceFlow } from './attendance-flow.catalog';
+import {
+  defaultAttendanceFlow,
+  newAgentAttendanceFlow,
+} from './attendance-flow.default';
 
 const MODES = [...Object.values(LeadFlowBusinessMode), null] as (
   | string
@@ -70,8 +74,8 @@ describe('defaultAttendanceFlow', () => {
     ).toBe(true);
     // A type with no restaurant model keeps the general shape.
     expect(
-      defaultAttendanceFlow('support', 'restaurants_food').nodes.some(
-        (node) => node.templateKey?.startsWith('restaurants_food.'),
+      defaultAttendanceFlow('support', 'restaurants_food').nodes.some((node) =>
+        node.templateKey?.startsWith('restaurants_food.'),
       ),
     ).toBe(false);
   });
@@ -123,10 +127,7 @@ describe('flow start and end on save', () => {
       ),
     ).toThrow(/at least one step/);
     expect(() =>
-      normalizeAgentAttendance(
-        { mode: 'flow' },
-        { requireCompleteFlow: true },
-      ),
+      normalizeAgentAttendance({ mode: 'flow' }, { requireCompleteFlow: true }),
     ).toThrow(/needs a valid flow/);
   });
 
@@ -153,5 +154,90 @@ describe('offerScope', () => {
     expect(normalizeAgentAttendance({ offerScope: [] })).toBeUndefined();
     expect(() => normalizeAgentAttendance({ offerScope: 'Corte' })).toThrow();
     expect(() => normalizeAgentAttendance({ offerScope: [1] })).toThrow();
+  });
+});
+
+describe('newAgentAttendanceFlow (agent born working)', () => {
+  it.each(TYPES.flatMap((type) => MODES.map((mode) => [type, mode])))(
+    'passes the write validation with the flow on for %s in %s',
+    (type, mode) => {
+      const flow = newAgentAttendanceFlow(type, mode);
+      const saved = normalizeAgentAttendance(
+        { mode: 'flow', flow },
+        { businessMode: mode, requireCompleteFlow: true },
+      );
+      expect(saved?.mode).toBe('flow');
+      expect(() =>
+        assertAttendanceFlowComplete(saved!.flow as AttendanceFlow),
+      ).not.toThrow();
+      // What was generated is what is stored: origin survives the round trip.
+      expect(saved?.flow).toEqual(flow);
+    },
+  );
+
+  it.each(['reception', 'qualifier', 'sales'])(
+    'gives %s a linear checklist marked as such',
+    (type) => {
+      for (const mode of ['clinics_esthetics', 'agency_services', null]) {
+        const flow = newAgentAttendanceFlow(type, mode);
+        expect(flow.origin).toBe('checklist');
+        expect(flow.nodes.some((node) => node.type === 'branch')).toBe(false);
+        expect(flow.nodes[0].type).toBe('greeting');
+        expect(flow.nodes.at(-1)?.type).toBe('handoff');
+      }
+    },
+  );
+
+  it('collects the name plus up to two fields of the Business Mode (Reception and Qualifier)', () => {
+    for (const type of ['reception', 'qualifier']) {
+      const flow = newAgentAttendanceFlow(type, 'clinics_esthetics');
+      const collects = flow.nodes.flatMap((node) => node.collects ?? []);
+      expect(collects[0]).toEqual({ key: 'lead_name', label: 'Nome' });
+      expect(collects.length).toBeGreaterThan(1);
+      expect(collects.length).toBeLessThanOrEqual(3);
+      expect(new Set(collects.map((field) => field.key)).size).toBe(
+        collects.length,
+      );
+    }
+  });
+
+  it('keeps the full default flow where a checklist does not fit', () => {
+    for (const type of ['support', 'concierge', 'custom', 'scheduler']) {
+      const flow = newAgentAttendanceFlow(type, 'clinics_esthetics');
+      expect(flow.origin).toBeUndefined();
+      expect(flow).toEqual(defaultAttendanceFlow(type, 'clinics_esthetics'));
+    }
+    const restaurant = newAgentAttendanceFlow('reception', 'restaurants_food');
+    expect(restaurant.origin).toBeUndefined();
+    expect(restaurant).toEqual(
+      defaultAttendanceFlow('reception', 'restaurants_food'),
+    );
+  });
+
+  it('is a new object each time', () => {
+    const first = newAgentAttendanceFlow('reception', 'agency_services');
+    first.nodes[0].title = 'changed';
+    expect(
+      newAgentAttendanceFlow('reception', 'agency_services').nodes[0].title,
+    ).not.toBe('changed');
+  });
+
+  it('drops the checklist origin once a branch appears, and ignores an unknown origin', () => {
+    const checklist = newAgentAttendanceFlow('reception', 'agency_services');
+    const branched = normalizeAttendanceFlow(
+      defaultAttendanceFlow('support', 'agency_services'),
+    );
+    expect(
+      normalizeAttendanceFlow({ ...branched, origin: 'checklist' }).origin,
+    ).toBeUndefined();
+    expect(
+      normalizeAttendanceFlow({ ...checklist, origin: 'other' }).origin,
+    ).toBeUndefined();
+    expect(normalizeAttendanceFlow(checklist).origin).toBe('checklist');
+  });
+
+  it('keeps an old flow without origin exactly as it was', () => {
+    const flow = defaultAttendanceFlow('sales', 'agency_services');
+    expect(normalizeAttendanceFlow(flow)).toEqual(flow);
   });
 });
