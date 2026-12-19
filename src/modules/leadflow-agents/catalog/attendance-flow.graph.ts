@@ -1,4 +1,10 @@
 import {
+  evaluateFlowRule,
+  FlowKnownFields,
+  type FlowRule,
+  type KnownFlowFields,
+} from './attendance-flow.rule';
+import {
   ATTENDANCE_FLOW_LIMITS,
   ATTENDANCE_STEP_TYPES,
   type AttendanceFlow,
@@ -41,21 +47,52 @@ export function flowNodeById(
   return id ? flow.nodes.find((node) => node.id === id) : undefined;
 }
 
-/** Fields already known in the conversation (keys of `extracted_facts`). */
-export type KnownFlowFields = ReadonlySet<string>;
+/**
+ * Fields already known in the conversation (keys of `extracted_facts`), with
+ * their values when the caller has them (`FlowKnownFields`).
+ */
+export type { KnownFlowFields } from './attendance-flow.rule';
 
 const NO_FIELDS: KnownFlowFields = new Set();
 
 /**
+ * Whether a condition holds: `true` (a structured rule the conversation
+ * confirms), `false` (it refutes it), `null` (undecided, or free text the model
+ * judges), `undefined` (no condition at all).
+ */
+function conditionHolds(
+  owner: { onlyIf?: string; rule?: FlowRule },
+  known: KnownFlowFields,
+): boolean | null | undefined {
+  if (owner.rule) return evaluateFlowRule(owner.rule, known);
+  return owner.onlyIf ? null : undefined;
+}
+
+/** A field the step must get before it can be passed over. */
+function requiredCollect(
+  collect: AttendanceFlowCollect,
+  known: KnownFlowFields,
+): boolean {
+  const holds = conditionHolds(collect, known);
+  return holds === undefined || holds === true;
+}
+
+/**
  * A step the model may merge into the previous reply or pass over: a greeting,
- * a step with a condition the model judges, or a collection whose required
- * fields the contact already gave (so one message with the whole order does
- * not cost one turn per step).
+ * a step whose condition does not hold (or that the model judges), or a
+ * collection whose required fields the contact already gave (so one message
+ * with the whole order does not cost one turn per step). A step whose
+ * structured rule holds is never passed over for its condition: the server
+ * knows it applies.
  */
 function skippable(node: AttendanceFlowNode, known: KnownFlowFields): boolean {
-  if (node.onlyIf || ATTENDANCE_STEP_TYPES[node.type].mergeable) return true;
+  const holds = conditionHolds(node, known);
+  if (holds === false || holds === null) return true;
+  if (ATTENDANCE_STEP_TYPES[node.type].mergeable) return true;
   if (node.type !== 'collect_info') return false;
-  const required = (node.collects ?? []).filter((collect) => !collect.onlyIf);
+  const required = (node.collects ?? []).filter((collect) =>
+    requiredCollect(collect, known),
+  );
   return (
     required.length > 0 && required.every((collect) => known.has(collect.key))
   );
@@ -149,6 +186,8 @@ type FlowStart = {
   origin: 'advance' | 'branch';
   startId: string;
   branchId?: string;
+  /** Branch by data: the move exists only while the rule holds. */
+  rule?: FlowRule;
 };
 
 /** Where the flow goes on from the current step (its ramos, or its successor). */
@@ -163,6 +202,7 @@ function forwardStarts(
       origin: 'branch',
       startId: branch.to,
       branchId: branch.id,
+      ...(branch.rule ? { rule: branch.rule } : {}),
     }));
   return current.next ? [{ origin: 'advance', startId: current.next }] : [];
 }
@@ -175,15 +215,22 @@ export function legalFlowMoves(
 ): FlowMove[] {
   const current = flowNodeById(flow, state?.nodeId);
   const moves: FlowMove[] = [];
-  for (const { origin, startId, branchId } of forwardStarts(flow, current))
-    for (const id of flowSkipChain(flow, startId, known))
-      moves.push(moveFor(flow, origin, id, branchId));
+  for (const { origin, startId, branchId, rule } of forwardStarts(
+    flow,
+    current,
+  ))
+    if (!rule || evaluateFlowRule(rule, known) === true)
+      for (const id of flowSkipChain(flow, startId, known))
+        moves.push(moveFor(flow, origin, id, branchId));
   // Changing one's mind mid-way: the ramos of the branch steps above, except
   // the one the conversation is already in.
   if (current)
     for (const above of branchesAbove(flow, current.id))
       for (const branch of above.node.branches ?? [])
-        if (branch.id !== above.ownBranchId)
+        if (
+          branch.id !== above.ownBranchId &&
+          (!branch.rule || evaluateFlowRule(branch.rule, known) === true)
+        )
           for (const id of flowSkipChain(flow, branch.to, known))
             moves.push(moveFor(flow, 'branch', id, branch.id));
   if (current) moves.push({ transition: 'stay', nodeId: current.id });
@@ -210,7 +257,9 @@ export type ConditionalFlowMove = {
 function answered(node: AttendanceFlowNode, known: KnownFlowFields): boolean {
   if (node.type !== 'collect_info') return false;
   const collects = node.collects ?? [];
-  const required = collects.filter((collect) => !collect.onlyIf);
+  const required = collects.filter((collect) =>
+    requiredCollect(collect, known),
+  );
   const asked = required.length ? required : collects;
   return asked.length > 0 && asked.every((collect) => known.has(collect.key));
 }
@@ -227,14 +276,30 @@ export function conditionalFlowMoves(
   state: AttendanceFlowState | null,
   known: KnownFlowFields = NO_FIELDS,
 ): ConditionalFlowMove[] {
-  const everyField = new Set([
+  // Every field "as if answered", keeping the values already known so a rule
+  // the conversation refutes still lets its step be passed over.
+  const everyField = new FlowKnownFields([
     ...known,
     ...allFlowCollects(flow).map((collect) => collect.key),
   ]);
+  for (const [key, value] of known.factValues ?? [])
+    everyField.setValue(key, value);
   const found: Array<ConditionalFlowMove & { depth: number }> = [];
   for (const start of forwardStarts(flow, flowNodeById(flow, state?.nodeId))) {
-    const legal = new Set(flowSkipChain(flow, start.startId, known));
+    // A branch by data the conversation refutes is no jump at all; one it
+    // cannot decide yet opens once this very decision registers its field.
+    const opened = start.rule ? evaluateFlowRule(start.rule, known) : true;
+    if (opened === false) continue;
+    const legal = new Set(
+      opened === true ? flowSkipChain(flow, start.startId, known) : [],
+    );
     const requires: AttendanceFlowCollect[] = [];
+    if (start.rule && !known.has(start.rule.field))
+      requires.push(
+        allFlowCollects(flow).find(
+          (collect) => collect.key === start.rule?.field,
+        ) ?? { key: start.rule.field, label: start.rule.field },
+      );
     flowSkipChain(flow, start.startId, everyField).forEach((id, depth) => {
       const node = flowNodeById(flow, id) as AttendanceFlowNode;
       if (!legal.has(id) && !answered(node, known))
@@ -244,7 +309,10 @@ export function conditionalFlowMoves(
           depth,
         });
       if (node.type !== 'collect_info') return;
+      // What a refuted rule rules out is not asked, so it is not required.
+      if (conditionHolds(node, known) === false) return;
       for (const collect of node.collects ?? []) {
+        if (conditionHolds(collect, known) === false) continue;
         const onlyIf = collect.onlyIf ?? node.onlyIf;
         if (
           !known.has(collect.key) &&

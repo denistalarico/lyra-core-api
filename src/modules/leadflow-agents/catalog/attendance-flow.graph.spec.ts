@@ -3,6 +3,7 @@ import {
   ATTENDANCE_FLOW_MODELS,
   type AttendanceFlowState,
 } from './attendance-flow.catalog';
+import { FlowKnownFields } from './attendance-flow.rule';
 import {
   activeFlowNodes,
   attendanceFlowWarnings,
@@ -387,5 +388,254 @@ describe('attendance flow graph', () => {
       { code: 'node_without_instruction', nodeId: 'info' },
       { code: 'leaf_without_end', nodeId: 'info' },
     ]);
+  });
+
+  describe('structured conditions', () => {
+    const known = (values: Record<string, string>) => {
+      const fields = new FlowKnownFields();
+      for (const [key, value] of Object.entries(values))
+        fields.setValue(key, value);
+      return fields;
+    };
+    const nodeIds = (moves: Array<{ nodeId: string }>) =>
+      moves.map((item) => item.nodeId);
+    const order = {
+      orderItems: 'pizza',
+      itemNotes: 'sem cebola',
+    };
+
+    it('does not let the address be passed over on a delivery, and does on a pickup', () => {
+      const delivery = known({ ...order, fulfillmentType: 'delivery' });
+      const pickup = known({ ...order, fulfillmentType: 'pickup' });
+      const fromFulfillment = at('order_fulfillment');
+      expect(nodeIds(legalFlowMoves(flow, fromFulfillment, delivery))).toEqual(
+        expect.arrayContaining(['order_address']),
+      );
+      expect(
+        nodeIds(legalFlowMoves(flow, fromFulfillment, delivery)),
+      ).not.toContain('order_payment');
+      expect(nodeIds(legalFlowMoves(flow, fromFulfillment, pickup))).toEqual(
+        expect.arrayContaining(['order_address', 'order_payment']),
+      );
+      const jump = move('order_payment', 'advance');
+      expect(ok(fromFulfillment, jump, false, delivery)?.code).toBe(
+        'decision_flow_invalid_node',
+      );
+      expect(ok(fromFulfillment, jump, false, pickup)).toBeNull();
+      // Delivering with the address registered in this very decision is fine.
+      expect(
+        ok(
+          fromFulfillment,
+          jump,
+          false,
+          known({
+            ...order,
+            fulfillmentType: 'delivery',
+            deliveryAddress: 'Rua A, 10',
+          }),
+        ),
+      ).toBeNull();
+    });
+
+    it('compares the value without caring for case or accents', () => {
+      const lenient = known({ ...order, fulfillmentType: ' DELIVERY ' });
+      expect(
+        nodeIds(legalFlowMoves(flow, at('order_fulfillment'), lenient)),
+      ).not.toContain('order_payment');
+    });
+
+    it('requires a field with a rule only while the rule holds', () => {
+      const tip = {
+        version: 1,
+        entryNodeId: 'hi',
+        nodes: [
+          { id: 'hi', type: 'greeting', title: 'Oi', next: 'pay' },
+          {
+            id: 'pay',
+            type: 'collect_info',
+            title: 'Pagamento',
+            collects: [
+              { key: 'paymentMethod', label: 'Forma' },
+              {
+                key: 'changeFor',
+                label: 'Troco',
+                onlyIf: 'paymentMethod for "cash"',
+                rule: {
+                  field: 'paymentMethod',
+                  operator: 'is',
+                  value: 'cash',
+                },
+              },
+            ],
+            next: 'bye',
+          },
+          { id: 'bye', type: 'end', title: 'Fim' },
+        ],
+      } as unknown as typeof flow;
+      const reach = (values: Record<string, string>) =>
+        validateFlowDecision(
+          tip,
+          at('hi'),
+          move('bye', 'end'),
+          false,
+          known(values),
+        );
+      // Card: nothing else to ask. Cash: the change is required, then it passes.
+      expect(reach({ paymentMethod: 'card' })).toBeNull();
+      expect(reach({ paymentMethod: 'cash' })).not.toBeNull();
+      expect(reach({ paymentMethod: 'cash', changeFor: '50' })).toBeNull();
+    });
+
+    it('behaves as before while the value is not known (plain set, no values)', () => {
+      const keysOnly = new Set(['orderItems', 'itemNotes', 'fulfillmentType']);
+      expect(
+        nodeIds(legalFlowMoves(flow, at('order_fulfillment'), keysOnly)),
+      ).toEqual(expect.arrayContaining(['order_address', 'order_payment']));
+      expect(nodeIds(legalFlowMoves(flow, at('order_fulfillment')))).toEqual(
+        expect.arrayContaining(['order_address', 'order_payment']),
+      );
+    });
+
+    describe('branch by data', () => {
+      const byData = {
+        version: 1,
+        entryNodeId: 'ask',
+        nodes: [
+          {
+            id: 'ask',
+            type: 'collect_info',
+            title: 'Tipo',
+            collects: [{ key: 'fulfillmentType', label: 'Tipo' }],
+            next: 'split',
+          },
+          {
+            id: 'split',
+            type: 'branch',
+            title: 'Tipo?',
+            branches: [
+              {
+                id: 'deliver',
+                label: 'Entrega',
+                when: 'fulfillmentType for "delivery"',
+                rule: {
+                  field: 'fulfillmentType',
+                  operator: 'is',
+                  value: 'delivery',
+                },
+                to: 'addr',
+              },
+              {
+                id: 'other',
+                label: 'Outro',
+                when: 'fulfillmentType não for "delivery"',
+                rule: {
+                  field: 'fulfillmentType',
+                  operator: 'is_not',
+                  value: 'delivery',
+                },
+                to: 'bye',
+              },
+              {
+                id: 'doubt',
+                label: 'Dúvida',
+                when: 'o contato só quer tirar uma dúvida',
+                to: 'bye2',
+              },
+            ],
+          },
+          {
+            id: 'addr',
+            type: 'collect_info',
+            title: 'Endereço',
+            collects: [{ key: 'deliveryAddress', label: 'Endereço' }],
+            next: 'hand',
+          },
+          { id: 'hand', type: 'handoff', title: 'Equipe' },
+          { id: 'bye', type: 'end', title: 'Fim' },
+          { id: 'bye2', type: 'end', title: 'Fim 2' },
+        ],
+      } as unknown as typeof flow;
+      const branchIds = (values: Record<string, string>) =>
+        legalFlowMoves(byData, at('split'), known(values))
+          .filter((item) => item.branchId)
+          .map((item) => item.branchId);
+
+      it('offers a data ramo only while its rule holds; the intent ramo always', () => {
+        expect(branchIds({ fulfillmentType: 'delivery' })).toEqual([
+          'deliver',
+          'doubt',
+        ]);
+        expect(branchIds({ fulfillmentType: 'pickup' })).toEqual([
+          'other',
+          'doubt',
+        ]);
+        // Nothing is known: only the ramo the model judges.
+        expect(branchIds({})).toEqual(['doubt']);
+      });
+
+      it('refuses the ramo the data refutes', () => {
+        const refuse = (
+          id: string,
+          to: string,
+          values: Record<string, string>,
+        ) =>
+          validateFlowDecision(
+            byData,
+            at('split'),
+            move(to, 'branch', id),
+            false,
+            known(values),
+          );
+        // Only the ramos that lead to an end are left: no "branch" transition.
+        expect(
+          refuse('deliver', 'addr', { fulfillmentType: 'pickup' }),
+        ).toMatchObject({ code: 'decision_flow_invalid_transition' });
+        expect(
+          refuse('deliver', 'addr', { fulfillmentType: 'delivery' }),
+        ).toBeNull();
+        // Wrong ramo for a transition that exists.
+        expect(
+          validateFlowDecision(
+            byData,
+            at('split'),
+            move('addr', 'branch', 'other'),
+            false,
+            known({ fulfillmentType: 'delivery' }),
+          ),
+        ).toMatchObject({ code: 'decision_flow_invalid_branch' });
+      });
+
+      it('lists a ramo whose field is unknown as a jump that requires it, and drops a refuted one', () => {
+        const jumps = conditionalFlowMoves(byData, at('split'), known({}));
+        expect(
+          jumps.map((item) => [item.move.branchId, item.requires[0]?.key]),
+        ).toEqual(
+          expect.arrayContaining([
+            ['deliver', 'fulfillmentType'],
+            ['other', 'fulfillmentType'],
+          ]),
+        );
+        const refuted = conditionalFlowMoves(
+          byData,
+          at('split'),
+          known({ fulfillmentType: 'pickup' }),
+        );
+        expect(refuted.map((item) => item.move.branchId)).not.toContain(
+          'deliver',
+        );
+      });
+
+      it('takes a data ramo when this decision registers the field', () => {
+        expect(
+          validateFlowDecision(
+            byData,
+            at('split'),
+            move('addr', 'branch', 'deliver'),
+            false,
+            known({ fulfillmentType: 'delivery' }),
+          ),
+        ).toBeNull();
+      });
+    });
   });
 });

@@ -2,6 +2,15 @@ import {
   businessModeFieldSet,
   playbookKeyOf,
 } from '../../leadflow-settings/catalog/business-mode-fields.catalog';
+import {
+  FLOW_RULE_OPERATOR_LABELS,
+  FLOW_RULE_OPERATORS,
+  FLOW_RULE_VALUE_MAX,
+  flowRuleText,
+  type FlowRule,
+} from './attendance-flow.rule';
+
+export type { FlowRule } from './attendance-flow.rule';
 
 /**
  * The "Fluxo de atendimento" an operator builds for an agent: a tree of steps
@@ -33,13 +42,23 @@ export type AttendanceFlowCollect = {
   label: string;
   /** Free-text condition ("só se for entrega"); the model judges it. */
   onlyIf?: string;
+  /**
+   * Structured condition, evaluated by the server; wins over `onlyIf`, which
+   * the server then keeps equal to the rule's sentence.
+   */
+  rule?: FlowRule;
 };
 
 export type AttendanceFlowBranch = {
   id: string;
   label: string;
-  /** Free-text condition that makes the model pick this branch. */
+  /**
+   * Free-text condition that makes the model pick this branch (by intent).
+   * With a `rule` it is the rule's sentence, kept by the server.
+   */
   when: string;
+  /** Branch by data: the server offers it only when the rule holds. */
+  rule?: FlowRule;
   to: string;
 };
 
@@ -52,6 +71,8 @@ export type AttendanceFlowNode = {
   instruction?: string;
   collects?: AttendanceFlowCollect[];
   onlyIf?: string;
+  /** Structured twin of `onlyIf` (see `AttendanceFlowCollect.rule`). */
+  rule?: FlowRule;
   /** Linear successor; absent on `branch`, `handoff` and `end`. */
   next?: string | null;
   branches?: AttendanceFlowBranch[];
@@ -92,6 +113,7 @@ export const ATTENDANCE_FLOW_LIMITS = {
   branchesMax: 4,
   branchLabel: 60,
   branchWhen: 120,
+  ruleValue: FLOW_RULE_VALUE_MAX,
   handoffReason: 120,
   /** Branch nodes along one path. */
   branchDepth: 2,
@@ -304,11 +326,19 @@ export type AttendanceStepTemplate = {
   instruction?: string;
   collects?: AttendanceFlowCollect[];
   onlyIf?: string;
+  rule?: FlowRule;
   /** Business Modes that offer it; absent = all. */
   modes?: string[];
 };
 
 const RESTAURANTS = ['restaurants_food'];
+
+/** The address is asked only on delivery: the server checks it. */
+const ON_DELIVERY: FlowRule = {
+  field: 'fulfillmentType',
+  operator: 'is',
+  value: 'delivery',
+};
 
 /**
  * Collect keys are the canonical keys of the Business Mode's field catalog
@@ -390,10 +420,12 @@ export const ATTENDANCE_STEP_TEMPLATES: AttendanceStepTemplate[] = [
       {
         key: 'deliveryAddress',
         label: 'Endereço ou bairro de entrega',
-        onlyIf: 'for entrega',
+        onlyIf: flowRuleText(ON_DELIVERY),
+        rule: ON_DELIVERY,
       },
     ],
-    onlyIf: 'for entrega',
+    onlyIf: flowRuleText(ON_DELIVERY),
+    rule: ON_DELIVERY,
     modes: RESTAURANTS,
   },
   {
@@ -497,6 +529,7 @@ function step(
     ...(template.instruction ? { instruction: template.instruction } : {}),
     ...(template.collects ? { collects: template.collects } : {}),
     ...(template.onlyIf ? { onlyIf: template.onlyIf } : {}),
+    ...(template.rule ? { rule: template.rule } : {}),
     ...extra,
   };
 }
@@ -637,7 +670,18 @@ export function attendanceStepCatalog(businessMode: string | null) {
       : []
     )
       .filter((field) => field.agentExtractable)
-      .map(({ key, label }) => ({ key, label })),
+      .map(({ key, label, type, options }) => ({
+        key,
+        label,
+        type,
+        ...(options ? { options } : {}),
+      })),
+    /** Operators of the structured condition ("campo é valor"). */
+    ruleOperators: FLOW_RULE_OPERATORS.map((key) => ({
+      key,
+      label: FLOW_RULE_OPERATOR_LABELS[key],
+      needsValue: key !== 'filled',
+    })),
     qualificationFields: attendanceQualificationFields(businessMode),
     types: STEP_TYPES.map((spec) => ({
       type: spec.type,

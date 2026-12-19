@@ -63,6 +63,14 @@ export class SimulatedFlowStateDto {
   @IsString({ each: true })
   @MaxLength(80, { each: true })
   knownFields?: string[];
+
+  /**
+   * What those fields say (`{ fulfillmentType: "delivery" }`), so a structured
+   * condition of the flow can be judged. Entries of other fields are ignored.
+   */
+  @IsOptional()
+  @IsObject()
+  knownValues?: Record<string, string>;
 }
 
 /** A made-up past purchase of the simulated contact. */

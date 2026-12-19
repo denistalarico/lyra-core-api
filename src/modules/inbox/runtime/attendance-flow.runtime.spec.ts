@@ -209,7 +209,7 @@ describe('flow in the operator layer', () => {
     );
     // The address counts only for a delivery.
     expect(first).toContain(
-      'flow={node_id:"order_payment",transition:"branch",branch_id:"order"}, exige orderItems, itemNotes, fulfillmentType, deliveryAddress (só se for entrega) →',
+      'flow={node_id:"order_payment",transition:"branch",branch_id:"order"}, exige orderItems, itemNotes, fulfillmentType, deliveryAddress (só se fulfillmentType for "delivery") →',
     );
     // Next turn, everything but the notes is known: straight to the summary.
     const second = compileAgentOperatorLayer(
@@ -374,6 +374,34 @@ describe('assertFlowDecision', () => {
           }),
         ),
       ).code,
+    ).toBe('decision_flow_invalid_node');
+  });
+
+  it('judges a structured condition by the value this decision registers', () => {
+    const fact = (field_key: string, value: string) => ({
+      field_key,
+      proposed_target: null,
+      value,
+      evidence_refs: ['message:1'],
+      confidence: 0.9,
+      requires_confirmation: false,
+      update_intent: 'enrich' as const,
+    });
+    const jump = (type: string) =>
+      flowDecision('order_payment', 'advance', null, {
+        extracted_facts: [
+          fact('orderItems', 'pizza'),
+          fact('itemNotes', 'sem cebola'),
+          fact('fulfillmentType', type),
+        ],
+      });
+    // A pickup needs no address: the payment step is next.
+    expect(() =>
+      assertAt(at('order_fulfillment'), jump('pickup')),
+    ).not.toThrow();
+    // A delivery does, and the server knows it, whatever the model thinks.
+    expect(
+      rejection(() => assertAt(at('order_fulfillment'), jump('delivery'))).code,
     ).toBe('decision_flow_invalid_node');
   });
 

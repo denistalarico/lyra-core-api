@@ -232,7 +232,7 @@ export class AgentDecisionV1Service {
 @Injectable()
 export class AgentDecisionPromptBuilder {
   private readonly logger = new Logger(AgentDecisionPromptBuilder.name);
-  readonly version = 'leadflow-prompt-compiler-v16';
+  readonly version = 'leadflow-prompt-compiler-v17';
   /**
    * The fixed instructions alone take 18,000 to 26,000 characters; what is left
    * is the company's registration and the conversation.

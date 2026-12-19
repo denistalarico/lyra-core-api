@@ -424,7 +424,7 @@ export function compileAttendanceFlowBlock(
       move.transition === 'stay'
         ? 'Ficar nesta etapa'
         : move.transition === 'branch' || branch
-          ? `Ramo [${branch?.id}] "${clean(branch?.label, 60)}", quando ${clean(branch?.when, 120)}`
+          ? `Ramo [${branch?.id}] "${clean(branch?.label, 60)}", quando ${clean(branch?.when, 120)}${branch?.rule ? ' (regra de dados: o servidor só aceita este ramo se valer)' : ''}`
           : move.transition === 'handoff' && node.id === current?.id
             ? 'Chamar uma pessoa a partir daqui (pedido do contato ou gatilho de handoff do agente; handoff=true e handoff_reason)'
             : move.transition === 'advance'
@@ -448,7 +448,11 @@ export function compileAttendanceFlowBlock(
       const onlyIf = clean(collect.onlyIf, ATTENDANCE_FLOW_LIMITS.onlyIf);
       return `${collect.key}${onlyIf ? ` (só se ${onlyIf})` : ''}`;
     });
-    const line = `  • ${flowMoveText(move)}, exige ${fields.join(', ')} → ${describeFlowNode(node, !typesExplained.has(node.type))}`;
+    const branch = flowBranchSource(flow, state?.nodeId, move.branchId)?.branch;
+    const ramo = branch?.rule
+      ? `Ramo [${branch.id}] "${clean(branch.label, 60)}", quando ${clean(branch.when, 120)}: `
+      : '';
+    const line = `  • ${ramo}${flowMoveText(move)}, exige ${fields.join(', ')} → ${describeFlowNode(node, !typesExplained.has(node.type))}`;
     jumpCharacters += line.length;
     if (jumpCharacters > FLOW_JUMPS_MAX_CHARACTERS) break;
     typesExplained.add(node.type);

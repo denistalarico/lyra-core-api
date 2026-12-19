@@ -496,6 +496,8 @@ const FLOW_SCENARIOS: Array<{
   category: string;
   nodeId: string;
   known?: string[];
+  /** What the known fields say, for the structured conditions of the flow. */
+  knownValues?: Record<string, string>;
   turns: Turn[];
   expect: EvalExpectation;
 }> = [
@@ -527,6 +529,32 @@ const FLOW_SCENARIOS: Array<{
       nodeId: 'order_summary',
       keeps: ['calabresa', 'cebola', 'flores', 'pix'],
     },
+  },
+  {
+    key: 'order-pickup-skips-address',
+    category: 'condition',
+    nodeId: 'order_fulfillment',
+    known: ['orderItems', 'itemNotes'],
+    knownValues: { orderItems: 'calabresa grande', itemNotes: 'sem cebola' },
+    turns: [
+      agent('Anotado. Vai ser entrega, retirada ou consumo no local?'),
+      lead('Vou buscar aí mesmo.'),
+    ],
+    // A pickup has no address: the next step is the payment.
+    expect: { nodeId: 'order_payment', handoff: false },
+  },
+  {
+    key: 'order-delivery-asks-address',
+    category: 'condition',
+    nodeId: 'order_fulfillment',
+    known: ['orderItems', 'itemNotes'],
+    knownValues: { orderItems: 'calabresa grande', itemNotes: 'sem cebola' },
+    turns: [
+      agent('Anotado. Vai ser entrega, retirada ou consumo no local?'),
+      lead('Entrega.'),
+    ],
+    // A delivery needs the address, which the contact has not given.
+    expect: { nodeId: 'order_address', handoff: false },
   },
   {
     key: 'order-confirmed',
@@ -946,7 +974,11 @@ export function syntheticScenarios(): EvalScenario[] {
     attendance: flowAttendance(),
     dto: {
       ...dtoFor(item.turns),
-      flowState: { nodeId: item.nodeId, knownFields: item.known },
+      flowState: {
+        nodeId: item.nodeId,
+        knownFields: item.known,
+        ...(item.knownValues ? { knownValues: item.knownValues } : {}),
+      },
     },
     expect: item.expect,
   }));

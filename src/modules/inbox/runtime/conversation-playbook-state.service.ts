@@ -11,6 +11,7 @@ import {
   validateFlowDecision,
   type KnownFlowFields,
 } from '../../leadflow-agents/catalog/attendance-flow.graph';
+import { FlowKnownFields } from '../../leadflow-agents/catalog/attendance-flow.rule';
 import type { ConversationPlaybook } from '../../leadflow-settings/types/conversation-playbook.types';
 import { scopeViolation, type ScopeOutcome } from './agent-scope';
 import type { AgentDecisionV1 } from './inbox-runtime.contracts';
@@ -112,17 +113,19 @@ function rejectDecision(
   throw new ConversationPlaybookDecisionError(code, details);
 }
 
-/** Fields the stored state and the canonical facts already hold. */
+/**
+ * Fields the stored state and the canonical facts already hold, with their
+ * values so a structured flow condition ("campo é valor") can be judged.
+ */
 export function knownFlowFieldsFrom(
   previous: ConversationPlaybookProgress | null,
   canonicalFacts?: Record<string, CanonicalConversationFact>,
-): Set<string> {
-  const known = new Set<string>(
-    Object.entries(previous?.facts ?? {})
-      .filter(([, fact]) => !fact.requiresConfirmation)
-      .map(([key]) => key),
-  );
-  for (const key of Object.keys(canonicalFacts ?? {})) known.add(key);
+): FlowKnownFields {
+  const known = new FlowKnownFields();
+  for (const [key, fact] of Object.entries(previous?.facts ?? {}))
+    if (!fact.requiresConfirmation) known.setValue(key, fact.value);
+  for (const [key, fact] of Object.entries(canonicalFacts ?? {}))
+    known.setValue(key, fact.value);
   return known;
 }
 
@@ -156,7 +159,7 @@ export class ConversationPlaybookStateService {
         fact.confidence >= 0.65 &&
         !fact.requires_confirmation
       )
-        known.add(fact.field_key);
+        known.setValue(fact.field_key, fact.value);
     }
     return known;
   }

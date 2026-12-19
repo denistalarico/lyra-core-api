@@ -30,6 +30,15 @@ import {
   type InboundFilterSensitivity,
 } from './agent-inbound-filter.catalog';
 import {
+  businessModeFieldSet,
+  playbookKeyOf,
+} from '../../leadflow-settings/catalog/business-mode-fields.catalog';
+import {
+  FLOW_RULE_OPERATORS,
+  flowRuleText,
+  type FlowRule,
+} from './attendance-flow.rule';
+import {
   ATTENDANCE_FLOW_LIMITS,
   ATTENDANCE_STEP_TYPES,
   findAttendanceStepTemplate,
@@ -514,6 +523,75 @@ const FLOW_ID = /^[a-z][a-z0-9_]*$/;
 const FLOW_KEY = /^[A-Za-z][A-Za-z0-9_]*$/;
 
 /**
+ * Shape of a structured condition. Whether the field and the option exist is
+ * checked once the whole flow is read (`assertFlowRulesExist`), since a rule
+ * may point at a field a later step collects.
+ */
+function parseFlowRule(value: unknown, where: string): FlowRule | undefined {
+  if (value === undefined || value === null) return undefined;
+  const fail = (message: string): never => {
+    throw new AgentAttendanceInvalidError(`flow: ${where} rule ${message}`);
+  };
+  if (typeof value !== 'object' || Array.isArray(value))
+    return fail('must be an object.');
+  const input = value as Record<string, unknown>;
+  const field = typeof input.field === 'string' ? input.field.trim() : '';
+  if (!FLOW_KEY.test(field) || field.length > 48)
+    fail('needs a valid field key.');
+  const operator = FLOW_RULE_OPERATORS.find((item) => item === input.operator);
+  if (!operator) return fail('has an unknown operator.');
+  if (operator === 'filled') return { field, operator };
+  const ruleValue = boundedText(
+    input.value,
+    ATTENDANCE_FLOW_LIMITS.ruleValue,
+    `flow.${where} rule value`,
+  );
+  if (!ruleValue) return fail('needs a value.');
+  if (/["\\]/.test(ruleValue)) return fail('value cannot have quotes.');
+  const rule: FlowRule = { field, operator, value: ruleValue };
+  if (flowRuleText(rule).length > ATTENDANCE_FLOW_LIMITS.onlyIf)
+    fail('is too long.');
+  return rule;
+}
+
+/**
+ * A rule is only as good as its field: it must be one the flow collects or,
+ * when the Business Mode is known, one its catalog offers; a `select` field
+ * accepts only its own options. Skipped when the mode is not given (the
+ * runtime's lenient read must never lose a flow over the catalog).
+ */
+function assertFlowRulesExist(
+  rules: Array<{ rule: FlowRule; where: string }>,
+  collectKeys: Set<string>,
+  businessMode: string | null | undefined,
+) {
+  if (businessMode === undefined) return;
+  const catalog = new Map(
+    (businessMode ? (businessModeFieldSet(businessMode)?.fields ?? []) : [])
+      .filter((spec) => spec.agentExtractable)
+      .flatMap((spec) => [
+        [spec.key, spec] as const,
+        [playbookKeyOf(spec), spec] as const,
+      ]),
+  );
+  for (const { rule, where } of rules) {
+    if (!collectKeys.has(rule.field) && !catalog.has(rule.field))
+      throw new AgentAttendanceInvalidError(
+        `flow: ${where} rule points to unknown field ${rule.field}.`,
+      );
+    const options = catalog.get(rule.field)?.options;
+    if (
+      rule.operator !== 'filled' &&
+      options &&
+      !options.some((option) => option.value === rule.value)
+    )
+      throw new AgentAttendanceInvalidError(
+        `flow: ${where} rule value ${rule.value} is not an option of ${rule.field}.`,
+      );
+  }
+}
+
+/**
  * Validates a flow the way the API receives it: over-limit text is refused,
  * unknown keys are dropped. The shape is a tree (each step has one parent,
  * branches never merge) so the runtime can always say where a conversation is
@@ -539,6 +617,7 @@ export function normalizeAttendanceFlow(
   const flowText = (v: unknown, max: number, field: string) =>
     boundedText(v, max, `flow.${field}`);
   const collectKeys = new Set<string>();
+  const rules: Array<{ rule: FlowRule; where: string }> = [];
   const nodes: AttendanceFlowNode[] = [];
   for (const raw of input.nodes) {
     const item =
@@ -595,6 +674,13 @@ export function normalizeAttendanceFlow(
       'onlyIf',
     );
     if (onlyIf) node.onlyIf = onlyIf;
+    // A structured rule wins over the free text, which then just repeats it.
+    const nodeRule = parseFlowRule(item.rule, `step ${id}`);
+    if (nodeRule) {
+      node.rule = nodeRule;
+      node.onlyIf = flowRuleText(nodeRule);
+      rules.push({ rule: nodeRule, where: `step ${id}` });
+    }
 
     if (item.collects !== undefined && item.collects !== null) {
       if (!Array.isArray(item.collects))
@@ -628,16 +714,24 @@ export function normalizeAttendanceFlow(
           fail(`field key ${key} is invalid.`);
         if (collectKeys.has(key)) fail(`field key ${key} repeats in the flow.`);
         collectKeys.add(key);
-        const collectOnlyIf = flowText(
-          collect.onlyIf,
-          ATTENDANCE_FLOW_LIMITS.onlyIf,
-          'collects.onlyIf',
-        );
-        collects.push(
-          collectOnlyIf
-            ? { key, label, onlyIf: collectOnlyIf }
-            : { key, label },
-        );
+        const collectRule = parseFlowRule(collect.rule, `field ${key}`);
+        if (collectRule?.field === key)
+          fail(`field ${key} cannot depend on itself.`);
+        const collectOnlyIf = collectRule
+          ? flowRuleText(collectRule)
+          : flowText(
+              collect.onlyIf,
+              ATTENDANCE_FLOW_LIMITS.onlyIf,
+              'collects.onlyIf',
+            );
+        if (collectRule)
+          rules.push({ rule: collectRule, where: `field ${key}` });
+        collects.push({
+          key,
+          label,
+          ...(collectOnlyIf ? { onlyIf: collectOnlyIf } : {}),
+          ...(collectRule ? { rule: collectRule } : {}),
+        });
       }
       if (collects.length) node.collects = collects;
     }
@@ -691,18 +785,24 @@ export function normalizeAttendanceFlow(
           ATTENDANCE_FLOW_LIMITS.branchLabel,
           'branches.label',
         );
-        const when = flowText(
-          branch.when,
-          ATTENDANCE_FLOW_LIMITS.branchWhen,
-          'branches.when',
-        );
+        const branchRule = parseFlowRule(branch.rule, `branch ${branchId}`);
+        const when = branchRule
+          ? flowRuleText(branchRule)
+          : flowText(
+              branch.when,
+              ATTENDANCE_FLOW_LIMITS.branchWhen,
+              'branches.when',
+            );
         if (!label || !when) fail(`branch ${branchId} needs label and when.`);
+        if (branchRule)
+          rules.push({ rule: branchRule, where: `branch ${branchId}` });
         if (typeof branch.to !== 'string' || !FLOW_ID.test(branch.to))
           fail(`branch ${branchId} has an invalid target.`);
         branches.push({
           id: branchId,
           label: label,
           when: when,
+          ...(branchRule ? { rule: branchRule } : {}),
           to: branch.to,
         });
       }
@@ -729,6 +829,8 @@ export function normalizeAttendanceFlow(
     }
     nodes.push(node);
   }
+
+  assertFlowRulesExist(rules, collectKeys, options.businessMode);
 
   const entryNodeId = input.entryNodeId;
   const byId = new Map(nodes.map((node) => [node.id, node]));

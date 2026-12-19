@@ -24,6 +24,7 @@ import { customerHistoryPromptContext } from '../runtime/agent-customer-history'
 import { isCustomerHistoryEnabled } from '../../leadflow-history/catalog/customer-history-policy.catalog';
 import { buildRelationshipProfile } from '../../leadflow-history/relationship-profile';
 import { resolveFlowState } from '../../leadflow-agents/catalog/attendance-flow.graph';
+import { flowFieldValueText } from '../../leadflow-agents/catalog/attendance-flow.rule';
 import { readFormsAddonEnabled } from '../../forms/forms-addon.state';
 import {
   AgentDecisionPromptBuilder,
@@ -121,6 +122,15 @@ function simulatedHistory(
  * so an operator can test an agent without a real contact. The configuration
  * tested is the agent's current one, published or not.
  */
+/** The value a simulated field travelled with; empty when none was sent. */
+function simulatedFieldValue(
+  values: Record<string, unknown> | undefined,
+  key: string,
+): string {
+  const value = values?.[key];
+  return typeof value === 'string' ? value.slice(0, 200) : '';
+}
+
 @Injectable()
 export class InboxAgentSimulationService {
   constructor(
@@ -178,7 +188,7 @@ export class InboxAgentSimulationService {
             (dto.flowState?.knownFields ?? []).map((key) => [
               key,
               {
-                value: '',
+                value: simulatedFieldValue(dto.flowState?.knownValues, key),
                 evidenceRefs: [],
                 confidence: 1,
                 requiresConfirmation: false,
@@ -412,9 +422,7 @@ export class InboxAgentSimulationService {
                 ),
               }
             : null,
-          handoffRouteIds: agentProfile.handoffRoutes?.map(
-            (route) => route.id,
-          ),
+          handoffRouteIds: agentProfile.handoffRoutes?.map((route) => route.id),
           systemPolicy: repairReason
             ? `${prompt.systemPolicy}\n${decisionRepairInstruction(
                 repairReason,
@@ -612,6 +620,14 @@ export class InboxAgentSimulationService {
                     knownFields: Object.entries(nextProgress.facts)
                       .filter(([, fact]) => !fact.requiresConfirmation)
                       .map(([key]) => key),
+                    knownValues: Object.fromEntries(
+                      Object.entries(nextProgress.facts)
+                        .filter(([, fact]) => !fact.requiresConfirmation)
+                        .flatMap(([key, fact]) => {
+                          const value = flowFieldValueText(fact.value);
+                          return value === null ? [] : [[key, value]];
+                        }),
+                    ),
                   }
                 : null,
             },

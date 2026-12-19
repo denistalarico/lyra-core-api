@@ -100,10 +100,12 @@ describe('attendance flow catalog', () => {
         { key: 'niche', label: 'Nicho do lead', required: false },
       ]),
     );
-    expect(catalog.fields).toContainEqual({
-      key: 'projectType',
-      label: 'Serviço ou projeto de interesse',
-    });
+    expect(catalog.fields).toContainEqual(
+      expect.objectContaining({
+        key: 'projectType',
+        label: 'Serviço ou projeto de interesse',
+      }),
+    );
     expect(attendanceStepCatalog(null).qualificationFields).toEqual([]);
   });
 });
@@ -314,5 +316,169 @@ describe('attendance mode and flow in the agent attendance', () => {
     expect(read).toMatchObject({ instructions: 'Regra geral' });
     expect(read?.mode).toBeUndefined();
     expect(read?.flow).toBeUndefined();
+  });
+});
+
+describe('structured conditions', () => {
+  const rule = (field: string, operator: string, value?: string) => ({
+    field,
+    operator,
+    ...(value === undefined ? {} : { value }),
+  });
+  const withRule = (
+    mutate: (nodes: Array<Record<string, any>>) => void,
+  ): AttendanceFlow => {
+    const flow = clone();
+    mutate(flow.nodes as unknown as Array<Record<string, any>>);
+    return flow;
+  };
+  const node = (flow: AttendanceFlow, id: string) =>
+    flow.nodes.find((item) => item.id === id)!;
+
+  it('ships the pizzeria address as a rule on the delivery', () => {
+    const flow = normalizeAttendanceFlow(clone(), {
+      businessMode: 'restaurants_food',
+    });
+    const address = node(flow, 'order_address');
+    expect(address.rule).toEqual(rule('fulfillmentType', 'is', 'delivery'));
+    expect(address.onlyIf).toBe('fulfillmentType for "delivery"');
+    expect(address.collects?.[0].rule).toEqual(address.rule);
+    // The change stays a sentence the model judges ("for dinheiro").
+    expect(node(flow, 'order_payment').collects?.[1]).toEqual({
+      key: 'changeFor',
+      label: 'Troco para',
+      onlyIf: 'for dinheiro',
+    });
+  });
+
+  it('keeps the rule, and the rule wins over the free text it replaces', () => {
+    const flow = normalizeAttendanceFlow(
+      withRule((nodes) => {
+        const address = nodes.find((item) => item.id === 'order_address')!;
+        address.onlyIf = 'for a pedido de quarta';
+        address.rule = rule('fulfillmentType', 'is_not', 'pickup');
+      }),
+      { businessMode: 'restaurants_food' },
+    );
+    expect(node(flow, 'order_address').onlyIf).toBe(
+      'fulfillmentType não for "pickup"',
+    );
+  });
+
+  it('keeps free-text conditions valid without a rule', () => {
+    const flow = normalizeAttendanceFlow(
+      withRule((nodes) => {
+        const address = nodes.find((item) => item.id === 'order_address')!;
+        delete address.rule;
+        address.onlyIf = 'for entrega';
+      }),
+      { businessMode: 'restaurants_food' },
+    );
+    expect(node(flow, 'order_address').onlyIf).toBe('for entrega');
+    expect(node(flow, 'order_address')).not.toHaveProperty('rule');
+  });
+
+  it('refuses a rule on a field that does not exist or an option that does not', () => {
+    const point = (field: string, value = 'delivery') =>
+      withRule((nodes) => {
+        nodes.find((item) => item.id === 'order_address')!.rule = rule(
+          field,
+          'is',
+          value,
+        );
+      });
+    invalid(point('semCampo'), /unknown field semCampo/, 'restaurants_food');
+    invalid(
+      point('fulfillmentType', 'drone'),
+      /not an option of fulfillmentType/,
+      'restaurants_food',
+    );
+    // A field only this flow collects is fine, with any text.
+    expect(() =>
+      normalizeAttendanceFlow(point('paymentMethod', 'dinheiro'), {
+        businessMode: 'restaurants_food',
+      }),
+    ).not.toThrow();
+  });
+
+  it('refuses malformed rules', () => {
+    const set = (value: unknown) =>
+      withRule((nodes) => {
+        nodes.find((item) => item.id === 'order_address')!.rule = value;
+      });
+    invalid(set('x'), /rule must be an object/);
+    invalid(set(rule('fulfillmentType', 'maybe', 'a')), /unknown operator/);
+    invalid(set(rule('fulfillmentType', 'is')), /needs a value/);
+    invalid(set(rule('fulfillment type', 'is', 'a')), /valid field key/);
+    invalid(set(rule('fulfillmentType', 'is', 'a"b')), /quotes/);
+    invalid(set(rule('fulfillmentType', 'is', 'x'.repeat(61))), /at most 60/);
+    invalid(
+      withRule((nodes) => {
+        nodes.find((item) => item.id === 'order_address')!.collects![0].rule =
+          rule('deliveryAddress', 'filled');
+      }),
+      /cannot depend on itself/,
+    );
+  });
+
+  it('drops the value of "preenchido" and checks existence only when the mode is known', () => {
+    const flow = withRule((nodes) => {
+      nodes.find((item) => item.id === 'order_address')!.rule = rule(
+        'orderItems',
+        'filled',
+        'ignored',
+      );
+    });
+    expect(node(normalizeAttendanceFlow(flow), 'order_address').rule).toEqual({
+      field: 'orderItems',
+      operator: 'filled',
+    });
+    // Reading a stored flow (no mode) must never lose it over the catalog.
+    const stored = withRule((nodes) => {
+      nodes.find((item) => item.id === 'order_address')!.rule = rule(
+        'campoDeOutroModo',
+        'is',
+        'x',
+      );
+    });
+    expect(() => normalizeAttendanceFlow(stored)).not.toThrow();
+    expect(
+      readAgentAttendance({ version: 2, mode: 'flow', flow: stored })?.mode,
+    ).toBe('flow');
+  });
+
+  it('lets a branch be chosen by data, and writes its sentence into when', () => {
+    const flow = normalizeAttendanceFlow(
+      withRule((nodes) => {
+        const need = nodes.find((item) => item.id === 'need')!;
+        need.branches[0].when = '';
+        need.branches[0].rule = rule('requestType', 'is', 'order');
+      }),
+      { businessMode: 'restaurants_food' },
+    );
+    const branch = node(flow, 'need').branches![0];
+    expect(branch.rule).toEqual(rule('requestType', 'is', 'order'));
+    expect(branch.when).toBe('requestType for "order"');
+    // The other ramos stay by intent, judged by the model.
+    expect(node(flow, 'need').branches![1]).not.toHaveProperty('rule');
+  });
+
+  it('serves the fields with their options and the operators to the editor', () => {
+    const catalog = attendanceStepCatalog('restaurants_food');
+    expect(catalog.fields).toContainEqual(
+      expect.objectContaining({
+        key: 'fulfillmentType',
+        type: 'select',
+        options: expect.arrayContaining([
+          { value: 'delivery', label: 'Entrega' },
+        ]),
+      }),
+    );
+    expect(catalog.ruleOperators.map((item) => item.key)).toEqual([
+      'is',
+      'is_not',
+      'filled',
+    ]);
+    expect(catalog.limits.ruleValue).toBe(60);
   });
 });
