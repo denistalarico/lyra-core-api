@@ -247,10 +247,8 @@ export class InboxAgentSimulationService {
         ? canonicalFacts.lead_name.value
         : null;
     // No opportunity exists in a simulation, so no stage transition catalog.
-    const { rolePolicy, roleAllows, allowedActions } = resolveDecisionActions(
-      agent.type,
-      false,
-    );
+    const { rolePolicy, roleAllows, allowedActions, appointmentRequest } =
+      resolveDecisionActions(agent.type, false, attendanceFlow);
     const startedAt = Date.now() - dto.messages.length * 60_000;
     const messages = dto.messages.map((message, index) => {
       const id = `sim-${index + 1}`;
@@ -325,6 +323,7 @@ export class InboxAgentSimulationService {
       firstAgentReply: priorAgentReplies === 0,
       appointmentHandoffMode:
         rolePolicy.appointmentHandoff && isAppointmentHandoffMode(template),
+      appointmentRequest,
       conversationProgress: {
         canonicalFacts,
         scopeRedirects: Object.keys(scopeRedirected),
@@ -437,6 +436,7 @@ export class InboxAgentSimulationService {
               }
             : null,
           handoffRouteIds: agentProfile.handoffRoutes?.map((route) => route.id),
+          appointmentRequest,
           systemPolicy: repairReason
             ? `${prompt.systemPolicy}\n${decisionRepairInstruction(
                 repairReason,
@@ -597,6 +597,7 @@ export class InboxAgentSimulationService {
             opportunityWillBeEnsured: !inboundHoldsBack(inboundOutcome),
             allowedServices: canonicalStringList(agentContext.offers),
             allowedDecisionActions: roleAllows,
+            appointmentRequestAvailable: appointmentRequest,
             allowedCloseReasons: rolePolicy.closeReasons
               ? new Set<string>(rolePolicy.closeReasons)
               : undefined,

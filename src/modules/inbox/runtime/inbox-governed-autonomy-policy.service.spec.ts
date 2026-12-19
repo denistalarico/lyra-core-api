@@ -132,6 +132,31 @@ describe('InboxGovernedAutonomyPolicyService', () => {
     });
   });
 
+  it('allows an appointment request the planner accepted and refuses one it did not (AG6)', () => {
+    expect(
+      service.evaluate({
+        ...base,
+        actionType: 'request_appointment',
+        actionKey: 'appointment_request',
+        canonicalTargetResolved: true,
+      }),
+    ).toMatchObject({
+      outcome: 'allowed',
+      reasonCode: 'appointment_request_valid',
+    });
+    expect(
+      service.evaluate({
+        ...base,
+        actionType: 'request_appointment',
+        actionKey: 'appointment_request',
+        canonicalTargetResolved: false,
+      }),
+    ).toMatchObject({
+      outcome: 'requires_human',
+      reasonCode: 'appointment_request_invalid',
+    });
+  });
+
   it('requires a deterministic reason before automatic handoff', () => {
     expect(
       service.evaluate({

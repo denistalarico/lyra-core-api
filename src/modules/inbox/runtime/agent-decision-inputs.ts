@@ -238,12 +238,28 @@ export function playbookForRole(
  * role-permitted actions keeps the model from proposing what the planner would
  * refuse anyway (the planner still enforces it server-side).
  */
+/**
+ * The agent can ask the team for an appointment only where the role allows it
+ * and its flow has the "Agendar" step: the request is that step's outcome.
+ */
+export function appointmentRequestOpen(
+  roleAllows: ReadonlySet<string>,
+  flow: { nodes: ReadonlyArray<{ type: string }> } | null | undefined,
+): boolean {
+  return (
+    roleAllows.has('request_appointment') &&
+    Boolean(flow?.nodes.some((node) => node.type === 'schedule'))
+  );
+}
+
 export function resolveDecisionActions(
   agentType: string | null | undefined,
   catalogAllowsStageTransition: boolean,
+  flow: { nodes: ReadonlyArray<{ type: string }> } | null = null,
 ) {
   const rolePolicy = resolveAgentRolePolicy(agentType);
   const roleAllows = new Set<string>(rolePolicy.allowedDecisionActions);
+  const appointmentRequest = appointmentRequestOpen(roleAllows, flow);
   const canProposeStage =
     catalogAllowsStageTransition && roleAllows.has('set_stage');
   const allowedActions = [
@@ -255,8 +271,9 @@ export function resolveDecisionActions(
     'set_fact',
     'close',
     'handoff',
+    ...(appointmentRequest ? ['request_appointment'] : []),
   ].filter((action) => action === 'set_stage' || roleAllows.has(action));
-  return { rolePolicy, roleAllows, allowedActions };
+  return { rolePolicy, roleAllows, allowedActions, appointmentRequest };
 }
 
 export function businessModeInstructionFor(

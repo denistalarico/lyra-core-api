@@ -86,6 +86,16 @@ export type AgentDecisionFlow = {
   branch_id: string | null;
 };
 
+/**
+ * What the contact asked for when the agent requests an appointment: the day
+ * and time they prefer, in their words, and what it is for. Never a confirmed
+ * date: the team confirms it in the agenda.
+ */
+export type AgentAppointmentRequest = {
+  preference: string | null;
+  subject: string | null;
+};
+
 export type AgentDecisionV1 = {
   schema_version: 1;
   reply: string | null;
@@ -160,6 +170,12 @@ export type AgentDecisionV1 = {
    * decisions stored before it existed and on the supervised mock.
    */
   inbound_kind?: InboundKind | null;
+  /**
+   * The request for an appointment the contact just made (AG6). Only the roles
+   * and flows that may ask carry it; the server creates the agenda request
+   * (once per conversation) and the team confirms. Absent on older decisions.
+   */
+  appointment_request?: AgentAppointmentRequest | null;
   proposed_actions: Array<{
     type:
       | 'set_stage'
@@ -202,6 +218,11 @@ export type AgentDecisionInput = {
    * saída estruturada. Ausente (ou vazio) para um agente sem rotas.
    */
   handoffRouteIds?: string[];
+  /**
+   * Opens `appointment_request` in the structured output. False (or absent):
+   * the field can only be null, so an agent that may not ask never can.
+   */
+  appointmentRequest?: boolean;
   systemPolicy: string;
   untrustedData: string;
   promptVersion: string;

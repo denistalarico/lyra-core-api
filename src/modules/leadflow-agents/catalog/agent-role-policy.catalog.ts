@@ -21,7 +21,8 @@ export type AgentDecisionActionType =
   | 'set_urgency'
   | 'set_fact'
   | 'close'
-  | 'handoff';
+  | 'handoff'
+  | 'request_appointment';
 
 /**
  * What one agent type is for, and the actions its decisions may resolve to.
@@ -194,7 +195,7 @@ export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
     LeadFlowAgentType.Qualifier,
     'SDR',
     'Separar lead quente de lead frio: entender fit, necessidade e urgência, encerrar o que não é lead ou não tem fit e passar o lead quente para a equipe.',
-    ['set_stage', 'set_service', 'close'],
+    ['set_stage', 'set_service', 'close', 'request_appointment'],
     {
       style: {
         replyChars: 350,
@@ -247,7 +248,7 @@ export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
     LeadFlowAgentType.Sales,
     'Closer',
     'Conduzir a venda consultiva do lead qualificado: apresentar valor, tratar objeções e levar ao fechamento.',
-    ['set_stage', 'set_service', 'close'],
+    ['set_stage', 'set_service', 'close', 'request_appointment'],
     {
       style: {
         replyChars: 500,
@@ -299,7 +300,7 @@ export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
     LeadFlowAgentType.Concierge,
     'Receber pedidos',
     'Registrar pedidos e solicitações com todas as informações necessárias, confirmar um resumo com o cliente e passar para a equipe.',
-    [],
+    ['request_appointment'],
     {
       style: {
         replyChars: 500,

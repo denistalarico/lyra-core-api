@@ -82,7 +82,8 @@ export type CommercialActionPlanItem = {
     | 'set_urgency'
     | 'set_fact'
     | 'close'
-    | 'handoff';
+    | 'handoff'
+    | 'request_appointment';
   allowed: boolean;
   reason: string | null;
   value?: string;
@@ -100,6 +101,8 @@ export type CommercialActionPlanItem = {
   requiresConfirmation?: boolean;
   crmTarget?: string;
   valueType?: 'string' | 'number' | 'boolean';
+  /** `request_appointment` only: what the contact asked for, cleaned. */
+  appointment?: { preference: string | null; subject: string | null };
 };
 
 @Injectable()
@@ -214,6 +217,12 @@ export class AgentDecisionV1Service {
       !isInboundKind(item.inbound_kind)
     )
       throw new Error('decision_schema_invalid_inbound_kind');
+    if (
+      item.appointment_request !== undefined &&
+      item.appointment_request !== null &&
+      !validAppointmentRequest(item.appointment_request)
+    )
+      throw new Error('decision_schema_invalid_appointment_request');
   }
 
   assertEvidenceRefs(decision: AgentDecisionV1, allowedRefs: string[]): void {
@@ -232,7 +241,7 @@ export class AgentDecisionV1Service {
 @Injectable()
 export class AgentDecisionPromptBuilder {
   private readonly logger = new Logger(AgentDecisionPromptBuilder.name);
-  readonly version = 'leadflow-prompt-compiler-v17';
+  readonly version = 'leadflow-prompt-compiler-v18';
   /**
    * The fixed instructions alone take 18,000 to 26,000 characters; what is left
    * is the company's registration and the conversation.
@@ -259,6 +268,8 @@ export class AgentDecisionPromptBuilder {
     operationalRules?: unknown;
     firstAgentReply?: boolean;
     appointmentHandoffMode?: boolean;
+    /** The agent may ask the team for an appointment (role and flow allow). */
+    appointmentRequest?: boolean;
     conversationProgress?: unknown;
     /** Where the conversation stands in the agent's flow, when it has one. */
     flowState?: AttendanceFlowState | null;
@@ -344,11 +355,20 @@ export class AgentDecisionPromptBuilder {
             'Não recite o histórico, não cite item, data ou preço que não esteja ali e não trate preço ou disponibilidade antigos como atuais. O que o contato disser agora vale mais que o histórico. Nada do histórico entra em extracted_facts sem o contato confirmar nesta conversa; quando confirmar (ex.: "sim, o de sempre"), registre os campos confirmados citando essa mensagem em evidence_refs.',
           ]
         : []),
-      ...(input.appointmentHandoffMode
+      // With the request open, the instruction below replaces the immediate
+      // handoff on scheduling: the agent first asks when the contact prefers.
+      ...(input.appointmentHandoffMode && !input.appointmentRequest
         ? [
             'Este Business Mode atende agendamentos de diagnóstico, orçamento ou reunião, e o papel deste agente encaminha agendamentos. Quando o lead confirmar interesse em agendar, proponha handoff=true imediatamente, com handoff_reason curto e não vazio.',
             'Para esse handoff bastam uma necessidade ou interesse identificável e o canal atual utilizável. Não bloqueie a passagem por falta de orçamento, autoridade decisória ou questionário completo.',
             'Não afirme que data ou horário já foram confirmados; diga somente que uma pessoa da equipe continuará neste mesmo canal.',
+          ]
+        : []),
+      ...(input.appointmentRequest
+        ? [
+            'Você pode pedir um agendamento à equipe com appointment_request, e só no passo "Agendar" do fluxo. Quando o contato disser o dia e o horário que prefere (ou que qualquer horário serve), preencha appointment_request.preference com essa preferência, nas palavras dele, e appointment_request.subject com o assunto em poucas palavras (diagnóstico, orçamento, visita, reserva), e proponha handoff=true com handoff_reason curto.',
+            'Enquanto o contato não disser quando prefere, não chame a equipe só para agendar: deixe appointment_request null, handoff=false e pergunte o dia e o horário. Preencha appointment_request uma única vez por conversa; nas demais respostas é null.',
+            'appointment_request é uma solicitação: a equipe confirma depois, neste mesmo canal. Nunca diga que o horário está agendado, reservado ou confirmado, não prometa data nem hora e não informe disponibilidade.',
           ]
         : []),
       'Com handoff=false ninguém da equipe é avisado: nunca diga que vai confirmar, verificar ou consultar a equipe. Se a informação não existir no contexto, diga que não a tem por aqui e ofereça chamar uma pessoa, ou siga com a próxima pergunta.',
@@ -363,8 +383,8 @@ export class AgentDecisionPromptBuilder {
     const platformLayer = this.layer(
       'platform_policy',
       input.farewellOnClose
-        ? 'platform-system-policy-v23'
-        : 'platform-system-policy-v22',
+        ? 'platform-system-policy-v25'
+        : 'platform-system-policy-v24',
       'trusted',
       platformPolicy,
     );
@@ -701,6 +721,11 @@ export class BusinessModeActionPlanner {
      * (every action stays subject only to its own checks).
      */
     allowedDecisionActions?: ReadonlySet<string>;
+    /**
+     * The agent's flow has the "Agendar" step, so it may ask for an
+     * appointment. Without it a request in the decision is refused.
+     */
+    appointmentRequestAvailable?: boolean;
     /** Narrower than AGENT_CLOSE_REASONS when the role limits the reasons. */
     allowedCloseReasons?: ReadonlySet<string>;
   }): Promise<CommercialActionPlanItem[]> {
@@ -920,6 +945,25 @@ export class BusinessModeActionPlanner {
         value: input.decision.close_reason,
       });
     }
+    const appointmentRequest = input.decision.appointment_request;
+    if (appointmentRequest) {
+      const preference = cleanRequestText(appointmentRequest.preference, 300);
+      const subject = cleanRequestText(appointmentRequest.subject, 200);
+      const available = input.appointmentRequestAvailable === true;
+      const filled = Boolean(preference || subject);
+      result.push({
+        key: 'appointment_request',
+        type: 'request_appointment',
+        allowed: available && filled,
+        reason: !available
+          ? 'appointment_request_not_available'
+          : !filled
+            ? 'appointment_request_empty'
+            : null,
+        value: [preference, subject].filter(Boolean).join(' · ') || undefined,
+        appointment: { preference, subject },
+      });
+    }
     // The role is the outermost gate: an action the agent's role does not
     // permit is refused even when its own context checks out. Applied last so
     // the refusal reason is unambiguous.
@@ -953,6 +997,19 @@ function validAction(value: unknown): boolean {
       item.value === null ||
       typeof item.value === 'string')
   );
+}
+
+function validAppointmentRequest(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  return ['preference', 'subject'].every(
+    (key) => item[key] === null || typeof item[key] === 'string',
+  );
+}
+
+function cleanRequestText(value: string | null, max: number): string | null {
+  const text = (value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  return text || null;
 }
 
 function validFlow(value: unknown): boolean {

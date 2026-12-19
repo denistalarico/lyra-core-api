@@ -227,7 +227,7 @@ describe('goodbye instructions in the decision prompt', () => {
     expect(off.systemPolicy).not.toContain('despedida curta');
     expect(
       off.layers.find((layer) => layer.key === 'platform_policy')?.version,
-    ).toBe('platform-system-policy-v22');
+    ).toBe('platform-system-policy-v24');
   });
 
   it('live asks for a short goodbye on a refusal and keeps a thank-you silent', () => {
@@ -240,7 +240,7 @@ describe('goodbye instructions in the decision prompt', () => {
     );
     expect(
       live.layers.find((layer) => layer.key === 'platform_policy')?.version,
-    ).toBe('platform-system-policy-v23');
+    ).toBe('platform-system-policy-v25');
   });
 
   it('only tells the model it is the second off-topic turn when it is', () => {

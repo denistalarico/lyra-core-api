@@ -483,6 +483,64 @@ describe('InboxProviderService', () => {
     expect(schemaOf(1).properties.handoff_route_id).toEqual({ type: 'null' });
   });
 
+  it('opens appointment_request only where the role and the flow allow it (AG6)', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { content: JSON.stringify(validDecision()) },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+      ),
+    );
+    const schemaOf = (call: number) =>
+      (
+        JSON.parse(
+          (fetchMock.mock.calls[call][1] as RequestInit).body as string,
+        ) as {
+          response_format: {
+            json_schema: {
+              schema: {
+                required: string[];
+                properties: { appointment_request: unknown };
+              };
+            };
+          };
+        }
+      ).response_format.json_schema.schema;
+
+    await liveDecisionProvider().decide({
+      ...decisionInput(),
+      appointmentRequest: true,
+    });
+    await liveDecisionProvider().decide(decisionInput());
+
+    expect(schemaOf(0).required).toContain('appointment_request');
+    expect(schemaOf(0).properties.appointment_request).toEqual({
+      anyOf: [
+        { type: 'null' },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['preference', 'subject'],
+          properties: {
+            preference: { type: ['string', 'null'] },
+            subject: { type: ['string', 'null'] },
+          },
+        },
+      ],
+    });
+    // Closed by default: the field exists but can only be null.
+    expect(schemaOf(1).required).toContain('appointment_request');
+    expect(schemaOf(1).properties.appointment_request).toEqual({
+      type: 'null',
+    });
+  });
+
   it('asks for the subject of the request as a closed list', async () => {
     const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(() =>
       Promise.resolve(

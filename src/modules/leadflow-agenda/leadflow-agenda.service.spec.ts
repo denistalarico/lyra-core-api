@@ -158,6 +158,44 @@ describe('LeadFlowAgendaService', () => {
     );
   });
 
+  it('shows an agent request still waiting for the team as its own state (AG6)', async () => {
+    appointmentsService.listScheduledItems.mockResolvedValue([
+      appointment({
+        id: 'request-1',
+        startAt: null,
+        endAt: null,
+        metadata: {
+          appointmentStatus: 'pending',
+          request: { state: 'requested' },
+        },
+      }),
+      appointment({
+        id: 'answered-1',
+        metadata: {
+          appointmentStatus: 'confirmed',
+          request: { state: 'confirmed' },
+        },
+      }),
+    ]);
+    activitiesService.list.mockResolvedValue([]);
+
+    const result = await service().listItems(CONTEXT);
+
+    expect(result.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          agendaItemId: 'scheduled_item:request-1',
+          state: 'requested',
+          startsAt: null,
+        }),
+        expect.objectContaining({
+          agendaItemId: 'scheduled_item:answered-1',
+          state: 'confirmed',
+        }),
+      ]),
+    );
+  });
+
   it('keeps the legacy projection to appointments until the context rollout is enabled', async () => {
     delete process.env.LEADFLOW_CANONICAL_AGENDA_ROLLOUT;
     appointmentsService.listScheduledItems.mockResolvedValue([appointment()]);

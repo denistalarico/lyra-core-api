@@ -2,6 +2,8 @@ import {
   governedBusinessContextWriteAllowed,
   InboxGovernedActionWorker,
 } from './inbox-governed-action.worker';
+import { AgencyWorkspaceUserEntity } from '../../agency/entities/agency-settings.entities';
+import { ScheduledItemEntity } from '../../appointments/entities/scheduled-item.entity';
 import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
 import { CrmStageTransitionPolicyEntity } from '../../crm/entities/crm-stage-transition-policy.entity';
 import { InboxAgentDecisionEntity } from '../entities/inbox-agent-decision.entity';
@@ -1073,5 +1075,210 @@ describe('InboxGovernedActionWorker per-channel reply dispatch', () => {
     // Unknown types fail the action instead of leaving through WhatsApp.
     expect(dispatch('email')).toBeNull();
     expect(dispatch(undefined)).toBeNull();
+  });
+});
+
+describe('InboxGovernedActionWorker appointment request (AG6)', () => {
+  const TENANT = '10000000-0000-4000-8000-000000000001';
+  const WORKSPACE = '20000000-0000-4000-8000-000000000002';
+  const CONVERSATION = '70000000-0000-4000-8000-000000000007';
+  const CONTACT = '80000000-0000-4000-8000-000000000008';
+  const DEFAULT_USER = '30000000-0000-4000-8000-000000000003';
+
+  function harness(options: {
+    appointment?: unknown;
+    allowed?: boolean;
+    ownershipVersion?: number;
+    existing?: ScheduledItemEntity[];
+    latestInboundId?: string;
+    expectedInboundId?: string;
+  }) {
+    const conversation = {
+      id: CONVERSATION,
+      tenantId: TENANT,
+      workspaceId: WORKSPACE,
+      agencyClientId: null,
+      companyContextId: null,
+      scopeKind: 'agency',
+      channelId: 'channel-1',
+      contactId: CONTACT,
+      opportunityId: 'opportunity-1',
+      assignedUserId: null,
+      source: 'whatsapp',
+      ownershipState: 'ai_active',
+      ownershipVersion: options.ownershipVersion ?? 3,
+    };
+    const created: ScheduledItemEntity[] = [];
+    const events: unknown[] = [];
+    const rows = [...(options.existing ?? [])];
+    const manager = {
+      query: jest.fn().mockResolvedValue([]),
+      getRepository: jest.fn((entity: unknown) => {
+        if (entity === InboxConversationEntity)
+          return { findOne: jest.fn().mockResolvedValue(conversation) };
+        if (entity === InboxMessageEntity)
+          return {
+            findOne: jest
+              .fn()
+              .mockResolvedValue({ id: options.latestInboundId ?? 'm-1' }),
+          };
+        if (entity === ContactEntity)
+          return {
+            findOneBy: jest.fn().mockResolvedValue({ displayName: 'Maria' }),
+          };
+        if (entity === CrmOpportunityEntity)
+          return { findOne: jest.fn().mockResolvedValue(null) };
+        if (entity === InboxConversationEventEntity)
+          return {
+            save: jest.fn((value: unknown) => {
+              events.push(value);
+              return Promise.resolve(value);
+            }),
+          };
+        if (entity === ScheduledItemEntity)
+          return {
+            create: (value: ScheduledItemEntity) => value,
+            find: jest.fn().mockResolvedValue(rows),
+            save: jest.fn((value: ScheduledItemEntity) => {
+              created.push(value);
+              return Promise.resolve(value);
+            }),
+          };
+        throw new Error('Unexpected repository');
+      }),
+    };
+    const dataSource = {
+      transaction: (callback: (value: typeof manager) => unknown) =>
+        Promise.resolve(callback(manager)),
+      getRepository: jest.fn((entity: unknown) => {
+        if (entity === LeadFlowAgentEntity)
+          return { findOneBy: jest.fn().mockResolvedValue(null) };
+        if (entity === InboxChannelEntity)
+          return {
+            findOneBy: jest
+              .fn()
+              .mockResolvedValue({ defaultAssignedUserId: DEFAULT_USER }),
+          };
+        if (entity === AgencyWorkspaceUserEntity)
+          return {
+            findOneBy: jest
+              .fn()
+              .mockImplementation(({ userId }: { userId: string }) =>
+                Promise.resolve({ userId }),
+              ),
+          };
+        throw new Error('Unexpected repository');
+      }),
+    };
+    const worker = new InboxGovernedActionWorker(
+      dataSource as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const run = () =>
+      (
+        worker as unknown as {
+          requestAppointment: (
+            action: unknown,
+            decision: unknown,
+            conversation: unknown,
+          ) => Promise<Record<string, unknown>>;
+        }
+      ).requestAppointment(
+        {
+          id: 'action-1',
+          tenantId: TENANT,
+          workspaceId: WORKSPACE,
+          conversationId: CONVERSATION,
+          ownershipVersion: 3,
+          actionKey: 'appointment_request',
+          policyVersion: 'inbox-autonomy-policy-v1',
+          auditRef: 'a0000000-0000-4000-8000-00000000000a',
+        },
+        {
+          id: 'decision-1',
+          agentId: 'agent-1',
+          tenantId: TENANT,
+          workspaceId: WORKSPACE,
+          proposal: {},
+          contextSnapshot: {
+            latestInboundId: options.expectedInboundId ?? 'm-1',
+          },
+          actionPlan: [
+            {
+              key: 'appointment_request',
+              type: 'request_appointment',
+              allowed: options.allowed ?? true,
+              appointment: options.appointment ?? {
+                preference: 'terça à tarde',
+                subject: 'Orçamento',
+              },
+            },
+          ],
+        },
+        conversation,
+      );
+    return { run, created, events };
+  }
+
+  it('creates one pending request for the channel responsible and audits it', async () => {
+    const h = harness({});
+    await expect(h.run()).resolves.toMatchObject({ created: true });
+    expect(h.created).toHaveLength(1);
+    expect(h.created[0]).toMatchObject({
+      tenantId: TENANT,
+      workspaceId: WORKSPACE,
+      sourceConversationId: CONVERSATION,
+      contactId: CONTACT,
+      assignedUserId: DEFAULT_USER,
+      status: 'scheduled',
+      startAt: null,
+    });
+    expect(h.created[0].metadata).toMatchObject({
+      appointmentStatus: 'pending',
+      request: { state: 'requested', decisionId: 'decision-1' },
+    });
+    expect(h.events).toEqual([
+      expect.objectContaining({ eventType: 'appointment_requested' }),
+    ]);
+  });
+
+  it('returns the existing request instead of creating a second one', async () => {
+    const existing = Object.assign(new ScheduledItemEntity(), {
+      id: 'existing-request',
+      tenantId: TENANT,
+      workspaceId: WORKSPACE,
+      sourceConversationId: CONVERSATION,
+      status: 'scheduled',
+      startAt: null,
+    });
+    const h = harness({ existing: [existing] });
+    await expect(h.run()).resolves.toEqual({
+      appointmentId: 'existing-request',
+      created: false,
+    });
+    expect(h.created).toHaveLength(0);
+  });
+
+  it.each([
+    ['a plan item the planner refused', { allowed: false }],
+    ['an empty request', { appointment: { preference: null, subject: null } }],
+    ['a request without content', { appointment: undefined, allowed: false }],
+  ])('fails closed for %s', async (_label, options) => {
+    const h = harness(options);
+    await expect(h.run()).rejects.toThrow('appointment_request_invalid');
+    expect(h.created).toHaveLength(0);
+  });
+
+  it('does not write once a person owns the conversation or a newer message arrived', async () => {
+    await expect(harness({ ownershipVersion: 4 }).run()).rejects.toThrow(
+      'ownership_changed',
+    );
+    const stale = harness({ latestInboundId: 'm-2', expectedInboundId: 'm-1' });
+    await expect(stale.run()).rejects.toThrow('decision_context_stale');
+    expect(stale.created).toHaveLength(0);
   });
 });

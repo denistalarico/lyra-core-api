@@ -1,5 +1,9 @@
 import type { DataSource, EntityManager, Repository } from 'typeorm';
-import { NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { InboxDomainOutboxEntity } from '../inbox/entities/inbox-domain-outbox.entity';
 import type { TeamChatMeetingsService } from '../team-chat/services/team-chat-meetings.service';
 import { AppointmentsService } from './appointments.service';
@@ -415,5 +419,114 @@ describe('AppointmentsService', () => {
     expect(meetings.detachAppointmentBinding).toHaveBeenCalledTimes(1);
     expect(result.videoUrl).toBe('https://meet.example.com/external');
     expect(result.metadata).not.toHaveProperty('meetingRoomId');
+  });
+
+  describe('agent appointment request (AG6)', () => {
+    const request = () =>
+      Object.assign(new ScheduledItemEntity(), {
+        id: '52000000-0000-4000-8000-000000000005',
+        tenantId: ctx.tenantId,
+        workspaceId: ctx.workspaceId,
+        type: 'meeting',
+        status: 'scheduled',
+        title: 'Solicitação de agendamento',
+        description: null,
+        startAt: null,
+        endAt: null,
+        dueAt: null,
+        locationType: 'none',
+        videoMode: null,
+        sourceChannel: 'whatsapp',
+        sourceConversationId: '70000000-0000-4000-8000-000000000007',
+        metadata: {
+          appointmentStatus: 'pending',
+          request: { state: 'requested', preference: 'terça à tarde' },
+        },
+        createdAt: new Date('2026-07-28T12:00:00.000Z'),
+        updatedAt: new Date('2026-07-28T12:00:00.000Z'),
+        deletedAt: null,
+      });
+
+    it('confirms a request on a date, publishes created once and refuses a second answer', async () => {
+      const item = request();
+      items.push(item);
+
+      const confirmed = await service.confirmAppointmentRequest(ctx, item.id, {
+        startAt: '2026-08-05T14:00:00.000Z',
+        endAt: '2026-08-05T15:00:00.000Z',
+        assignedUserId: ctx.userId,
+      });
+
+      expect(confirmed.startAt?.toISOString()).toBe('2026-08-05T14:00:00.000Z');
+      expect(confirmed.status).toBe('scheduled');
+      expect(confirmed.assignedUserId).toBe(ctx.userId);
+      expect(confirmed.metadata).toMatchObject({
+        appointmentStatus: 'confirmed',
+        request: { state: 'confirmed', answeredByUserId: ctx.userId },
+      });
+      expect(outbox.map((event) => event.eventName)).toEqual([
+        'leadflow.calendar.appointment.created',
+      ]);
+
+      await expect(
+        service.confirmAppointmentRequest(ctx, item.id, {
+          startAt: '2026-08-06T14:00:00.000Z',
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      await expect(
+        service.declineAppointmentRequest(ctx, item.id, {}),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(outbox).toHaveLength(1);
+    });
+
+    it('declines a request keeping the record as canceled', async () => {
+      const item = request();
+      items.push(item);
+
+      const declined = await service.declineAppointmentRequest(ctx, item.id, {
+        reason: 'sem agenda na semana',
+      });
+
+      expect(declined.status).toBe('canceled');
+      expect(declined.metadata).toMatchObject({
+        appointmentStatus: 'canceled',
+        request: { state: 'declined', declineReason: 'sem agenda na semana' },
+      });
+      expect(outbox.map((event) => event.eventName)).toEqual([
+        'leadflow.calendar.appointment.cancelled',
+      ]);
+    });
+
+    it('does not confirm a normal appointment through the request command', async () => {
+      const item = request();
+      item.metadata = { appointmentStatus: 'confirmed' } as never;
+      items.push(item);
+
+      await expect(
+        service.confirmAppointmentRequest(ctx, item.id, {
+          startAt: '2026-08-05T14:00:00.000Z',
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('needs a date to confirm a request through the lifecycle status', async () => {
+      const item = request();
+      items.push(item);
+
+      await expect(
+        service.patchAppointmentLifecycleStatus(ctx, item.id, {
+          status: 'confirmed',
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      const canceled = await service.patchAppointmentLifecycleStatus(
+        ctx,
+        item.id,
+        { status: 'canceled' },
+      );
+      expect(canceled.metadata).toMatchObject({
+        request: { state: 'declined' },
+      });
+    });
   });
 });

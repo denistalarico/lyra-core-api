@@ -333,6 +333,7 @@ export class InboxProviderService
                     input.allowedEvidenceRefs,
                     input.flow,
                     input.handoffRouteIds,
+                    input.appointmentRequest,
                   ),
                 },
               },
@@ -692,6 +693,7 @@ function decisionSchema(
   allowedEvidenceRefs: string[],
   flow?: { nodeIds: string[]; branchIds: string[] } | null,
   handoffRouteIds?: string[],
+  appointmentRequest?: boolean,
 ) {
   const evidenceRefs = [...new Set(allowedEvidenceRefs)].sort();
   return {
@@ -722,6 +724,7 @@ function decisionSchema(
       'intent',
       'disposition',
       'inbound_kind',
+      'appointment_request',
       'proposed_actions',
     ],
     properties: {
@@ -822,6 +825,7 @@ function decisionSchema(
       intent: { enum: [...AGENT_INTENTS] },
       disposition: { enum: [...AGENT_DISPOSITIONS] },
       inbound_kind: { enum: [...INBOUND_KINDS] },
+      appointment_request: appointmentRequestSchema(appointmentRequest),
       proposed_actions: {
         type: 'array',
         maxItems: 30,
@@ -847,6 +851,28 @@ function decisionSchema(
         },
       },
     },
+  };
+}
+
+/**
+ * Open only where the role and the flow let the agent ask the team for an
+ * appointment; everywhere else the model can only answer null.
+ */
+function appointmentRequestSchema(open?: boolean) {
+  if (!open) return { type: 'null' };
+  return {
+    anyOf: [
+      { type: 'null' },
+      {
+        type: 'object',
+        additionalProperties: false,
+        required: ['preference', 'subject'],
+        properties: {
+          preference: { type: ['string', 'null'] },
+          subject: { type: ['string', 'null'] },
+        },
+      },
+    ],
   };
 }
 
@@ -920,6 +946,7 @@ function mockDecision() {
     intent: null,
     disposition: null,
     inbound_kind: null,
+    appointment_request: null,
     proposed_actions: [],
   };
 }

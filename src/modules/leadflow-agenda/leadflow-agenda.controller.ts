@@ -21,6 +21,10 @@ import {
   RequireProductEntitlement,
 } from '../permissions';
 import { CreateActivityDto, UpdateActivityDto } from '../activities/dto';
+import {
+  ConfirmAppointmentRequestDto,
+  DeclineAppointmentRequestDto,
+} from '../appointments/dto/appointment-request-decision.dto';
 import { CreateScheduledItemDto } from '../appointments/dto/create-scheduled-item.dto';
 import { CreateScheduledItemParticipantDto } from '../appointments/dto/create-scheduled-item-participant.dto';
 import { CreateScheduledItemReminderDto } from '../appointments/dto/create-scheduled-item-reminder.dto';
@@ -132,6 +136,36 @@ export class LeadFlowAgendaController {
     @Body() dto: PatchAppointmentLifecycleStatusDto,
   ) {
     return this.agendaService.patchAppointmentLifecycle(context, id, dto);
+  }
+
+  /** Confirms an agent's appointment request on a date and time. */
+  @ClientAreaExposed('leadflow_appointments')
+  @Post('appointments/:id/request/confirm')
+  @RequireAnyPermission(
+    'leadflow.appointments.item.update.assigned',
+    'leadflow.appointments.item.update.client',
+  )
+  confirmAppointmentRequest(
+    @RequestContextData() context: RequestContext,
+    @Param('id') id: string,
+    @Body() dto: ConfirmAppointmentRequestDto,
+  ) {
+    return this.agendaService.confirmAppointmentRequest(context, id, dto);
+  }
+
+  /** Declines an agent's appointment request. */
+  @ClientAreaExposed('leadflow_appointments')
+  @Post('appointments/:id/request/decline')
+  @RequireAnyPermission(
+    'leadflow.appointments.item.update.assigned',
+    'leadflow.appointments.item.update.client',
+  )
+  declineAppointmentRequest(
+    @RequestContextData() context: RequestContext,
+    @Param('id') id: string,
+    @Body() dto: DeclineAppointmentRequestDto,
+  ) {
+    return this.agendaService.declineAppointmentRequest(context, id, dto);
   }
 
   @Delete('appointments/:id')

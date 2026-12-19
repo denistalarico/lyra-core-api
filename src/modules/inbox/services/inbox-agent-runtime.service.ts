@@ -68,6 +68,7 @@ import {
   selectConversationPlaybook,
 } from '../runtime/agent-decision-inputs';
 import { resolveFlowState } from '../../leadflow-agents/catalog/attendance-flow.graph';
+import { createAgentAppointmentRequest } from '../../appointments/agent-appointment-request';
 import { readFormsAddonEnabled } from '../../forms/forms-addon.state';
 import { scopeCompanyContext } from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import { agentPromptProfileFrom } from '../runtime/agent-prompt-profile';
@@ -742,10 +743,14 @@ export class InboxAgentRuntimeService {
               opportunity,
             )
           : null;
-      const { rolePolicy, roleAllows, allowedActions } = resolveDecisionActions(
-        agent.type,
-        Boolean(stageTransitionCatalog?.capabilities.canProposeStageTransition),
-      );
+      const { rolePolicy, roleAllows, allowedActions, appointmentRequest } =
+        resolveDecisionActions(
+          agent.type,
+          Boolean(
+            stageTransitionCatalog?.capabilities.canProposeStageTransition,
+          ),
+          attendanceFlow,
+        );
       const agentScope = configuredProfile.attendance?.scope;
       const scopeRedirected = readScopeRedirects(conversation.metadata);
       const projectedEvidence = projectConversationEvidence(
@@ -824,6 +829,7 @@ export class InboxAgentRuntimeService {
         appointmentHandoffMode:
           rolePolicy.appointmentHandoff &&
           isAppointmentHandoffMode(businessModeTemplate),
+        appointmentRequest,
         conversationProgress: {
           ...(currentProgress ?? {}),
           canonicalFacts,
@@ -958,6 +964,7 @@ export class InboxAgentRuntimeService {
             handoffRouteIds: agentProfile.handoffRoutes?.map(
               (route) => route.id,
             ),
+            appointmentRequest,
             systemPolicy: repairReason
               ? `${prompt.systemPolicy}\n${decisionRepairInstruction(
                   repairReason,
@@ -1156,6 +1163,7 @@ export class InboxAgentRuntimeService {
             allowedServices,
             transitionCatalog: stageTransitionCatalog,
             allowedDecisionActions: roleAllows,
+            appointmentRequestAvailable: appointmentRequest,
             allowedCloseReasons: rolePolicy.closeReasons
               ? new Set<string>(rolePolicy.closeReasons)
               : undefined,
@@ -2890,6 +2898,25 @@ export class InboxAgentRuntimeService {
             leadDisposition: action.value,
           };
         }
+      } else if (type === 'request_appointment') {
+        // Same request the autonomous path creates: pending, once per
+        // conversation, confirmed later by a person in the agenda.
+        const appointment = action.appointment as
+          | { preference?: unknown; subject?: unknown }
+          | undefined;
+        const preference = recordString(appointment?.preference) || null;
+        const subject = recordString(appointment?.subject) || null;
+        if (preference || subject)
+          await createAgentAppointmentRequest(manager, {
+            conversation,
+            preference,
+            subject,
+            contactName: null,
+            opportunityId: opportunity?.id ?? conversation.opportunityId,
+            assignedUserId: conversation.assignedUserId,
+            agentId: decision.agentId ?? null,
+            decisionId: decision.id,
+          });
       } else if (type === 'handoff') {
         const previousVersion = conversation.ownershipVersion;
         conversation.ownershipState = 'handoff_requested';
@@ -3365,6 +3392,7 @@ function isGovernedActionType(
     'set_fact',
     'close',
     'handoff',
+    'request_appointment',
   ].includes(String(value));
 }
 

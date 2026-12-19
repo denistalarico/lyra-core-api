@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -17,6 +18,11 @@ import { resolveCompanyAwareScope } from '../../common/context/company-aware-sco
 import { InboxDomainOutboxEntity } from '../inbox/entities/inbox-domain-outbox.entity';
 import { TeamChatMeetingsService } from '../team-chat/services/team-chat-meetings.service';
 import type { LeadFlowEventName } from '../leadflow-events/types/leadflow-event.types';
+import { isAppointmentRequest } from './agent-appointment-request';
+import {
+  ConfirmAppointmentRequestDto,
+  DeclineAppointmentRequestDto,
+} from './dto/appointment-request-decision.dto';
 import { CreateScheduledItemDto } from './dto/create-scheduled-item.dto';
 import { CreateScheduledItemParticipantDto } from './dto/create-scheduled-item-participant.dto';
 import { CreateScheduledItemReminderDto } from './dto/create-scheduled-item-reminder.dto';
@@ -334,11 +340,27 @@ export class AppointmentsService {
       if (previousLifecycleStatus === dto.status) {
         return item;
       }
+      // An agent's request has no date: confirming it needs one, and the
+      // dedicated command (`confirmAppointmentRequest`) is where it is given.
+      const wasRequest = isAppointmentRequest(item);
+      if (wasRequest && dto.status === 'confirmed' && !item.startAt) {
+        throw new BadRequestException(
+          'Informe a data e o horário para confirmar a solicitação.',
+        );
+      }
 
       item.status = this.storageStatusForLifecycle(dto.status);
       item.metadata = {
         ...item.metadata,
         appointmentStatus: dto.status,
+        ...(wasRequest
+          ? {
+              request: {
+                ...(item.metadata.request as Record<string, unknown>),
+                state: dto.status === 'canceled' ? 'declined' : 'confirmed',
+              },
+            }
+          : {}),
       };
       await this.syncNativeMeetingBinding(manager, ctx, item, dto.status);
       const saved = await manager.getRepository(ScheduledItemEntity).save(item);
@@ -358,6 +380,94 @@ export class AppointmentsService {
           confirmedVia: dto.confirmedVia,
         });
       }
+      return saved;
+    });
+  }
+
+  /**
+   * A person confirms an agent's request on a date and time. Only now does it
+   * become an appointment: the `created` event is published (reminders, score),
+   * exactly as for one created by hand. A request already answered is a
+   * conflict, so two people cannot confirm it twice.
+   */
+  async confirmAppointmentRequest(
+    ctx: RequestContext,
+    id: string,
+    dto: ConfirmAppointmentRequestDto,
+  ): Promise<ScheduledItemEntity> {
+    this.validateDateRange(dto.startAt, dto.endAt);
+    return this.dataSource.transaction(async (manager) => {
+      const item = await this.getScheduledItemForUpdate(manager, ctx, id);
+      if (!isAppointmentRequest(item)) {
+        throw new ConflictException(
+          'Esta solicitação já foi respondida ou não é uma solicitação.',
+        );
+      }
+      item.startAt = new Date(dto.startAt);
+      item.endAt = this.toDateOrNull(dto.endAt);
+      if (dto.timezone !== undefined) item.timezone = dto.timezone;
+      if (dto.assignedUserId !== undefined) {
+        item.assignedUserId = dto.assignedUserId;
+        item.ownerUserId ??= dto.assignedUserId;
+      }
+      item.status = 'scheduled';
+      item.metadata = {
+        ...item.metadata,
+        appointmentStatus: 'confirmed',
+        request: {
+          ...(item.metadata.request as Record<string, unknown>),
+          state: 'confirmed',
+          answeredAt: new Date().toISOString(),
+          answeredByUserId: this.getUserId(ctx),
+        },
+      };
+      await this.syncNativeMeetingBinding(manager, ctx, item, 'confirmed');
+      const saved = await manager.getRepository(ScheduledItemEntity).save(item);
+      await this.emitAppointmentEvent(
+        manager,
+        saved,
+        'leadflow.calendar.appointment.created',
+        {
+          appointmentId: saved.id,
+          startsAt: this.requireStartsAt(saved),
+          serviceRef: saved.type,
+          channel: saved.sourceChannel,
+        },
+        'created',
+      );
+      return saved;
+    });
+  }
+
+  /** A person declines an agent's request; the record stays, as canceled. */
+  async declineAppointmentRequest(
+    ctx: RequestContext,
+    id: string,
+    dto: DeclineAppointmentRequestDto,
+  ): Promise<ScheduledItemEntity> {
+    return this.dataSource.transaction(async (manager) => {
+      const item = await this.getScheduledItemForUpdate(manager, ctx, id);
+      if (!isAppointmentRequest(item)) {
+        throw new ConflictException(
+          'Esta solicitação já foi respondida ou não é uma solicitação.',
+        );
+      }
+      item.status = 'canceled';
+      item.metadata = {
+        ...item.metadata,
+        appointmentStatus: 'canceled',
+        request: {
+          ...(item.metadata.request as Record<string, unknown>),
+          state: 'declined',
+          answeredAt: new Date().toISOString(),
+          answeredByUserId: this.getUserId(ctx),
+          ...(dto.reason ? { declineReason: dto.reason } : {}),
+        },
+      };
+      const saved = await manager.getRepository(ScheduledItemEntity).save(item);
+      await this.emitLifecycleEvent(manager, saved, 'canceled', {
+        reason: dto.reason ?? 'request_declined',
+      });
       return saved;
     });
   }

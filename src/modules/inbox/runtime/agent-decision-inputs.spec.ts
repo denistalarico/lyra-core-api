@@ -1,10 +1,12 @@
 import { resolveAgentRolePolicy } from '../../leadflow-agents/catalog/agent-role-policy.catalog';
 import { getCatalogConversationPlaybook } from '../../leadflow-settings/catalog/business-mode-templates.catalog';
 import {
+  appointmentRequestOpen,
   playbookForAttendance,
   playbookForCapabilities,
   playbookForRole,
   playbookWithAddons,
+  resolveDecisionActions,
   selectConversationPlaybook,
 } from './agent-decision-inputs';
 
@@ -122,5 +124,29 @@ describe('playbookForCapabilities', () => {
     const withForms = await playbookWithAddons(optical, probe);
     expect(probe).toHaveBeenCalledTimes(1);
     expect(withForms!.ctaPolicy.allowed).toContain('fill_prescription_form');
+  });
+});
+
+describe('appointment request availability (AG6)', () => {
+  const withSchedule = { nodes: [{ type: 'greeting' }, { type: 'schedule' }] };
+  const withoutSchedule = {
+    nodes: [{ type: 'greeting' }, { type: 'handoff' }],
+  };
+
+  it.each([
+    ['qualifier', withSchedule, true],
+    ['sales', withSchedule, true],
+    ['concierge', withSchedule, true],
+    ['qualifier', withoutSchedule, false],
+    ['qualifier', null, false],
+    ['support', withSchedule, false],
+    ['reception', withSchedule, false],
+  ])('%s with flow %j: %s', (type, flow, expected) => {
+    const resolved = resolveDecisionActions(type, false, flow);
+    expect(resolved.appointmentRequest).toBe(expected);
+    expect(resolved.allowedActions.includes('request_appointment')).toBe(
+      expected,
+    );
+    expect(appointmentRequestOpen(resolved.roleAllows, flow)).toBe(expected);
   });
 });

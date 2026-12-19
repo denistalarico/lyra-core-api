@@ -57,6 +57,18 @@ describe('agent role policy', () => {
     }
   });
 
+  it('lets only the roles that schedule ask the team for an appointment (AG6)', () => {
+    const allowed = (type: LeadFlowAgentType) =>
+      AGENT_ROLE_POLICIES[type].allowedDecisionActions.includes(
+        'request_appointment',
+      );
+    expect(allowed(LeadFlowAgentType.Qualifier)).toBe(true);
+    expect(allowed(LeadFlowAgentType.Sales)).toBe(true);
+    expect(allowed(LeadFlowAgentType.Concierge)).toBe(true);
+    for (const type of [LeadFlowAgentType.Reception, LeadFlowAgentType.Support])
+      expect(allowed(type)).toBe(false);
+  });
+
   it('keeps support out of sales and sales out of support (§4.11)', () => {
     const support = AGENT_ROLE_POLICIES[LeadFlowAgentType.Support].scope;
     const sales = AGENT_ROLE_POLICIES[LeadFlowAgentType.Sales].scope;

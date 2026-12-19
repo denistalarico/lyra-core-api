@@ -9,6 +9,8 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, IsNull } from 'typeorm';
 import { createHash } from 'crypto';
+import { AgencyWorkspaceUserEntity as WorkspaceUserEntity } from '../../agency/entities/agency-settings.entities';
+import { createAgentAppointmentRequest } from '../../appointments/agent-appointment-request';
 import { ContactEntity } from '../../contacts/entities/contact.entity';
 import { ContactMethodEntity } from '../../contacts/entities/contact-method.entity';
 import { validContactName } from '../../contacts/contact-basic-data';
@@ -176,6 +178,13 @@ export class InboxGovernedActionWorker
         await this.finish(action, 'applied', null, result);
       } else if (action.actionType === 'ensure_opportunity') {
         const result = await this.ensureOpportunity(action, conversation);
+        await this.finish(action, 'applied', null, result);
+      } else if (action.actionType === 'request_appointment') {
+        const result = await this.requestAppointment(
+          action,
+          decision,
+          conversation,
+        );
         await this.finish(action, 'applied', null, result);
       } else if (action.actionType === 'handoff') {
         const planned = this.plannedAction(decision, action.actionKey);
@@ -1229,6 +1238,152 @@ export class InboxGovernedActionWorker
       });
       return { opportunityId: opportunity.id };
     });
+  }
+
+  /**
+   * The agent's request for an appointment (AG6): one `pending` item in the
+   * agenda for the conversation, never a confirmed time. It runs before the
+   * handoff (the claim order puts the handoff last), while the AI still owns the
+   * conversation, and under the same lock and staleness guards as the CRM writes.
+   */
+  private async requestAppointment(
+    action: InboxGovernedActionEntity,
+    decision: InboxAgentDecisionEntity,
+    conversation: InboxConversationEntity,
+  ): Promise<Record<string, unknown>> {
+    const planned = this.plannedAction(decision, action.actionKey);
+    const appointment = planned?.appointment as
+      | { preference?: unknown; subject?: unknown }
+      | undefined;
+    if (!planned || planned.allowed !== true || !appointment)
+      throw new Error('appointment_request_invalid');
+    const preference = safeRecordString(appointment.preference) || null;
+    const subject = safeRecordString(appointment.subject) || null;
+    if (!preference && !subject) throw new Error('appointment_request_invalid');
+    const assignedUserId = await this.resolveRequestAssignee(
+      action,
+      decision,
+      conversation,
+    );
+    return this.dataSource.transaction(async (manager) => {
+      await this.assertWorkspaceControl(manager, action, 'crm_enabled');
+      const locked = await manager
+        .getRepository(InboxConversationEntity)
+        .findOne({
+          where: {
+            id: conversation.id,
+            tenantId: action.tenantId,
+            workspaceId: action.workspaceId,
+          },
+          lock: { mode: 'pessimistic_write' },
+        });
+      if (
+        !locked ||
+        locked.ownershipVersion !== action.ownershipVersion ||
+        locked.ownershipState !== 'ai_active'
+      )
+        throw new Error('ownership_changed');
+      const latestInbound = await manager
+        .getRepository(InboxMessageEntity)
+        .findOne({
+          where: {
+            tenantId: action.tenantId,
+            workspaceId: action.workspaceId,
+            conversationId: action.conversationId,
+            direction: 'inbound',
+          },
+          order: { occurredAt: 'DESC', createdAt: 'DESC' },
+        });
+      const expectedInboundId =
+        typeof decision.contextSnapshot?.latestInboundId === 'string'
+          ? decision.contextSnapshot.latestInboundId
+          : null;
+      if (expectedInboundId && expectedInboundId !== latestInbound?.id)
+        throw new Error('decision_context_stale');
+      const contact = locked.contactId
+        ? await manager.getRepository(ContactEntity).findOneBy({
+            id: locked.contactId,
+            tenantId: action.tenantId,
+            workspaceId: action.workspaceId,
+          })
+        : null;
+      const opportunityId =
+        locked.opportunityId ??
+        (
+          await manager.getRepository(CrmOpportunityEntity).findOne({
+            where: {
+              inboxConversationId: locked.id,
+              tenantId: action.tenantId,
+              workspaceId: action.workspaceId,
+            },
+            order: { createdAt: 'DESC' },
+          })
+        )?.id ??
+        null;
+      const result = await createAgentAppointmentRequest(manager, {
+        conversation: locked,
+        preference,
+        subject,
+        contactName: contact?.displayName ?? null,
+        opportunityId,
+        assignedUserId,
+        agentId: decision.agentId ?? null,
+        decisionId: decision.id,
+      });
+      await manager.getRepository(InboxConversationEventEntity).save({
+        id: action.auditRef,
+        tenantId: action.tenantId,
+        workspaceId: action.workspaceId,
+        conversationId: action.conversationId,
+        eventType: 'appointment_requested',
+        actorType: 'system',
+        actorUserId: null,
+        payload: {
+          actionId: action.id,
+          policyVersion: action.policyVersion,
+          appointmentId: result.itemId,
+          created: result.created,
+        },
+      });
+      return { appointmentId: result.itemId, created: result.created };
+    });
+  }
+
+  /**
+   * Who will receive the handoff, as far as it is known before it happens: the
+   * person the agent's route names, else the conversation's own responsible,
+   * else the channel's default. Always an active member of the workspace; with
+   * no one (a pipeline route distributes later) the request stays unassigned
+   * and the managers see it.
+   */
+  private async resolveRequestAssignee(
+    action: InboxGovernedActionEntity,
+    decision: InboxAgentDecisionEntity,
+    conversation: InboxConversationEntity,
+  ): Promise<string | null> {
+    const routing = await this.resolveHandoffRouting(action, decision);
+    const channel = conversation.channelId
+      ? await this.dataSource.getRepository(InboxChannelEntity).findOneBy({
+          id: conversation.channelId,
+          tenantId: action.tenantId,
+          workspaceId: action.workspaceId,
+        })
+      : null;
+    const candidate =
+      (routing?.targetType === 'user' ? routing.userId : null) ??
+      conversation.assignedUserId ??
+      channel?.defaultAssignedUserId ??
+      null;
+    if (!candidate) return null;
+    const member = await this.dataSource
+      .getRepository(WorkspaceUserEntity)
+      .findOneBy({
+        tenantId: action.tenantId,
+        workspaceId: action.workspaceId,
+        userId: candidate,
+        status: 'active',
+      });
+    return member?.userId ?? null;
   }
 
   private async assignExistingTag(

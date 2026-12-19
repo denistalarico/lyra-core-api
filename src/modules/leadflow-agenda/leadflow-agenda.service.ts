@@ -7,6 +7,11 @@ import {
 } from '../activities/enums';
 import type { CreateActivityDto, UpdateActivityDto } from '../activities/dto';
 import { AppointmentsService } from '../appointments/appointments.service';
+import { isAppointmentRequest } from '../appointments/agent-appointment-request';
+import type {
+  ConfirmAppointmentRequestDto,
+  DeclineAppointmentRequestDto,
+} from '../appointments/dto/appointment-request-decision.dto';
 import type { CreateScheduledItemDto } from '../appointments/dto/create-scheduled-item.dto';
 import type { CreateScheduledItemParticipantDto } from '../appointments/dto/create-scheduled-item-participant.dto';
 import type { CreateScheduledItemReminderDto } from '../appointments/dto/create-scheduled-item-reminder.dto';
@@ -143,6 +148,22 @@ export class LeadFlowAgendaService {
     );
   }
 
+  confirmAppointmentRequest(
+    context: RequestContext,
+    id: string,
+    dto: ConfirmAppointmentRequestDto,
+  ) {
+    return this.appointmentsService.confirmAppointmentRequest(context, id, dto);
+  }
+
+  declineAppointmentRequest(
+    context: RequestContext,
+    id: string,
+    dto: DeclineAppointmentRequestDto,
+  ) {
+    return this.appointmentsService.declineAppointmentRequest(context, id, dto);
+  }
+
   deleteAppointment(context: RequestContext, id: string) {
     return this.appointmentsService.deleteScheduledItem(context, id);
   }
@@ -262,8 +283,11 @@ export class LeadFlowAgendaService {
       endsAt: appointment.endAt?.toISOString() ?? null,
       dueAt: appointment.dueAt?.toISOString() ?? null,
       timezone: appointment.timezone,
-      state:
-        typeof appointmentStatus === 'string'
+      // An agent's request still waiting for the team is its own state: the
+      // agenda marks it "Solicitado" and offers confirm, reschedule, decline.
+      state: isAppointmentRequest(appointment)
+        ? 'requested'
+        : typeof appointmentStatus === 'string'
           ? appointmentStatus
           : appointment.status,
       ownerUserId: appointment.assignedUserId ?? appointment.ownerUserId,

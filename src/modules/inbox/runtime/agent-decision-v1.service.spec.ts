@@ -138,6 +138,51 @@ describe('AgentDecision v1 schema and policy', () => {
       ).toThrow('decision_schema_invalid_handoff_route_id');
   });
 
+  it('reads the appointment request as preference and subject, tolerating decisions without it (AG6)', () => {
+    const schema = new AgentDecisionV1Service();
+    for (const appointment_request of [
+      undefined,
+      null,
+      { preference: 'terça à tarde', subject: 'orçamento' },
+      { preference: null, subject: null },
+    ])
+      expect(() =>
+        schema.assert({ ...validDecision, appointment_request }),
+      ).not.toThrow();
+    for (const appointment_request of [
+      3,
+      [],
+      { preference: 3, subject: null },
+      { preference: 'x' },
+    ])
+      expect(() =>
+        schema.assert({ ...validDecision, appointment_request }),
+      ).toThrow('decision_schema_invalid_appointment_request');
+  });
+
+  it('tells the agent to request, never to confirm, only when it may ask (AG6)', () => {
+    const build = (appointmentRequest: boolean) =>
+      new AgentDecisionPromptBuilder().build({
+        businessMode: 'services',
+        ownership: { state: 'ai_active', version: 4 },
+        allowedActions: ['handoff', 'request_appointment'],
+        workspaceConfig: {},
+        contact: {},
+        opportunity: null,
+        messages: [],
+        transcriptions: [],
+        images: [],
+        appointmentRequest,
+      });
+    const open = build(true);
+    expect(open.systemPolicy).toContain('appointment_request');
+    expect(open.systemPolicy).toContain(
+      'Nunca diga que o horário está agendado',
+    );
+    expect(build(false).systemPolicy).not.toContain('appointment_request');
+    expect(open.promptHash).not.toBe(build(false).promptHash);
+  });
+
   it('keeps lead prompt injection inside an explicitly untrusted data boundary', () => {
     const prompt = new AgentDecisionPromptBuilder().build({
       businessMode: 'services',
@@ -495,6 +540,100 @@ describe('AgentDecision v1 schema and policy', () => {
         type: 'set_stage',
         allowed: true,
         reason: null,
+      });
+    });
+
+    describe('appointment request (AG6)', () => {
+      const sdrActions = new Set([...supportActions, 'request_appointment']);
+      const request = {
+        preference: '  terça   à tarde ',
+        subject: 'Orçamento de reforma',
+      };
+      const plan = (
+        decision: Record<string, unknown>,
+        options: {
+          allowedDecisionActions?: ReadonlySet<string>;
+          appointmentRequestAvailable?: boolean;
+        },
+      ) =>
+        new BusinessModeActionPlanner({} as never).plan({
+          tenantId: 't',
+          workspaceId: 'w',
+          businessMode: 'services',
+          opportunity: null,
+          decision: { ...validDecision, ...decision },
+          ...options,
+        });
+
+      it('allows a request with content when the role and the flow allow it', async () => {
+        const result = await plan(
+          { appointment_request: request },
+          {
+            allowedDecisionActions: sdrActions,
+            appointmentRequestAvailable: true,
+          },
+        );
+        expect(
+          result.find((item) => item.type === 'request_appointment'),
+        ).toMatchObject({
+          key: 'appointment_request',
+          allowed: true,
+          reason: null,
+          appointment: {
+            preference: 'terça à tarde',
+            subject: 'Orçamento de reforma',
+          },
+        });
+      });
+
+      it('refuses it without the Agendar step in the flow', async () => {
+        const result = await plan(
+          { appointment_request: request },
+          { allowedDecisionActions: sdrActions },
+        );
+        expect(
+          result.find((item) => item.type === 'request_appointment'),
+        ).toMatchObject({
+          allowed: false,
+          reason: 'appointment_request_not_available',
+        });
+      });
+
+      it('refuses it for a role that may not ask, even with the step', async () => {
+        const result = await plan(
+          { appointment_request: request },
+          {
+            allowedDecisionActions: supportActions,
+            appointmentRequestAvailable: true,
+          },
+        );
+        expect(
+          result.find((item) => item.type === 'request_appointment'),
+        ).toMatchObject({
+          allowed: false,
+          reason: 'action_not_allowed_for_role',
+        });
+      });
+
+      it('refuses an empty request and plans nothing without one', async () => {
+        const options = {
+          allowedDecisionActions: sdrActions,
+          appointmentRequestAvailable: true,
+        };
+        const empty = await plan(
+          { appointment_request: { preference: ' ', subject: null } },
+          options,
+        );
+        expect(
+          empty.find((item) => item.type === 'request_appointment'),
+        ).toMatchObject({
+          allowed: false,
+          reason: 'appointment_request_empty',
+        });
+        const none = await plan({}, options);
+        expect(none.some((item) => item.type === 'request_appointment')).toBe(
+          false,
+        );
       });
     });
 
