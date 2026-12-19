@@ -232,7 +232,7 @@ export class AgentDecisionV1Service {
 @Injectable()
 export class AgentDecisionPromptBuilder {
   private readonly logger = new Logger(AgentDecisionPromptBuilder.name);
-  readonly version = 'leadflow-prompt-compiler-v15';
+  readonly version = 'leadflow-prompt-compiler-v16';
   /**
    * The fixed instructions alone take 18,000 to 26,000 characters; what is left
    * is the company's registration and the conversation.
@@ -363,8 +363,8 @@ export class AgentDecisionPromptBuilder {
     const platformLayer = this.layer(
       'platform_policy',
       input.farewellOnClose
-        ? 'platform-system-policy-v21'
-        : 'platform-system-policy-v20',
+        ? 'platform-system-policy-v23'
+        : 'platform-system-policy-v22',
       'trusted',
       platformPolicy,
     );
@@ -701,6 +701,8 @@ export class BusinessModeActionPlanner {
      * (every action stays subject only to its own checks).
      */
     allowedDecisionActions?: ReadonlySet<string>;
+    /** Narrower than AGENT_CLOSE_REASONS when the role limits the reasons. */
+    allowedCloseReasons?: ReadonlySet<string>;
   }): Promise<CommercialActionPlanItem[]> {
     const result: CommercialActionPlanItem[] = [];
     const opportunity = input.opportunity;
@@ -906,7 +908,10 @@ export class BusinessModeActionPlanner {
         value: input.decision.handoff_reason ?? undefined,
       });
     if (input.decision.close_reason) {
-      const allowed = AGENT_CLOSE_REASONS.has(input.decision.close_reason);
+      const allowed =
+        AGENT_CLOSE_REASONS.has(input.decision.close_reason) &&
+        (!input.allowedCloseReasons ||
+          input.allowedCloseReasons.has(input.decision.close_reason));
       result.push({
         key: 'close',
         type: 'close',

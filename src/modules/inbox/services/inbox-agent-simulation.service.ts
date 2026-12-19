@@ -575,6 +575,9 @@ export class InboxAgentSimulationService {
             opportunityWillBeEnsured: !inboundHoldsBack(inboundOutcome),
             allowedServices: canonicalStringList(agentContext.offers),
             allowedDecisionActions: roleAllows,
+            allowedCloseReasons: rolePolicy.closeReasons
+              ? new Set<string>(rolePolicy.closeReasons)
+              : undefined,
           })
         : [];
 

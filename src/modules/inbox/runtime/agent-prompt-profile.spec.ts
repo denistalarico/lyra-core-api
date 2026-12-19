@@ -50,6 +50,33 @@ describe('agentPromptProfileFrom', () => {
     expect(layer).toContain('Idioma: responda em pt-BR.');
   });
 
+  describe('SDR and Closer (AG1)', () => {
+    const roleLayer = (type: string) =>
+      compileAgentRoleLayer(
+        agentPromptProfileFrom({
+          snapshot: { agentIdentity: { type }, behavior: {} },
+          agent: null,
+        }),
+        false,
+      );
+
+    it('tells the SDR to hand over objections and lists its close reasons', () => {
+      const layer = roleLayer('qualifier');
+      expect(layer).toContain('Papel do agente: SDR.');
+      expect(layer).toContain('não trate objeções');
+      expect(layer).toContain('"not_a_lead"');
+      expect(layer).not.toContain('"archived"');
+    });
+
+    it('tells the Closer to treat objections, with no close-reason limit', () => {
+      const layer = roleLayer('sales');
+      expect(layer).toContain('Papel do agente: Closer.');
+      expect(layer).toContain('trate objeções');
+      expect(layer).not.toContain('não trate objeções');
+      expect(layer).not.toContain('Encerramento (close_reason)');
+    });
+  });
+
   describe('scope by role', () => {
     const roleLayer = (type: string, scope?: Record<string, unknown>) =>
       compileAgentRoleLayer(
@@ -255,21 +282,29 @@ describe('reception handoff routes in the prompt', () => {
     const without = compileAgentOperatorLayer(profile('reception', {}));
     expect(without).not.toContain('handoff_route_id');
     expect(without).toBe(
-      compileAgentOperatorLayer(profile('reception', { targetUserIds: [MARINA] })),
+      compileAgentOperatorLayer(
+        profile('reception', { targetUserIds: [MARINA] }),
+      ),
     );
   });
 
-  it.each(['sales', 'qualifier', 'support', 'scheduler', 'concierge', 'custom'])(
-    'keeps routes out of the %s agent',
-    (type) => {
-      const result = profile(type);
-      expect(result.handoffRoutes).toBeUndefined();
-      expect(compileAgentOperatorLayer(result)).not.toContain('handoff_route_id');
-    },
-  );
+  it.each([
+    'sales',
+    'qualifier',
+    'support',
+    'scheduler',
+    'concierge',
+    'custom',
+  ])('keeps routes out of the %s agent', (type) => {
+    const result = profile(type);
+    expect(result.handoffRoutes).toBeUndefined();
+    expect(compileAgentOperatorLayer(result)).not.toContain('handoff_route_id');
+  });
 
   it('ignores a malformed route instead of failing', () => {
-    const result = profile('reception', { routes: [{ id: 'x' }, 'lixo', null] });
+    const result = profile('reception', {
+      routes: [{ id: 'x' }, 'lixo', null],
+    });
     expect(result.handoffRoutes).toBeUndefined();
   });
 });

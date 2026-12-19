@@ -25,7 +25,10 @@ import {
   type FlowMove,
   type KnownFlowFields,
 } from '../../leadflow-agents/catalog/attendance-flow.graph';
-import { resolveAgentRolePolicy } from '../../leadflow-agents/catalog/agent-role-policy.catalog';
+import {
+  AGENT_CLOSE_REASON_LABELS,
+  resolveAgentRolePolicy,
+} from '../../leadflow-agents/catalog/agent-role-policy.catalog';
 import {
   AGENT_INTENTS,
   AGENT_INTENT_SPEC,
@@ -165,6 +168,12 @@ export function compileAgentRoleLayer(
     `Estilo: ${style.guidance} Mire em até ~${replyChars} caracteres por resposta e ${style.questionsPerMessage === 1 ? 'faça uma pergunta por vez' : 'no máximo duas perguntas'}.`,
     `Convite (CTA): ${cta.guidance}${typeof cta.requiredAfterReplies === 'number' ? ` Depois de ${cta.requiredAfterReplies} respostas suas, com o contexto mínimo disponível, a decisão precisa trazer recommended_cta.` : ''}`,
   ];
+  if (role.closeReasons && role.allowedDecisionActions.includes('close'))
+    lines.push(
+      `Encerramento (close_reason): seu papel só propõe ${role.closeReasons
+        .map((reason) => `"${reason}" (${AGENT_CLOSE_REASON_LABELS[reason]})`)
+        .join(', ')}; qualquer outro motivo é recusado pelo servidor.`,
+    );
   const formality = FORMALITY[String(behavior.formality)];
   if (formality) lines.push(formality);
   lines.push(introductionRule(behavior.introductionPolicy, firstAgentReply));

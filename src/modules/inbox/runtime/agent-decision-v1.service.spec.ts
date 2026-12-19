@@ -133,9 +133,9 @@ describe('AgentDecision v1 schema and policy', () => {
         schema.assert({ ...validDecision, handoff_route_id }),
       ).not.toThrow();
     for (const handoff_route_id of [3, {}, 'x'.repeat(41)])
-      expect(() => schema.assert({ ...validDecision, handoff_route_id })).toThrow(
-        'decision_schema_invalid_handoff_route_id',
-      );
+      expect(() =>
+        schema.assert({ ...validDecision, handoff_route_id }),
+      ).toThrow('decision_schema_invalid_handoff_route_id');
   });
 
   it('keeps lead prompt injection inside an explicitly untrusted data boundary', () => {
@@ -528,6 +528,34 @@ describe('AgentDecision v1 schema and policy', () => {
         reason: 'action_not_allowed_for_role',
       });
     });
+
+    it.each([
+      ['archived', false],
+      ['lost', true],
+    ])(
+      'limits close_reason %s to the reasons of the role (AG1)',
+      async (reason, allowed) => {
+        const planner = new BusinessModeActionPlanner({} as never);
+        const plan = await planner.plan({
+          tenantId: 't',
+          workspaceId: 'w',
+          businessMode: 'services',
+          opportunity: {
+            id: 'o',
+            pipelineId: 'p',
+            stageId: 'stage-current',
+            businessMode: 'services',
+          } as never,
+          decision: { ...validDecision, close_reason: reason },
+          allowedDecisionActions: closerActions,
+          allowedCloseReasons: new Set(['not_a_lead', 'mistake', 'lost']),
+        });
+        expect(plan.find((item) => item.type === 'close')).toMatchObject({
+          allowed,
+          reason: allowed ? null : 'close_reason_not_allowed',
+        });
+      },
+    );
   });
 });
 

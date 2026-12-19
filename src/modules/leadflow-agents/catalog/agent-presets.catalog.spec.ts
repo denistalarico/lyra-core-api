@@ -45,6 +45,18 @@ describe('agent-presets.catalog', () => {
     expect(clinicsPreset.safetyRules).toContain('never_diagnose');
   });
 
+  it('no longer offers the legacy scheduler role for creation (R1)', () => {
+    expect(
+      LEADFLOW_AGENT_PRESETS.filter(
+        (preset) => preset.type === LeadFlowAgentType.Scheduler,
+      ),
+    ).toEqual([]);
+    // Agents created earlier keep their defaults.
+    expect(
+      getHandoffPolicyDefaultsForType(LeadFlowAgentType.Scheduler).target,
+    ).toBe('assigned_owner');
+  });
+
   it('resolves presets by key and flags custom Business Modes', () => {
     const [preset] = LEADFLOW_AGENT_PRESETS;
     expect(getPresetByKey(preset.key)).toEqual(preset);
@@ -85,7 +97,6 @@ describe('optical store presets', () => {
     expect(presets.map((preset) => preset.type)).toEqual([
       LeadFlowAgentType.Reception,
       LeadFlowAgentType.Qualifier,
-      LeadFlowAgentType.Scheduler,
       LeadFlowAgentType.Support,
     ]);
     const qualifier = presets.find(

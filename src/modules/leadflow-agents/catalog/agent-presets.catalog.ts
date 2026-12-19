@@ -236,37 +236,23 @@ const MODE_LABELS: Record<LeadFlowBusinessMode, string> = {
   [LeadFlowBusinessMode.OpticalStore]: 'óticas',
 };
 
+// The Agendamento (scheduler) role is no longer offered for creation: Qualificação
+// requests the appointment and Vendas books it. Agents already created with that
+// type keep working (ARCHETYPES.scheduler still backs their defaults).
 const MODE_ARCHETYPES: Record<LeadFlowBusinessMode, Archetype[]> = {
   [LeadFlowBusinessMode.AgencyServices]: ['reception', 'qualifier', 'sales'],
-  [LeadFlowBusinessMode.LocalServices]: ['reception', 'qualifier', 'scheduler'],
-  [LeadFlowBusinessMode.ClinicsEsthetics]: [
-    'reception',
-    'qualifier',
-    'scheduler',
-  ],
-  [LeadFlowBusinessMode.RestaurantsFood]: ['reception', 'scheduler', 'support'],
-  [LeadFlowBusinessMode.RealEstate]: ['reception', 'qualifier', 'scheduler'],
+  [LeadFlowBusinessMode.LocalServices]: ['reception', 'qualifier'],
+  [LeadFlowBusinessMode.ClinicsEsthetics]: ['reception', 'qualifier'],
+  [LeadFlowBusinessMode.RestaurantsFood]: ['reception', 'support'],
+  [LeadFlowBusinessMode.RealEstate]: ['reception', 'qualifier'],
   [LeadFlowBusinessMode.EducationCourses]: ['reception', 'qualifier', 'sales'],
   [LeadFlowBusinessMode.Automotive]: ['reception', 'qualifier', 'sales'],
   [LeadFlowBusinessMode.RetailStore]: ['reception', 'sales', 'support'],
   [LeadFlowBusinessMode.EcommerceLight]: ['reception', 'sales', 'support'],
   [LeadFlowBusinessMode.EventsTourism]: ['reception', 'qualifier', 'sales'],
-  [LeadFlowBusinessMode.LegalAccounting]: [
-    'reception',
-    'qualifier',
-    'scheduler',
-  ],
-  [LeadFlowBusinessMode.FitnessWellness]: [
-    'reception',
-    'qualifier',
-    'scheduler',
-  ],
-  [LeadFlowBusinessMode.OpticalStore]: [
-    'reception',
-    'qualifier',
-    'scheduler',
-    'support',
-  ],
+  [LeadFlowBusinessMode.LegalAccounting]: ['reception', 'qualifier'],
+  [LeadFlowBusinessMode.FitnessWellness]: ['reception', 'qualifier'],
+  [LeadFlowBusinessMode.OpticalStore]: ['reception', 'qualifier', 'support'],
 };
 
 /**
@@ -315,17 +301,6 @@ const MODE_ATTENDANCE: Partial<
         'script_completed',
         'low_confidence',
       ],
-    },
-    scheduler: {
-      version: 1,
-      successDefinition: 'Pedido de exame de vista com dia e turno preferidos',
-      cta: 'Agendar exame de vista',
-      essentialInfo: [
-        { key: 'paciente', label: 'Quem vai fazer o exame' },
-        { key: 'melhor_dia_turno', label: 'Melhor dia e turno' },
-        { key: 'nome_contato', label: 'Nome para o agendamento' },
-      ],
-      handoffWhen: ['human_requested', 'complaint', 'script_completed'],
     },
     support: {
       version: 1,

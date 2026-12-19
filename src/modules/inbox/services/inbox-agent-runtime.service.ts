@@ -1156,6 +1156,9 @@ export class InboxAgentRuntimeService {
             allowedServices,
             transitionCatalog: stageTransitionCatalog,
             allowedDecisionActions: roleAllows,
+            allowedCloseReasons: rolePolicy.closeReasons
+              ? new Set<string>(rolePolicy.closeReasons)
+              : undefined,
           });
       return await this.dataSource.transaction(async (manager) => {
         const lockedConversation = await manager

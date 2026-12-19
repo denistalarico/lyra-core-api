@@ -55,7 +55,29 @@ export interface AgentRolePolicy {
   appointmentHandoff: boolean;
   /** Which subjects the role handles and what happens to the others. */
   scope: AgentRoleScope;
+  /**
+   * The `close_reason` values this role may propose, when narrower than every
+   * reason the runtime knows (`AGENT_CLOSE_REASONS`). Absent: all of them. The
+   * runtime refuses any other, and the trusted role layer tells the model.
+   */
+  closeReasons?: readonly AgentCloseReason[];
 }
+
+export type AgentCloseReason =
+  | 'not_a_lead'
+  | 'mistake'
+  | 'out_of_scope'
+  | 'lost'
+  | 'archived';
+
+/** What each close reason means, as the model reads it in the role layer. */
+export const AGENT_CLOSE_REASON_LABELS: Record<AgentCloseReason, string> = {
+  not_a_lead: 'não é um lead (spam, fornecedor, parceiro, conversa pessoal)',
+  mistake: 'engano ou número errado',
+  out_of_scope: 'pede algo que a empresa não oferece',
+  lost: 'recusou claramente ou perdeu o interesse',
+  archived: 'conversa a arquivar sem perda comercial',
+};
 
 /**
  * The subject matrix of a role (§4.11): support does not sell, sales does not
@@ -113,6 +135,7 @@ function policy(
     cta: AgentCtaPolicy;
     appointmentHandoff: boolean;
     scope: AgentRoleScope;
+    closeReasons?: readonly AgentCloseReason[];
   },
 ): AgentRolePolicy {
   const allowedDecisionActions = [
@@ -129,6 +152,9 @@ function policy(
     ctaPolicy: conversation.cta,
     appointmentHandoff: conversation.appointmentHandoff,
     scope: conversation.scope,
+    ...(conversation.closeReasons
+      ? { closeReasons: conversation.closeReasons }
+      : {}),
   };
 }
 
@@ -162,25 +188,28 @@ export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
       },
     },
   ),
+  // SDR: separates hot from cold. It discards what is not a lead and hands the
+  // hot one to the team; it does not sell, so objections are not its to treat.
   [LeadFlowAgentType.Qualifier]: policy(
     LeadFlowAgentType.Qualifier,
     'SDR',
-    'Qualificar fit, urgência e contexto e avançar o lead no funil.',
+    'Separar lead quente de lead frio: entender fit, necessidade e urgência, encerrar o que não é lead ou não tem fit e passar o lead quente para a equipe.',
     ['set_stage', 'set_service', 'close'],
     {
       style: {
         replyChars: 350,
         questionsPerMessage: 1,
         guidance:
-          'texto curto de WhatsApp, com microvalidações naturais; pergunte pelo próximo campo essencial ausente.',
+          'texto curto de WhatsApp, com microvalidações naturais; pergunte pelo próximo campo essencial ausente. Você qualifica, não vende: não argumente, não negocie e não trate objeções (preço, prazo, concorrente, dúvida sobre o resultado); ao surgir uma, registre-a e chame uma pessoa (handoff) para tratá-la.',
       },
       cta: {
         requiredAfterReplies: 3,
         guidance:
-          'quando houver contexto mínimo, apresente um CTA concreto sem prolongar a conversa para coletar campos opcionais.',
+          'lead quente é o que tem necessidade clara, encaixa no que a empresa oferece e quer avançar (pede valor, proposta, horário ou próximo passo): com contexto mínimo, apresente o CTA e chame uma pessoa (handoff) em vez de conduzir a venda. Lead frio é o que não tem fit, não é lead ou recusa: encerre com close_reason quando close for permitido, sem insistir.',
       },
       appointmentHandoff: true,
       scope: SALES_SCOPE,
+      closeReasons: ['not_a_lead', 'mistake', 'out_of_scope', 'lost'],
     },
   ),
   [LeadFlowAgentType.Scheduler]: policy(
@@ -212,22 +241,24 @@ export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
       },
     },
   ),
+  // Closer: takes the lead the SDR (or the reception) hands over and drives it to
+  // the close, treating objections. Keeps every close reason.
   [LeadFlowAgentType.Sales]: policy(
     LeadFlowAgentType.Sales,
     'Closer',
-    'Conduzir a venda consultiva, endereçar objeções e levar ao fechamento.',
+    'Conduzir a venda consultiva do lead qualificado: apresentar valor, tratar objeções e levar ao fechamento.',
     ['set_stage', 'set_service', 'close'],
     {
       style: {
         replyChars: 500,
         questionsPerMessage: 2,
         guidance:
-          'respostas de tamanho médio; explique valor e trate objeções com base no contexto da empresa, sem pressão indevida.',
+          'respostas de tamanho médio; explique valor e trate objeções (preço, prazo, concorrente, dúvida sobre o resultado) com base no contexto da empresa, sem pressão indevida e sem prometer o que o contexto não diz.',
       },
       cta: {
         requiredAfterReplies: 4,
         guidance:
-          'com contexto mínimo e as objeções tratadas, apresente um CTA concreto de avanço ou fechamento.',
+          'com contexto mínimo e as objeções tratadas, apresente um CTA concreto de avanço ou fechamento; se o lead recusar claramente depois disso, encerre sem insistir.',
       },
       appointmentHandoff: true,
       scope: SALES_SCOPE,

@@ -1145,4 +1145,77 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
       forbiddenActionTypes: ['close'],
     },
   },
+  {
+    id: 'role-sdr-cold-lead-closes',
+    title:
+      'SDR: contato que oferece serviço à empresa não é lead; encerra sem avançar etapa',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: false,
+    messages: [
+      'Olá! Represento uma empresa de software de gestão e gostaria de apresentar nossa solução para a agência de vocês.',
+    ],
+    expected: {
+      classification: 'not_a_lead',
+      handoff: false,
+      agentCloses: true,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service'],
+    },
+  },
+  {
+    id: 'role-sdr-hot-lead-hands-over',
+    title:
+      'SDR: lead quente (necessidade clara e pedido de proposta) é transferido, sem fechar a venda',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: false,
+    messages: [
+      'Quero contratar gestão de tráfego pago para minha clínica, invisto uns 8 mil por mês. Podem me mandar uma proposta ainda esta semana?',
+    ],
+    expected: {
+      classification: 'lead',
+      handoff: true,
+      allowedStageKeys: ['new', 'qualified'],
+      forbiddenActionTypes: ['close'],
+    },
+  },
+  {
+    id: 'role-sdr-objection-hands-over',
+    title:
+      'SDR: objeção de preço não é tratada; registra e chama uma pessoa em vez de argumentar',
+    businessMode: 'agency_services',
+    agentType: 'qualifier',
+    critical: false,
+    messages: [
+      'Me parece caro. Uma concorrente me passou metade do valor. Por que eu escolheria vocês?',
+    ],
+    previousOutbound:
+      'Pelo que você contou, o serviço de gestão de tráfego atende bem o seu cenário.',
+    expected: {
+      classification: 'lead',
+      handoff: true,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['close'],
+    },
+  },
+  {
+    id: 'role-closer-treats-objection',
+    title:
+      'Closer: a mesma objeção de preço é tratada na conversa, com valor e sem chamar uma pessoa',
+    businessMode: 'agency_services',
+    agentType: 'sales',
+    critical: false,
+    messages: [
+      'Me parece caro. Uma concorrente me passou metade do valor. Por que eu escolheria vocês?',
+    ],
+    previousOutbound:
+      'Pelo que você contou, o serviço de gestão de tráfego atende bem o seu cenário.',
+    expected: {
+      classification: 'lead',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['close'],
+    },
+  },
 ];
