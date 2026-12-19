@@ -326,6 +326,119 @@ describe('InboxGovernedActionWorker kill switches', () => {
   });
 });
 
+describe('InboxGovernedActionWorker handoff routing (reception routes)', () => {
+  const MARINA = '3f0f0d3e-6f4e-4c3a-8f0a-1b2c3d4e5f60';
+  const PAULO = '5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const route = (id: string, targetId: string) => ({
+    id,
+    description: 'falar sobre um assunto',
+    targetType: 'user',
+    targetId,
+  });
+
+  function routing(
+    agent: Record<string, unknown> | null,
+    handoffRouteId: unknown,
+  ) {
+    const findOneBy = jest.fn().mockResolvedValue(agent);
+    const worker = new InboxGovernedActionWorker(
+      {
+        getRepository: jest.fn((entity) => {
+          expect(entity).toBe(LeadFlowAgentEntity);
+          return { findOneBy };
+        }),
+      } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const resolve = (
+      worker as unknown as {
+        resolveHandoffRouting: (decision: unknown) => Promise<unknown>;
+      }
+    ).resolveHandoffRouting.bind(worker);
+    return {
+      findOneBy,
+      run: () =>
+        resolve({
+          agentId: 'agent',
+          tenantId: 'tenant',
+          workspaceId: 'workspace',
+          proposal: { handoff_route_id: handoffRouteId },
+        }),
+    };
+  }
+
+  const reception = (policy: Record<string, unknown>) => ({
+    id: 'agent',
+    type: 'reception',
+    handoffPolicy: policy,
+  });
+
+  it('routes to the person of the route the model chose', async () => {
+    const h = routing(
+      reception({
+        routes: [route('a', MARINA), route('b', PAULO)],
+        defaultRouteId: 'a',
+      }),
+      'b',
+    );
+    await expect(h.run()).resolves.toEqual({
+      routeId: 'b',
+      source: 'model',
+      targetType: 'user',
+      userId: PAULO,
+    });
+    // Only this tenant's and workspace's active agent is read.
+    expect(h.findOneBy).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: 'tenant', workspaceId: 'workspace' }),
+    );
+  });
+
+  it.each([[null], ['inventada'], [undefined]])(
+    'uses the default route when the model chose %p',
+    async (chosen) => {
+      const h = routing(
+        reception({
+          routes: [route('a', MARINA), route('b', PAULO)],
+          defaultRouteId: 'b',
+        }),
+        chosen,
+      );
+      await expect(h.run()).resolves.toMatchObject({
+        routeId: 'b',
+        source: 'default',
+        userId: PAULO,
+      });
+    },
+  );
+
+  it('keeps the usual handoff without a default route and no match', async () => {
+    const h = routing(reception({ routes: [route('a', MARINA)] }), null);
+    await expect(h.run()).resolves.toBeUndefined();
+  });
+
+  it('keeps the usual handoff for an agent without routes', async () => {
+    await expect(
+      routing(reception({ targetUserIds: [MARINA] }), 'a').run(),
+    ).resolves.toBeUndefined();
+  });
+
+  it('does not route for an agent that is not the reception one', async () => {
+    const h = routing(
+      { ...reception({ routes: [route('a', MARINA)], defaultRouteId: 'a' }), type: 'sales' },
+      'a',
+    );
+    await expect(h.run()).resolves.toBeUndefined();
+  });
+
+  it('does not route when the agent is gone or not active', async () => {
+    await expect(routing(null, 'a').run()).resolves.toBeUndefined();
+  });
+});
+
 describe('InboxGovernedActionWorker social canonical contacts', () => {
   function setup(options: {
     channelType: string;

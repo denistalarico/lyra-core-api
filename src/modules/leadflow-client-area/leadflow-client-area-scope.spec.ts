@@ -338,6 +338,59 @@ describe('CA11 closed scope adapter', () => {
     expect(await patch({ fulfillmentTracking: { mode: 'off' } })).toBeNull();
     expect(await patch({ lossReasons: ['Preço'] })).not.toBeNull();
   });
+  it('keeps agency handoff routes while proving that a new route points to a member', async () => {
+    const { service, query } = setup();
+    const agencyUser = randomUUID();
+    const clientUser = randomUUID();
+    const route = (routeId: string, targetId: string) => ({
+      id: routeId,
+      description: 'falar sobre uma reclamação',
+      targetType: 'user',
+      targetId,
+    });
+    query.mockImplementation((sql: string, values: unknown[]) => {
+      if (sql.includes('client_area_memberships'))
+        return Promise.resolve(values[4] === clientUser ? [{ id: 'm' }] : []);
+      return Promise.resolve([
+        {
+          ...row,
+          id: values[4],
+          handoff: { routes: [route('a', agencyUser)] },
+        },
+      ]);
+    });
+    const managerContext = {
+      ...context,
+      memberAccess: { leadflow_agents: { available: true, level: 'manager' } },
+    } as unknown as ClientAreaContext;
+    const patch = (body: Record<string, unknown>) =>
+      service.resolve('leadflow_agents', managerContext, '', {
+        method: 'PATCH',
+        routePath: '/leadflow/agents/:id',
+        params: { id },
+        body,
+      });
+    // What the agency set stays as it is.
+    expect(
+      await patch({ handoffPolicy: { routes: [route('a', agencyUser)] } }),
+    ).not.toBeNull();
+    // A new route needs a member of this company.
+    expect(
+      await patch({ handoffPolicy: { routes: [route('b', clientUser)] } }),
+    ).not.toBeNull();
+    expect(
+      await patch({ handoffPolicy: { routes: [route('b', randomUUID())] } }),
+    ).toBeNull();
+    // Destinations other than a person are not accepted from the client area.
+    expect(
+      await patch({
+        handoffPolicy: {
+          routes: [{ ...route('b', clientUser), targetType: 'pipeline' }],
+        },
+      }),
+    ).toBeNull();
+    expect(await patch({ handoffPolicy: { routes: 'x' } })).toBeNull();
+  });
   it('keeps agency handoff targets and policy keys while proving new references', async () => {
     const { service, query } = setup();
     const agencyUser = randomUUID(),

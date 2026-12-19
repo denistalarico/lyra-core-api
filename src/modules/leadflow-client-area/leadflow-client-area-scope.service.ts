@@ -522,6 +522,26 @@ export class LeadFlowClientAreaScopeService implements OnModuleInit {
         for (const id of body.handoffPolicy.targetUserIds)
           if (!retained.has(id) && !(await member(id))) return null;
       }
+      if (body.handoffPolicy.routes !== undefined) {
+        if (!Array.isArray(body.handoffPolicy.routes)) return null;
+        // As rotas de transferência apontam para pessoas: as que a agência já
+        // definiu ficam como estão; uma nova precisa ser membro.
+        const retainedRoutes = new Set(
+          object(primary?.handoff) && Array.isArray(primary.handoff.routes)
+            ? (primary.handoff.routes as unknown[]).map((route) =>
+                object(route) ? `${route.id}:${route.targetId}` : '',
+              )
+            : [],
+        );
+        for (const route of body.handoffPolicy.routes as unknown[]) {
+          if (!object(route)) return null;
+          if (
+            !retainedRoutes.has(`${route.id}:${route.targetId}`) &&
+            (route.targetType !== 'user' || !(await member(route.targetId)))
+          )
+            return null;
+        }
+      }
     }
     if (body.crmPolicy !== undefined) {
       // Existing agent configuration accepts JSON; keep its relational references company-bound.

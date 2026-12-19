@@ -55,6 +55,19 @@ export type HandoffOpportunityTransfer = {
   agentId?: string | null;
 };
 
+/**
+ * Para quem o handoff foi roteado (rota de transferência do agente de
+ * Recepção). O destino já passou pela escolha do modelo e pelo catálogo; aqui
+ * ele é validado de novo no momento do envio.
+ */
+export type HandoffRouting = {
+  routeId: string;
+  /** `model`: o modelo escolheu a rota. `default`: valeu a rota padrão. */
+  source: 'model' | 'default';
+  targetType: 'user';
+  userId: string;
+};
+
 @Injectable()
 export class ConversationOwnershipService {
   constructor(
@@ -191,12 +204,16 @@ export class ConversationOwnershipService {
     conversationId: string,
     reason?: string,
     transfer?: HandoffOpportunityTransfer,
+    routing?: HandoffRouting,
   ): Promise<InboxConversationEntity> {
     const conversation = await this.transition(
       ctx,
       conversationId,
       'request_handoff',
       reason,
+      undefined,
+      undefined,
+      routing,
     );
     if (!transfer) return conversation;
 
@@ -292,6 +309,7 @@ export class ConversationOwnershipService {
     reason?: string,
     expectedOwnershipState?: InboxConversationOwnershipState,
     expectedOwnershipVersion?: number,
+    routing?: HandoffRouting,
   ) {
     if (!ctx.workspaceId)
       throw new BadRequestException('Workspace context is required.');
@@ -419,6 +437,7 @@ export class ConversationOwnershipService {
       }
 
       const previousVersion = conversation.ownershipVersion;
+      let routedUserId: string | null = null;
       const next = this.resolveTransition(action, conversation);
       conversation.ownershipState = next;
       conversation.ownershipVersion += 1;
@@ -461,6 +480,13 @@ export class ConversationOwnershipService {
           conversation.status = 'open';
       } else if (next === 'handoff_requested') {
         conversation.status = 'handoff_requested';
+        if (routing) {
+          routedUserId = await this.applyHandoffRouting(
+            manager,
+            conversation,
+            routing,
+          );
+        }
       } else if (next === 'closed') {
         conversation.status = 'closed';
         conversation.closedAt = new Date();
@@ -476,9 +502,22 @@ export class ConversationOwnershipService {
       if (next !== 'ai_active') await this.invalidateAutomation(manager, saved);
       await this.audit(manager, ctx, saved, action, previousVersion);
       await this.projectOpportunity(manager, saved);
+      if (next === 'handoff_requested' && routing) {
+        await this.recordHandoffRouting(
+          manager,
+          ctx,
+          saved,
+          routing,
+          routedUserId,
+        );
+      }
       const handoffRoute =
         next === 'handoff_requested'
-          ? await this.resolveHandoffNotificationRoute(manager, saved)
+          ? await this.resolveHandoffNotificationRoute(
+              manager,
+              saved,
+              routedUserId,
+            )
           : {
               recipientUserIds: [] as string[],
               clientId: null as string | null,
@@ -691,9 +730,71 @@ export class ConversationOwnershipService {
     return route.recipientUserIds;
   }
 
+  /**
+   * A conversa passa a ser da pessoa da rota, e só ela é avisada (a rota
+   * substitui `targetUserIds`). A pessoa é conferida agora: se saiu da equipe
+   * ou não é do mesmo workspace, devolve null e o handoff segue pela rota de
+   * sempre — o contato nunca fica sem destino.
+   */
+  private async applyHandoffRouting(
+    manager: EntityManager,
+    conversation: InboxConversationEntity,
+    routing: HandoffRouting,
+  ): Promise<string | null> {
+    const member = await manager.getRepository(WorkspaceUserEntity).findOne({
+      where: {
+        tenantId: conversation.tenantId,
+        workspaceId: conversation.workspaceId,
+        userId: routing.userId,
+        status: 'active',
+      },
+    });
+    if (!member?.userId) return null;
+    const profile = await manager
+      .getRepository(UserProfileEntity)
+      .findOne({ where: { userId: member.userId } });
+    conversation.assignedUserId = member.userId;
+    conversation.metadata = {
+      ...(conversation.metadata ?? {}),
+      assignedUserSnapshot: {
+        userId: member.userId,
+        name: member.name ?? null,
+        avatarUrl: profile?.avatarUrl ?? null,
+      },
+    };
+    return member.userId;
+  }
+
+  private async recordHandoffRouting(
+    manager: EntityManager,
+    ctx: RequestContext,
+    conversation: InboxConversationEntity,
+    routing: HandoffRouting,
+    routedUserId: string | null,
+  ) {
+    await manager.getRepository(InboxConversationEventEntity).save({
+      tenantId: conversation.tenantId,
+      workspaceId: conversation.workspaceId,
+      conversationId: conversation.id,
+      eventType: routedUserId ? 'handoff_routed' : 'handoff_route_fallback',
+      actorType: ctx.userId ? 'user' : 'system',
+      actorUserId: ctx.userId ?? null,
+      payload: {
+        routeId: routing.routeId,
+        source: routing.source,
+        targetType: routing.targetType,
+        // Só o id: quem recebeu está na conversa, o nome não precisa do log.
+        userId: routedUserId,
+        ...(routedUserId ? {} : { reason: 'target_user_unavailable' }),
+        ownershipVersion: conversation.ownershipVersion,
+      },
+    });
+  }
+
   private async resolveHandoffNotificationRoute(
     manager: EntityManager,
     conversation: InboxConversationEntity,
+    routedUserId: string | null = null,
   ) {
     const channel = conversation.channelId
       ? await manager.getRepository(InboxChannelEntity).findOneBy({
@@ -705,10 +806,9 @@ export class ConversationOwnershipService {
     // O destino do handoff é configuração do agente que atendia: um SDR
     // entrega ao comercial, uma recepção entrega à secretária. Só depois disso
     // valem os fallbacks genéricos (responsável da conversa, do canal, owners).
-    const configuredRecipients = await this.resolveAgentHandoffRecipients(
-      manager,
-      conversation,
-    );
+    const configuredRecipients = routedUserId
+      ? [routedUserId]
+      : await this.resolveAgentHandoffRecipients(manager, conversation);
     const directRecipient = configuredRecipients.length
       ? null
       : (conversation.assignedUserId ?? channel?.defaultAssignedUserId ?? null);

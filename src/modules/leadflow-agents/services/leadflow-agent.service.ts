@@ -38,6 +38,12 @@ import {
   withoutAttendanceReview,
 } from '../catalog/agent-attendance-review';
 import {
+  HandoffRoutesError,
+  normalizeHandoffRoutes,
+  type HandoffRoutes,
+  readHandoffRoutes,
+} from '../catalog/agent-handoff-routes.catalog';
+import {
   getAllowedActionsForType,
   getHandoffDefaultsByType,
   getHandoffPolicyDefaultsForType,
@@ -401,6 +407,11 @@ export class LeadFlowAgentService {
           : { ...dto.promptConfig, developerOverrides: retained };
     }
     if (dto.handoffPolicy !== undefined) {
+      const routing = await this.validateHandoffRoutes(
+        ctx,
+        agent.handoffPolicy,
+        dto.handoffPolicy,
+      );
       agent.handoffPolicy = {
         ...agent.handoffPolicy,
         ...dto.handoffPolicy,
@@ -411,6 +422,7 @@ export class LeadFlowAgentService {
               ),
             }
           : {}),
+        ...routing,
       };
     }
     if (dto.crmPolicy !== undefined) agent.crmPolicy = dto.crmPolicy;
@@ -1411,6 +1423,77 @@ export class LeadFlowAgentService {
    * — a lista vem de uma seleção na tela — mas é guardada uma vez só, para o
    * destinatário não receber a mesma notificação duas vezes.
    */
+  /**
+   * Rotas de transferência ("quando o contato quiser X → pessoa Y"). Estrutura
+   * pelo catálogo; cada pessoa precisa ser membro ativo do mesmo workspace.
+   * Uma rota que o agente já tinha, igual, é mantida mesmo que a pessoa tenha
+   * saído da equipe — senão salvar qualquer outra coisa ficaria bloqueado; o
+   * runtime ignora essa rota e cai no handoff de sempre.
+   */
+  private async validateHandoffRoutes(
+    ctx: RequestContext,
+    stored: LeadFlowAgentEntity['handoffPolicy'],
+    incoming: NonNullable<PatchAgentDto['handoffPolicy']>,
+  ): Promise<{ routes?: LeadFlowJsonObject[]; defaultRouteId?: string | null }> {
+    if (incoming.routes === undefined && incoming.defaultRouteId === undefined)
+      return {};
+    const previous = readHandoffRoutes(stored);
+    let normalized: HandoffRoutes;
+    try {
+      normalized = normalizeHandoffRoutes({
+        routes: incoming.routes ?? previous.routes,
+        defaultRouteId:
+          incoming.defaultRouteId === undefined
+            ? previous.defaultRouteId
+            : incoming.defaultRouteId,
+      });
+    } catch (error) {
+      if (error instanceof HandoffRoutesError) {
+        throw new BadRequestException(
+          `Handoff routes are invalid: ${error.code}.`,
+        );
+      }
+      throw error;
+    }
+    const retained = new Set(
+      previous.routes.map((route) => `${route.id}:${route.targetId}`),
+    );
+    const toCheck = [
+      ...new Set(
+        normalized.routes
+          .filter(
+            (route) =>
+              route.targetType === 'user' &&
+              !retained.has(`${route.id}:${route.targetId}`),
+          )
+          .map((route) => route.targetId),
+      ),
+    ];
+    // A Área do Cliente já prova o vínculo na própria camada de escopo.
+    if (toCheck.length && ctx.role !== CLIENT_AREA_ACTOR_ROLE) {
+      const members = await this.workspaceUsersRepository.find({
+        where: {
+          tenantId: ctx.tenantId,
+          workspaceId: this.requireWorkspaceId(ctx),
+          userId: In(toCheck),
+          status: 'active',
+        },
+      });
+      const active = new Set<string | null>(
+        members.map((member) => member.userId),
+      );
+      if (toCheck.some((userId) => !active.has(userId))) {
+        throw new BadRequestException(
+          'Handoff routes are invalid: route_target_not_member.',
+        );
+      }
+    }
+    return {
+      routes: normalized.routes as unknown as LeadFlowJsonObject[],
+      defaultRouteId: normalized.defaultRouteId,
+    };
+  }
+
   private validateHandoffTargetUserIds(value: unknown): string[] {
     if (value === undefined || value === null) return [];
     if (!Array.isArray(value) || value.length > 20) {

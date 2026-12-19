@@ -412,6 +412,9 @@ export class InboxAgentSimulationService {
                 ),
               }
             : null,
+          handoffRouteIds: agentProfile.handoffRoutes?.map(
+            (route) => route.id,
+          ),
           systemPolicy: repairReason
             ? `${prompt.systemPolicy}\n${decisionRepairInstruction(
                 repairReason,

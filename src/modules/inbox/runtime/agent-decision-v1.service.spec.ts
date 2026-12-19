@@ -126,6 +126,18 @@ describe('AgentDecision v1 schema and policy', () => {
     );
   });
 
+  it('reads the handoff route as an id, tolerating decisions without it', () => {
+    const schema = new AgentDecisionV1Service();
+    for (const handoff_route_id of [undefined, null, 'reclamacoes'])
+      expect(() =>
+        schema.assert({ ...validDecision, handoff_route_id }),
+      ).not.toThrow();
+    for (const handoff_route_id of [3, {}, 'x'.repeat(41)])
+      expect(() => schema.assert({ ...validDecision, handoff_route_id })).toThrow(
+        'decision_schema_invalid_handoff_route_id',
+      );
+  });
+
   it('keeps lead prompt injection inside an explicitly untrusted data boundary', () => {
     const prompt = new AgentDecisionPromptBuilder().build({
       businessMode: 'services',

@@ -142,6 +142,13 @@ export class AgentDecisionV1Service {
     if (typeof item.handoff !== 'boolean')
       throw new Error('decision_schema_invalid_handoff');
     if (
+      item.handoff_route_id !== undefined &&
+      item.handoff_route_id !== null &&
+      (typeof item.handoff_route_id !== 'string' ||
+        item.handoff_route_id.length > 40)
+    )
+      throw new Error('decision_schema_invalid_handoff_route_id');
+    if (
       typeof item.agent_summary !== 'string' ||
       item.agent_summary.length > 4_000
     )

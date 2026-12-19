@@ -67,6 +67,12 @@ export interface LeadFlowAgentHandoffPolicy {
    * herdada (responsável da conversa → responsável do canal → owners).
    */
   targetUserIds?: string[];
+  /**
+   * Rotas "quando o contato quiser X → transferir para Y" (agente de Recepção).
+   * Estrutura e validação em `catalog/agent-handoff-routes.catalog.ts`.
+   */
+  routes?: LeadFlowJsonObject[];
+  defaultRouteId?: string | null;
   [key: string]: LeadFlowJsonValue | undefined;
 }
 

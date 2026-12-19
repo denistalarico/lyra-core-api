@@ -104,6 +104,13 @@ export type AgentDecisionV1 = {
   tags: string[];
   handoff: boolean;
   handoff_reason: string | null;
+  /**
+   * Para onde o handoff vai, entre as rotas que o agente de Recepção cadastrou
+   * ("quando o contato quiser X → pessoa Y"). Enum fechado nos ids cadastrados;
+   * null = sem rota que combine (vale a rota padrão, se houver). Ausente nas
+   * decisões antigas e nos agentes sem rotas: o handoff é o de sempre.
+   */
+  handoff_route_id?: string | null;
   agent_summary: string;
   service: string | null;
   urgency: 'low' | 'normal' | 'high' | 'urgent';
@@ -190,6 +197,11 @@ export type AgentDecisionInput = {
    * Absent for an agent without a flow.
    */
   flow?: { nodeIds: string[]; branchIds: string[] } | null;
+  /**
+   * Ids das rotas de transferência do agente. Fecham `handoff_route_id` da
+   * saída estruturada. Ausente (ou vazio) para um agente sem rotas.
+   */
+  handoffRouteIds?: string[];
   systemPolicy: string;
   untrustedData: string;
   promptVersion: string;

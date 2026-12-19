@@ -329,7 +329,11 @@ export class InboxProviderService
                 json_schema: {
                   name: 'agent_decision_v1',
                   strict: true,
-                  schema: decisionSchema(input.allowedEvidenceRefs, input.flow),
+                  schema: decisionSchema(
+                    input.allowedEvidenceRefs,
+                    input.flow,
+                    input.handoffRouteIds,
+                  ),
                 },
               },
             }),
@@ -687,6 +691,7 @@ function evidenceRefArraySchema(
 function decisionSchema(
   allowedEvidenceRefs: string[],
   flow?: { nodeIds: string[]; branchIds: string[] } | null,
+  handoffRouteIds?: string[],
 ) {
   const evidenceRefs = [...new Set(allowedEvidenceRefs)].sort();
   return {
@@ -702,6 +707,7 @@ function decisionSchema(
       'tags',
       'handoff',
       'handoff_reason',
+      'handoff_route_id',
       'agent_summary',
       'service',
       'urgency',
@@ -728,6 +734,7 @@ function decisionSchema(
       tags: { type: 'array', items: { type: 'string' }, maxItems: 20 },
       handoff: { type: 'boolean' },
       handoff_reason: { type: ['string', 'null'] },
+      handoff_route_id: handoffRouteSchema(handoffRouteIds),
       agent_summary: { type: 'string' },
       service: { type: ['string', 'null'] },
       urgency: { enum: ['low', 'normal', 'high', 'urgent'] },
@@ -844,6 +851,18 @@ function decisionSchema(
 }
 
 /**
+ * Closed to the routes the agent registered: the model can name one of them or
+ * nothing, never a destination of its own. Null for an agent without routes.
+ */
+function handoffRouteSchema(ids?: string[]) {
+  const routes = [...new Set(ids ?? [])].sort();
+  if (!routes.length) return { type: 'null' };
+  return {
+    anyOf: [{ type: 'null' }, { type: 'string', enum: routes }],
+  };
+}
+
+/**
  * Closed to the agent's own step and branch ids, so a step that is not in the
  * flow cannot even be written. Null for an agent without a flow.
  */
@@ -886,6 +905,7 @@ function mockDecision() {
     tags: [],
     handoff: false,
     handoff_reason: null,
+    handoff_route_id: null,
     agent_summary: 'Decisão sintética supervisionada.',
     service: null,
     urgency: 'normal',

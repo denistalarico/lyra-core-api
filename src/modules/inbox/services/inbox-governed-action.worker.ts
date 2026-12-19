@@ -30,7 +30,14 @@ import { WhatsAppOutboundService } from '../channels/whatsapp/services/whatsapp-
 import { InstagramOutboundService } from '../channels/instagram/services/instagram-outbound.service';
 import { FacebookMessengerOutboundService } from '../channels/facebook-messenger/services/facebook-messenger-outbound.service';
 import { SmsOutboundService } from '../channels/sms/sms-outbound.service';
-import { ConversationOwnershipService } from './conversation-ownership.service';
+import {
+  ConversationOwnershipService,
+  type HandoffRouting,
+} from './conversation-ownership.service';
+import {
+  activeHandoffRoutes,
+  pickHandoffRoute,
+} from '../../leadflow-agents/catalog/agent-handoff-routes.catalog';
 import { CrmOpportunityCommandService } from '../../crm/services/crm-opportunity-command.service';
 import { CrmStageTransitionPolicyEntity } from '../../crm/entities/crm-stage-transition-policy.entity';
 import { LeadFlowAgentEntity } from '../../leadflow-agents/entities/leadflow-agent.entity';
@@ -173,6 +180,7 @@ export class InboxGovernedActionWorker
       } else if (action.actionType === 'handoff') {
         const planned = this.plannedAction(decision, action.actionKey);
         const transfer = await this.resolveHandoffTransfer(action, decision);
+        const routing = await this.resolveHandoffRouting(decision);
         await this.ownership.requestHandoff(
           {
             tenantId: action.tenantId,
@@ -183,6 +191,7 @@ export class InboxGovernedActionWorker
             ? planned.value
             : 'governed_handoff',
           transfer,
+          routing,
         );
         await this.finish(action, 'applied', null, {
           conversationId: conversation.id,
@@ -222,6 +231,40 @@ export class InboxGovernedActionWorker
     } finally {
       this.running = false;
     }
+  }
+
+  /**
+   * A rota de transferência do handoff (agente de Recepção). Lida da linha
+   * viva do agente, como o resto da política de handoff: o modelo só devolveu
+   * o id de uma rota cadastrada, e o que vale é o que está cadastrado agora.
+   * Id desconhecido ou ausente cai na rota padrão; sem rota padrão, no handoff
+   * de sempre (undefined). A pessoa é conferida de novo no ownership.
+   */
+  private async resolveHandoffRouting(
+    decision: InboxAgentDecisionEntity,
+  ): Promise<HandoffRouting | undefined> {
+    if (!decision.agentId) return undefined;
+    const agent = await this.dataSource
+      .getRepository(LeadFlowAgentEntity)
+      .findOneBy({
+        id: decision.agentId,
+        tenantId: decision.tenantId,
+        workspaceId: decision.workspaceId,
+        status: LeadFlowAgentStatus.Active,
+      });
+    if (!agent) return undefined;
+    const picked = pickHandoffRoute(
+      activeHandoffRoutes(agent.type, agent.handoffPolicy),
+      (decision.proposal as { handoff_route_id?: unknown } | null)
+        ?.handoff_route_id,
+    );
+    if (!picked.route || picked.source === 'none') return undefined;
+    return {
+      routeId: picked.route.id,
+      source: picked.source,
+      targetType: 'user',
+      userId: picked.route.targetId,
+    };
   }
 
   private async resolveHandoffTransfer(

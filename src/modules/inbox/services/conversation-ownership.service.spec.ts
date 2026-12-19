@@ -5,6 +5,11 @@ import { InboxDomainOutboxEntity } from '../entities/inbox-domain-outbox.entity'
 import { InboxChannelEntity } from '../entities/inbox-channel.entity';
 import { InboxMessageEntity } from '../entities/inbox-message.entity';
 import { InboxProcessingBatchEntity } from '../entities/inbox-processing-batch.entity';
+import {
+  AgencyUserProfileEntity,
+  AgencyWorkspaceUserEntity,
+} from '../../agency/entities/agency-settings.entities';
+import { LeadFlowAgentEntity } from '../../leadflow-agents/entities/leadflow-agent.entity';
 import { ConversationOwnershipService } from './conversation-ownership.service';
 
 function handoffConversation() {
@@ -481,5 +486,185 @@ describe('ConversationOwnershipService "not spam" (§8B.3)', () => {
     await service.confirmNotSpam(ctx, 'conversation');
     expect(evaluate).not.toHaveBeenCalled();
     expect(conversation.ownershipState).toBe('paused');
+  });
+});
+
+describe('ConversationOwnershipService routed handoff (reception routes)', () => {
+  const ROUTED = '3f0f0d3e-6f4e-4c3a-8f0a-1b2c3d4e5f60';
+  const CONFIGURED = '5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const routing = {
+    routeId: 'complaints',
+    source: 'model' as const,
+    targetType: 'user' as const,
+    userId: ROUTED,
+  };
+
+  function routedHarness(activeUserIds: string[]) {
+    const conversation = {
+      id: 'conversation-routed',
+      tenantId: 'tenant',
+      workspaceId: 'workspace',
+      agencyClientId: null,
+      companyContextId: null,
+      scopeKind: 'agency',
+      channelId: null,
+      opportunityId: null,
+      status: 'open',
+      ownershipState: 'ai_active',
+      ownershipVersion: 3,
+      ownershipReason: null,
+      ownershipChangedAt: new Date(),
+      assignedUserId: null,
+      assignedAgentId: 'agent',
+      aiEnabled: true,
+      qualificationStatus: 'qualified',
+      metadata: {},
+    } as unknown as InboxConversationEntity;
+    const events = { save: jest.fn() };
+    const workspaceUsers = {
+      findOne: jest.fn(
+        ({ where }: { where: { userId: string } }) =>
+          activeUserIds.includes(where.userId)
+            ? Promise.resolve({ userId: where.userId, name: 'Marina' })
+            : Promise.resolve(null),
+      ),
+      find: jest.fn(({ where }: { where: Array<{ userId: string }> | unknown }) =>
+        Promise.resolve(
+          (Array.isArray(where) ? where : [])
+            .filter((item) => activeUserIds.includes(item.userId))
+            .map((item) => ({ userId: item.userId })),
+        ),
+      ),
+    };
+    const repositories = new Map<unknown, unknown>([
+      [
+        InboxConversationEntity,
+        {
+          findOne: jest.fn().mockResolvedValue(conversation),
+          save: jest.fn((value) => Promise.resolve(value)),
+        },
+      ],
+      [InboxConversationEventEntity, { create: jest.fn((v) => v), save: events.save }],
+      [InboxDomainOutboxEntity, { save: jest.fn() }],
+      [AgencyWorkspaceUserEntity, workspaceUsers],
+      [AgencyUserProfileEntity, { findOne: jest.fn().mockResolvedValue({ avatarUrl: null }) }],
+      [
+        LeadFlowAgentEntity,
+        {
+          findOneBy: jest.fn().mockResolvedValue({
+            handoffPolicy: { targetUserIds: [CONFIGURED] },
+          }),
+        },
+      ],
+    ]);
+    const queryBuilder = {
+      update: jest.fn().mockReturnThis(),
+      set: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      execute: jest.fn().mockResolvedValue(undefined),
+    };
+    const manager = {
+      getRepository: jest.fn((entity) => repositories.get(entity)),
+      createQueryBuilder: jest.fn(() => queryBuilder),
+    };
+    const dataSource = {
+      transaction: jest.fn((callback: (value: typeof manager) => unknown) =>
+        callback(manager),
+      ),
+    };
+    const publisher = { publishHandoffRequested: jest.fn() };
+    const whatsApp = { notifyHandoff: jest.fn() };
+    return {
+      conversation,
+      events,
+      publisher,
+      service: new ConversationOwnershipService(
+        dataSource as never,
+        publisher as never,
+        undefined,
+        whatsApp as never,
+      ),
+    };
+  }
+
+  const ctx = { tenantId: 'tenant', workspaceId: 'workspace' };
+
+  it('assigns the conversation to the routed person and notifies only them', async () => {
+    const h = routedHarness([ROUTED, CONFIGURED]);
+
+    const result = await h.service.requestHandoff(
+      ctx,
+      'conversation-routed',
+      'complaint',
+      undefined,
+      routing,
+    );
+
+    expect(result).toMatchObject({
+      ownershipState: 'handoff_requested',
+      aiEnabled: false,
+      assignedUserId: ROUTED,
+      metadata: { assignedUserSnapshot: { userId: ROUTED, name: 'Marina' } },
+    });
+    expect(h.publisher.publishHandoffRequested).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientUserIds: [ROUTED] }),
+    );
+    expect(h.events.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: 'handoff_routed',
+        payload: expect.objectContaining({
+          routeId: 'complaints',
+          source: 'model',
+          userId: ROUTED,
+        }),
+      }),
+    );
+  });
+
+  it('falls back to the usual handoff when the routed person left the team', async () => {
+    const h = routedHarness([CONFIGURED]);
+
+    const result = await h.service.requestHandoff(
+      ctx,
+      'conversation-routed',
+      'complaint',
+      undefined,
+      routing,
+    );
+
+    expect(result).toMatchObject({
+      ownershipState: 'handoff_requested',
+      assignedUserId: null,
+    });
+    expect(h.publisher.publishHandoffRequested).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientUserIds: [CONFIGURED] }),
+    );
+    expect(h.events.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: 'handoff_route_fallback',
+        payload: expect.objectContaining({
+          reason: 'target_user_unavailable',
+          userId: null,
+        }),
+      }),
+    );
+  });
+
+  it('keeps the usual handoff when there is no routing', async () => {
+    const h = routedHarness([ROUTED, CONFIGURED]);
+
+    const result = await h.service.requestHandoff(
+      ctx,
+      'conversation-routed',
+      'complaint',
+    );
+
+    expect(result.assignedUserId).toBeNull();
+    expect(h.publisher.publishHandoffRequested).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientUserIds: [CONFIGURED] }),
+    );
+    expect(h.events.save).not.toHaveBeenCalledWith(
+      expect.objectContaining({ eventType: 'handoff_routed' }),
+    );
   });
 });

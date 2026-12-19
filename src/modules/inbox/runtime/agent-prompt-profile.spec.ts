@@ -199,3 +199,55 @@ describe('agentPromptProfileFrom', () => {
     );
   });
 });
+
+describe('reception handoff routes in the prompt', () => {
+  const MARINA = '3f0f0d3e-6f4e-4c3a-8f0a-1b2c3d4e5f60';
+  const handoffPolicy = {
+    routes: [
+      {
+        id: 'complaints',
+        description: 'falar sobre uma reclamação',
+        targetType: 'user',
+        targetId: MARINA,
+      },
+    ],
+    defaultRouteId: 'complaints',
+  };
+  const profile = (type: string, policy: unknown = handoffPolicy) =>
+    agentPromptProfileFrom({
+      snapshot: {},
+      agent: { name: 'Ana', type, behaviorConfig: {}, handoffPolicy: policy },
+    });
+
+  it('lists the routes to a reception agent by id and description only', () => {
+    const layer = compileAgentOperatorLayer(profile('reception'));
+    expect(layer).toContain('handoff_route_id');
+    expect(layer).toContain(
+      '"complaints" = quando o contato quiser falar sobre uma reclamação',
+    );
+    // The destination (who) never reaches the model.
+    expect(layer).not.toContain(MARINA);
+  });
+
+  it('does not change the prompt of an agent without routes', () => {
+    const without = compileAgentOperatorLayer(profile('reception', {}));
+    expect(without).not.toContain('handoff_route_id');
+    expect(without).toBe(
+      compileAgentOperatorLayer(profile('reception', { targetUserIds: [MARINA] })),
+    );
+  });
+
+  it.each(['sales', 'qualifier', 'support', 'scheduler', 'concierge', 'custom'])(
+    'keeps routes out of the %s agent',
+    (type) => {
+      const result = profile(type);
+      expect(result.handoffRoutes).toBeUndefined();
+      expect(compileAgentOperatorLayer(result)).not.toContain('handoff_route_id');
+    },
+  );
+
+  it('ignores a malformed route instead of failing', () => {
+    const result = profile('reception', { routes: [{ id: 'x' }, 'lixo', null] });
+    expect(result.handoffRoutes).toBeUndefined();
+  });
+});

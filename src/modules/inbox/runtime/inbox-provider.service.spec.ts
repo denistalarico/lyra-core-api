@@ -435,6 +435,54 @@ describe('InboxProviderService', () => {
     ]);
   });
 
+  it('closes handoff_route_id on the routes the agent registered', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { content: JSON.stringify(validDecision()) },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+      ),
+    );
+    const schemaOf = (call: number) =>
+      (
+        JSON.parse(
+          (fetchMock.mock.calls[call][1] as RequestInit).body as string,
+        ) as {
+          response_format: {
+            json_schema: {
+              schema: {
+                required: string[];
+                properties: { handoff_route_id: unknown };
+              };
+            };
+          };
+        }
+      ).response_format.json_schema.schema;
+
+    await liveDecisionProvider().decide({
+      ...decisionInput(),
+      handoffRouteIds: ['vendas', 'reclamacoes', 'vendas'],
+    });
+    await liveDecisionProvider().decide(decisionInput());
+
+    expect(schemaOf(0).required).toContain('handoff_route_id');
+    expect(schemaOf(0).properties.handoff_route_id).toEqual({
+      anyOf: [
+        { type: 'null' },
+        { type: 'string', enum: ['reclamacoes', 'vendas'] },
+      ],
+    });
+    // Without routes the field exists but can only be null.
+    expect(schemaOf(1).required).toContain('handoff_route_id');
+    expect(schemaOf(1).properties.handoff_route_id).toEqual({ type: 'null' });
+  });
+
   it('asks for the subject of the request as a closed list', async () => {
     const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(() =>
       Promise.resolve(

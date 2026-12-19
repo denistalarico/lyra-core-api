@@ -7,6 +7,10 @@ import {
   type AgentAttendance,
 } from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import {
+  activeHandoffRoutes,
+  type HandoffRoute,
+} from '../../leadflow-agents/catalog/agent-handoff-routes.catalog';
+import {
   ATTENDANCE_FLOW_LIMITS,
   ATTENDANCE_STEP_TYPES,
   type AttendanceFlow,
@@ -44,6 +48,13 @@ export type AgentPromptProfile = {
   safetyRules: string[];
   /** The agent's "Atendimento" tab (`behaviorConfig.attendance`), normalized. */
   attendance?: AgentAttendance | null;
+  /**
+   * Transfer routes of a reception agent ("quando o contato quiser X → pessoa
+   * Y"), read from the live agent row like `targetUserIds`. Empty for every
+   * other agent: the handoff is the usual one.
+   */
+  handoffRoutes?: HandoffRoute[];
+  defaultHandoffRouteId?: string | null;
 };
 
 export function agentPromptProfileFrom(input: {
@@ -53,6 +64,7 @@ export function agentPromptProfileFrom(input: {
     type?: string | null;
     behaviorConfig?: Record<string, unknown> | null;
     metadata?: Record<string, unknown> | null;
+    handoffPolicy?: unknown;
   } | null;
 }): AgentPromptProfile {
   const snapshot = record(input.snapshot);
@@ -66,14 +78,22 @@ export function agentPromptProfileFrom(input: {
     : Array.isArray(input.agent?.metadata?.safetyRules)
       ? input.agent.metadata.safetyRules
       : [];
+  const type = text(identity.type) ?? text(input.agent?.type) ?? null;
+  const routes = activeHandoffRoutes(type, input.agent?.handoffPolicy);
   return {
     name: text(identity.name) ?? text(input.agent?.name) ?? null,
-    type: text(identity.type) ?? text(input.agent?.type) ?? null,
+    type,
     behavior,
     safetyRules: safetyRules.filter(
       (item): item is string => typeof item === 'string',
     ),
     attendance: readAgentAttendance(behavior.attendance),
+    ...(routes.routes.length
+      ? {
+          handoffRoutes: routes.routes,
+          defaultHandoffRouteId: routes.defaultRouteId,
+        }
+      : {}),
   };
 }
 
@@ -293,6 +313,17 @@ export function compileAgentOperatorLayer(
     'Também chamar uma pessoa quando',
     clean(attendance?.handoffWhenText, 500),
   );
+  if (profile.handoffRoutes?.length) {
+    push(
+      'Para quem a conversa vai quando você chamar uma pessoa (handoff=true): escolha em handoff_route_id o id da rota que combina com o que o contato pediu; se nenhuma combinar, deixe null. Nunca invente um id nem diga o nome da pessoa ao contato',
+      profile.handoffRoutes
+        .map(
+          (route) =>
+            `"${route.id}" = quando o contato quiser ${clean(route.description, 160) ?? ''}`,
+        )
+        .join('; '),
+    );
+  }
   push(
     flow
       ? 'Regras gerais do negócio (valem em todas as etapas)'
