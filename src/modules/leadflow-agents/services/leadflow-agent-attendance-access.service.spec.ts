@@ -38,7 +38,7 @@ const attendance = {
   instructions: 'Seja breve.',
 };
 
-function fixture() {
+function fixture(customBusinessMode = false) {
   const settings = {
     id: 'settings',
     tenantId: agency.tenantId,
@@ -46,7 +46,9 @@ function fixture() {
     agencyClientId: 'client',
     companyContextId: 'company',
     contextType: 'client',
-    businessModeKey: 'restaurants_food',
+    businessModeKey: customBusinessMode
+      ? 'custom_business_mode'
+      : 'restaurants_food',
     clientAttendanceLocked: false,
   };
   const row = {
@@ -68,6 +70,7 @@ function fixture() {
     ),
   };
   const agents = {
+    create: jest.fn((agent) => agent),
     findOne: jest.fn(() => Promise.resolve({ ...row })),
     save: jest.fn((agent) => Promise.resolve(Object.assign(row, agent))),
     manager: {
@@ -90,7 +93,7 @@ function fixture() {
     {} as never,
     {} as never,
     {} as never,
-    { isCustomBusinessMode: () => false } as never,
+    { isCustomBusinessMode: () => customBusinessMode } as never,
     {} as never,
     { can: jest.fn().mockResolvedValue(true) } as never,
     {} as never,
@@ -199,6 +202,25 @@ describe('company attendance access', () => {
 });
 
 describe('new agent flow materialization', () => {
+  it.each([false, true])(
+    'provisions Reception with an active checklist (custom Business Mode: %s)',
+    async (customBusinessMode) => {
+      const { service, agents } = fixture(customBusinessMode);
+      await service.provision(agency, {
+        name: 'Recepção',
+        type: LeadFlowAgentType.Reception,
+        behaviorConfig: { attendance: { instructions: 'Seja breve.' } },
+      });
+      expect(
+        agents.save.mock.calls[0]?.[0].behaviorConfig.attendance,
+      ).toMatchObject({
+        mode: 'flow',
+        instructions: 'Seja breve.',
+        flow: { origin: 'checklist', entryNodeId: 'greet' },
+      });
+    },
+  );
+
   const materialize = (service: unknown, agent: object, mode: string) =>
     (
       service as {

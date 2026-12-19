@@ -46,7 +46,7 @@ import type {
 } from './dto/leadflow-agent-runtime-config-response.dto';
 import { LEADFLOW_AGENTS_PERMISSIONS } from './leadflow-agents.permissions';
 import { attendanceStepCatalog } from './catalog/attendance-flow.catalog';
-import { defaultAttendanceFlow } from './catalog/attendance-flow.default';
+import { newAgentAttendanceFlow } from './catalog/attendance-flow.default';
 import { LeadFlowAgentType } from './enums/leadflow-agent-type.enum';
 import { LeadFlowBusinessMode } from '../leadflow-settings/enums/leadflow-business-mode.enum';
 import {
@@ -211,7 +211,7 @@ export class LeadFlowAgentsController {
       ...attendanceStepCatalog(businessMode ?? null),
       // The flow the editor starts from when the operator turns the flow on.
       ...(type !== undefined
-        ? { defaultFlow: defaultAttendanceFlow(type, businessMode ?? null) }
+        ? { defaultFlow: newAgentAttendanceFlow(type, businessMode ?? null) }
         : {}),
     };
   }

@@ -1,4 +1,7 @@
-import { businessModeFieldSet } from '../../leadflow-settings/catalog/business-mode-fields.catalog';
+import {
+  businessModeFieldSet,
+  playbookKeyOf,
+} from '../../leadflow-settings/catalog/business-mode-fields.catalog';
 
 /**
  * The "Fluxo de atendimento" an operator builds for an agent: a tree of steps
@@ -610,6 +613,19 @@ export const ATTENDANCE_FLOW_MODELS: AttendanceFlowModel[] = [
   },
 ];
 
+/** Same qualification classification as the Business Mode template, with playbook keys. */
+export function attendanceQualificationFields(businessMode?: string | null) {
+  return (
+    businessMode ? (businessModeFieldSet(businessMode)?.fields ?? []) : []
+  )
+    .filter((field) => field.agentExtractable)
+    .map((field) => ({
+      key: playbookKeyOf(field),
+      label: field.label,
+      required: field.requiredFor?.includes('qualification') === true,
+    }));
+}
+
 /** What `GET /leadflow/agents/attendance/step-catalog` returns. */
 export function attendanceStepCatalog(businessMode: string | null) {
   return {
@@ -622,6 +638,7 @@ export function attendanceStepCatalog(businessMode: string | null) {
     )
       .filter((field) => field.agentExtractable)
       .map(({ key, label }) => ({ key, label })),
+    qualificationFields: attendanceQualificationFields(businessMode),
     types: STEP_TYPES.map((spec) => ({
       type: spec.type,
       label: spec.label,

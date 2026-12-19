@@ -178,7 +178,12 @@ describe('newAgentAttendanceFlow (agent born working)', () => {
   it.each(['reception', 'qualifier', 'sales'])(
     'gives %s a linear checklist marked as such',
     (type) => {
-      for (const mode of ['clinics_esthetics', 'agency_services', null]) {
+      for (const mode of [
+        'clinics_esthetics',
+        'agency_services',
+        'restaurants_food',
+        null,
+      ]) {
         const flow = newAgentAttendanceFlow(type, mode);
         expect(flow.origin).toBe('checklist');
         expect(flow.nodes.some((node) => node.type === 'branch')).toBe(false);
@@ -207,11 +212,25 @@ describe('newAgentAttendanceFlow (agent born working)', () => {
       expect(flow.origin).toBeUndefined();
       expect(flow).toEqual(defaultAttendanceFlow(type, 'clinics_esthetics'));
     }
-    const restaurant = newAgentAttendanceFlow('reception', 'restaurants_food');
-    expect(restaurant.origin).toBeUndefined();
-    expect(restaurant).toEqual(
-      defaultAttendanceFlow('reception', 'restaurants_food'),
-    );
+  });
+
+  it('requests a preferred time before the qualifier hands off', () => {
+    const flow = newAgentAttendanceFlow('qualifier', 'agency_services');
+    expect(flow.nodes.map(({ type }) => type)).toEqual([
+      'greeting',
+      'collect_info',
+      'schedule',
+      'handoff',
+    ]);
+    expect(flow.nodes.at(-1)?.handoff?.reason).toContain('equipe confirmar');
+  });
+
+  it('keeps a restaurant Reception flow saved before AG2 intact', () => {
+    const flow = defaultAttendanceFlow('reception', 'restaurants_food');
+    const saved = { mode: 'flow', flow };
+    expect(
+      normalizeAgentAttendance(saved, { businessMode: 'restaurants_food' }),
+    ).toMatchObject(saved);
   });
 
   it('is a new object each time', () => {

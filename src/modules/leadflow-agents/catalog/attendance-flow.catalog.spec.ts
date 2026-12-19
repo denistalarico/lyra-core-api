@@ -87,6 +87,25 @@ describe('attendance flow catalog', () => {
     expect(other.templates.every((t) => t.group === 'general')).toBe(true);
     expect(other.models).toEqual([]);
   });
+
+  it('exposes required and optional qualification fields with the keys used by the playbook', () => {
+    const catalog = attendanceStepCatalog('agency_services');
+    expect(catalog.qualificationFields).toEqual(
+      expect.arrayContaining([
+        {
+          key: 'service_interest',
+          label: 'Serviço ou projeto de interesse',
+          required: true,
+        },
+        { key: 'niche', label: 'Nicho do lead', required: false },
+      ]),
+    );
+    expect(catalog.fields).toContainEqual({
+      key: 'projectType',
+      label: 'Serviço ou projeto de interesse',
+    });
+    expect(attendanceStepCatalog(null).qualificationFields).toEqual([]);
+  });
 });
 
 describe('normalizeAttendanceFlow', () => {

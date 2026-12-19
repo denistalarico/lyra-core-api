@@ -1,11 +1,8 @@
-import {
-  businessModeFieldSet,
-  playbookKeyOf,
-} from '../../leadflow-settings/catalog/business-mode-fields.catalog';
 import { LeadFlowAgentType } from '../enums/leadflow-agent-type.enum';
 import { isLinearAttendanceFlow } from './agent-attendance.catalog';
 import {
   ATTENDANCE_FLOW_MODELS,
+  attendanceQualificationFields,
   findAttendanceStepTemplate,
   type AttendanceFlow,
   type AttendanceFlowBranch,
@@ -35,15 +32,10 @@ function qualificationFields(
   businessMode: string | null | undefined,
   max: number,
 ): AttendanceFlowCollect[] {
-  const fields = (businessMode ? businessModeFieldSet(businessMode) : null)
-    ?.fields;
-  const picked = (fields ?? [])
-    .filter(
-      (spec) =>
-        spec.agentExtractable && spec.requiredFor?.includes('qualification'),
-    )
+  const picked = attendanceQualificationFields(businessMode)
+    .filter((field) => field.required)
     .slice(0, max)
-    .map((spec) => ({ key: playbookKeyOf(spec), label: spec.label }));
+    .map(({ key, label }) => ({ key, label }));
   return picked.length ? picked : [GENERAL_FALLBACK_FIELD];
 }
 
@@ -254,6 +246,7 @@ const CHECKLIST_TYPES: ReadonlySet<string> = new Set([
  */
 function checklistFlow(
   businessMode: string | null | undefined,
+  nextStep: AttendanceFlowNode,
   handoffReason: string,
 ): AttendanceFlow {
   const fields = qualificationFields(businessMode, 6)
@@ -266,7 +259,7 @@ function checklistFlow(
         { key: 'lead_name', label: 'Nome' },
         ...fields,
       ]),
-      invite(),
+      nextStep,
       handoff('call', handoffReason),
     ]),
   );
@@ -276,7 +269,7 @@ function checklistFlow(
  * What a brand-new agent is created with: `mode: 'flow'` and a flow that is
  * already whole, so it works without the operator opening the editor. Reception,
  * Qualification and Sales get the linear checklist (`origin: 'checklist'`); the
- * other roles, and the restaurant Reception, keep the full default flow.
+ * other roles keep the full default flow.
  * Existing agents never go through here, and the runtime has no fallback.
  */
 export function newAgentAttendanceFlow(
@@ -288,11 +281,17 @@ export function newAgentAttendanceFlow(
     return defaultAttendanceFlow(agentType, businessMode);
   const base =
     agentType === LeadFlowAgentType.Reception
-      ? businessMode === 'restaurants_food'
-        ? defaultAttendanceFlow(agentType, businessMode)
-        : checklistFlow(businessMode, 'Contato pronto para a equipe seguir')
+      ? checklistFlow(
+          businessMode,
+          invite(),
+          'Contato pronto para a equipe seguir',
+        )
       : agentType === LeadFlowAgentType.Qualifier
-        ? checklistFlow(businessMode, 'Lead qualificado para a equipe seguir')
+        ? checklistFlow(
+            businessMode,
+            node('schedule', 'schedule', 'Solicitar dia e horário'),
+            'Solicitação de horário para a equipe confirmar',
+          )
         : defaultAttendanceFlow(agentType, businessMode);
   return isLinearAttendanceFlow(base.nodes)
     ? { ...base, origin: 'checklist' }

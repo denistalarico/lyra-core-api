@@ -313,10 +313,10 @@ export class LeadFlowAgentService {
     // No bindings exist yet at creation; readiness honestly reports them
     // missing rather than a hard-coded placeholder.
     agent.readiness = this.computeReadiness(agent, active.settings, []);
-    const materialized =
-      dto.behaviorConfig?.attendance === undefined &&
-      !active.isCustomBusinessMode &&
-      this.materializeNewAgentFlow(agent, active.businessModeKey);
+    const materialized = this.materializeNewAgentFlow(
+      agent,
+      active.isCustomBusinessMode ? null : active.businessModeKey,
+    );
     if (dto.behaviorConfig?.attendance !== undefined || materialized) {
       agent.behaviorConfig = this.validateBehaviorConfig(
         agent.behaviorConfig,
@@ -563,8 +563,10 @@ export class LeadFlowAgentService {
   ): boolean {
     const current = agent.behaviorConfig.attendance;
     if (
-      this.isRecord(current) &&
-      (current.mode !== undefined || current.flow !== undefined)
+      current !== undefined &&
+      (!this.isRecord(current) ||
+        current.mode !== undefined ||
+        current.flow !== undefined)
     )
       return false;
     agent.behaviorConfig = {
