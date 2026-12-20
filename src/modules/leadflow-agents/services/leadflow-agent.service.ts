@@ -306,7 +306,8 @@ export class LeadFlowAgentService {
       await this.assertChannelPoliciesInScope(agent.channelPolicy, active);
       agent.avatarConfig = dto.avatarConfig ?? { preset: 'avatar-custom' };
       agent.metadata = {
-        allowedActions: ['send_message', 'request_handoff'],
+        // As ações seguem o papel escolhido (custom/concierge ficam com o mínimo seguro).
+        allowedActions: getAllowedActionsForType(agent.type),
         safetyRules: ['stay_within_business_scope'],
         source: 'custom',
       };
@@ -1262,6 +1263,8 @@ export class LeadFlowAgentService {
 
     return {
       ...mapAgentDetail(agent, bindings),
+      // O agente pode ter sido criado em outro Business Mode; vale o do contexto.
+      businessModeKey: active.businessModeKey,
       attendanceBusinessMode: active.isCustomBusinessMode
         ? null
         : active.businessModeKey,

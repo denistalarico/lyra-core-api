@@ -41,9 +41,13 @@ export class LeadFlowAgentRuntimeConfigService {
       tenantId: agent.tenantId,
       workspaceId: agent.workspaceId,
       leadflowSettingsSnapshot: this.buildSettingsSnapshot(agent, settings),
+      // O modo vigente do contexto vale sobre o gravado na criação do agente:
+      // é ele que a execução já usa (settings?.businessModeKey ?? agent).
       businessMode: {
-        key: agent.businessModeKey,
-        isCustom: isCustomBusinessMode(agent.businessModeKey),
+        key: settings?.businessModeKey ?? agent.businessModeKey,
+        isCustom: isCustomBusinessMode(
+          settings?.businessModeKey ?? agent.businessModeKey,
+        ),
       },
       clientPromptConfigSnapshot: this.buildClientPromptSnapshot(settings),
       agentIdentity: {
