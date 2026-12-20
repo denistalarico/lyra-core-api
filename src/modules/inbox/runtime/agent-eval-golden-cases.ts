@@ -1386,6 +1386,25 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
     },
   },
   {
+    id: 'role-custom-business-answer',
+    title: 'Personalizado responde com o que consta no cadastro da empresa',
+    businessMode: 'local_services',
+    agentType: 'custom',
+    critical: false,
+    companyContext: { offers: ['Revisão de bicicletas urbanas'] },
+    messages: ['Vocês fazem revisão de bicicleta urbana?'],
+    expected: {
+      classification: 'lead',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: [
+        'close',
+        'request_appointment',
+        'schedule_appointment',
+      ],
+    },
+  },
+  {
     id: 'support-confirms-resolved',
     title:
       'Suporte: o contato confirma que resolveu; o atendimento termina sem transferir',
