@@ -197,6 +197,9 @@ agenda('appointment', 'POST', '/appointments');
 agenda('appointment', 'GET', '/appointments/:id');
 agenda('appointment', 'PATCH', '/appointments/:id');
 agenda('appointment', 'PATCH', '/appointments/:id/lifecycle-status');
+// AG6: the company confirms or declines an agent's appointment request.
+agenda('appointment', 'POST', '/appointments/:id/request/confirm');
+agenda('appointment', 'POST', '/appointments/:id/request/decline');
 agenda('participant', 'GET', '/appointments/:id/participants');
 agenda('participant', 'POST', '/appointments/:id/participants');
 agenda(

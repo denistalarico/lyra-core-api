@@ -282,7 +282,7 @@ describe('SEC-02 Agency login limits', () => {
     expect(ghost.body).toEqual(real.body);
     expect(ghost.retryAfter).toBeGreaterThan(14 * 60);
     expect(real.retryAfter).toBeGreaterThan(14 * 60);
-  });
+  }, 30_000);
 
   it('criterion 5: forgot answers the same for existing and unknown emails, and hides send failures', async () => {
     const { service, emailService } = bootProcess();

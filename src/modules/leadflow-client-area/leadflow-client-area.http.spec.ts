@@ -48,6 +48,7 @@ import { WhatsAppOutboundController } from '../inbox/channels/whatsapp/whatsapp-
 import { InstagramOutboundController } from '../inbox/channels/instagram/instagram-outbound.controller';
 import { FacebookMessengerOutboundController } from '../inbox/channels/facebook-messenger/facebook-messenger-outbound.controller';
 import { SmsOutboundController } from '../inbox/channels/sms/sms-outbound.controller';
+import { InboxAgentSimulationController } from '../inbox/inbox-agent-simulation.controller';
 import { CrmController } from '../crm/crm.controller';
 import { LeadFlowFulfillmentNotificationController } from '../leadflow-fulfillment/leadflow-fulfillment-notification.controller';
 import { LeadFlowHistoryController } from '../leadflow-history/leadflow-history.controller';
@@ -115,6 +116,8 @@ const controllers = [
   LeadFlowAgendaController,
   LeadFlowAgendaSettingsController,
   LeadFlowAgentsController,
+  // AG4: `flow-test` routes live beside the decision runtime, not in the agents controller.
+  InboxAgentSimulationController,
   LeadFlowAnalyticsController,
   // CA-AN1 — the Analytics module.
   LeadFlowAnalyticsDashboardsController,
