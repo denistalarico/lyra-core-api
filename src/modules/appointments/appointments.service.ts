@@ -111,7 +111,8 @@ export class AppointmentsService {
       ? [
           { ...scoped, ownerUserId: relatedUserId },
           { ...scoped, createdByUserId: relatedUserId },
-          ...(!filters.assignedUserId || filters.assignedUserId === relatedUserId
+          ...(!filters.assignedUserId ||
+          filters.assignedUserId === relatedUserId
             ? [{ ...scoped, assignedUserId: relatedUserId }]
             : []),
         ]

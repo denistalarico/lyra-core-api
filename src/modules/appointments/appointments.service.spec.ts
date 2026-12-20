@@ -175,24 +175,30 @@ describe('AppointmentsService', () => {
       participantType: 'contact',
       contactId: '80000000-0000-4000-8000-000000000008',
     } as never);
-    expect(participants).toContainEqual(expect.objectContaining({
-      scheduledItemId: stored.id,
-      contactId: '80000000-0000-4000-8000-000000000008',
-    }));
+    expect(participants).toContainEqual(
+      expect.objectContaining({
+        scheduledItemId: stored.id,
+        contactId: '80000000-0000-4000-8000-000000000008',
+      }),
+    );
 
     const repository = itemRepository as unknown as {
       find: jest.Mock;
       findOne: jest.Mock;
     };
     await service.listScheduledItems(companyAContext);
-    expect(repository.find).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({
-        agencyClientId: companyAContext.managedContext.clientId,
-        companyContextId: companyAContext.managedContext.companyContextId,
-        scopeKind: 'company',
+    expect(repository.find).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          agencyClientId: companyAContext.managedContext.clientId,
+          companyContextId: companyAContext.managedContext.companyContextId,
+          scopeKind: 'company',
+        }),
       }),
-    }));
-    await service.listScheduledItems(companyAContext, { relatedUserId: ctx.userId });
+    );
+    await service.listScheduledItems(companyAContext, {
+      relatedUserId: ctx.userId,
+    });
     const scope = {
       tenantId: ctx.tenantId,
       workspaceId: ctx.workspaceId,
@@ -200,26 +206,38 @@ describe('AppointmentsService', () => {
       companyContextId: companyAContext.managedContext.companyContextId,
       scopeKind: 'company',
     };
-    expect(repository.find).toHaveBeenLastCalledWith(expect.objectContaining({
-      where: [
-        expect.objectContaining({ ...scope, ownerUserId: ctx.userId }),
-        expect.objectContaining({ ...scope, createdByUserId: ctx.userId }),
-        expect.objectContaining({ ...scope, assignedUserId: ctx.userId }),
-      ],
-    }));
+    expect(repository.find).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: [
+          expect.objectContaining({ ...scope, ownerUserId: ctx.userId }),
+          expect.objectContaining({ ...scope, createdByUserId: ctx.userId }),
+          expect.objectContaining({ ...scope, assignedUserId: ctx.userId }),
+        ],
+      }),
+    );
 
     repository.findOne.mockResolvedValue(null);
-    await expect(service.getScheduledItem(companyAContext, 'item-b')).rejects.toBeInstanceOf(NotFoundException);
-    await expect(service.patchScheduledItem(companyAContext, 'item-b', { title: 'Editado' })).rejects.toBeInstanceOf(NotFoundException);
-    await expect(service.deleteScheduledItem(companyAContext, 'item-b')).rejects.toBeInstanceOf(NotFoundException);
-    expect(repository.findOne).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({
-        id: 'item-b',
-        agencyClientId: companyAContext.managedContext.clientId,
-        companyContextId: companyAContext.managedContext.companyContextId,
-        scopeKind: 'company',
+    await expect(
+      service.getScheduledItem(companyAContext, 'item-b'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      service.patchScheduledItem(companyAContext, 'item-b', {
+        title: 'Editado',
       }),
-    }));
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      service.deleteScheduledItem(companyAContext, 'item-b'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(repository.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 'item-b',
+          agencyClientId: companyAContext.managedContext.clientId,
+          companyContextId: companyAContext.managedContext.companyContextId,
+          scopeKind: 'company',
+        }),
+      }),
+    );
   });
 
   it('publishes confirmation_pending immediately when the declared window is already due', async () => {
