@@ -212,6 +212,16 @@ const lockKeyOf = (scope: AgendaScope) =>
   `agenda:${scope.tenantId}:${scope.workspaceId}:${scope.agencyClientId ?? '-'}:${scope.companyContextId ?? '-'}`;
 
 /**
+ * Takes the agenda's transaction lock. A person dating a pending request takes
+ * the same one (before the item's row lock, the order the agent also follows),
+ * so the two never write the same request or overlap unseen.
+ */
+export const lockAgenda = (manager: EntityManager, scope: AgendaScope) =>
+  manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+    lockKeyOf(scope),
+  ]);
+
+/**
  * Books the slot the contact chose, or says why not and what is free instead.
  * Idempotent per conversation: a conversation holding a future appointment gets
  * no second one, and one holding the team's pending request gets that very item
@@ -225,10 +235,10 @@ export async function bookAgentAppointment(
   const scope = scopeOfConversation(conversation);
   const now = input.now ?? new Date();
   const repository = manager.getRepository(ScheduledItemEntity);
-  await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-    lockKeyOf(scope),
-  ]);
+  await lockAgenda(manager, scope);
 
+  // Read under the agenda lock and locking the rows: a request a person has
+  // just answered is seen as answered, never overwritten.
   const linked = await repository.find({
     where: {
       tenantId: scope.tenantId,
@@ -239,6 +249,7 @@ export async function bookAgentAppointment(
       deletedAt: IsNull(),
     },
     order: { createdAt: 'DESC' },
+    lock: { mode: 'pessimistic_write' },
   });
   const held = linked.find(
     (item) => item.startAt && item.startAt.getTime() >= now.getTime(),

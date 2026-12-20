@@ -667,6 +667,7 @@ describe('AgentDecision v1 schema and policy', () => {
         options: {
           allowedDecisionActions?: ReadonlySet<string>;
           scheduleAppointmentAvailable?: boolean;
+          offeredSlotIds?: ReadonlySet<string>;
         },
       ) =>
         new BusinessModeActionPlanner({} as never).plan({
@@ -679,6 +680,7 @@ describe('AgentDecision v1 schema and policy', () => {
         });
       const item = (result: Awaited<ReturnType<typeof plan>>) =>
         result.find((entry) => entry.type === 'schedule_appointment');
+      const offered = new Set(['2026-12-22T14:00', '2026-12-22T15:00']);
 
       it('allows the chosen slot when the role books and the server has slots', async () => {
         const result = await plan(
@@ -686,6 +688,7 @@ describe('AgentDecision v1 schema and policy', () => {
           {
             allowedDecisionActions: closerActions,
             scheduleAppointmentAvailable: true,
+            offeredSlotIds: offered,
           },
         );
         expect(item(result)).toMatchObject({
@@ -694,6 +697,29 @@ describe('AgentDecision v1 schema and policy', () => {
           reason: null,
           schedule: { slotId: '2026-12-22T14:00', subject: 'Orçamento' },
         });
+      });
+
+      it('refuses a slot the contact was not offered, or any slot without the offered set', async () => {
+        for (const offeredSlotIds of [
+          new Set(['2026-12-23T10:00']),
+          new Set<string>(),
+          undefined,
+        ])
+          expect(
+            item(
+              await plan(
+                { schedule_appointment: choice },
+                {
+                  allowedDecisionActions: closerActions,
+                  scheduleAppointmentAvailable: true,
+                  offeredSlotIds,
+                },
+              ),
+            ),
+          ).toMatchObject({
+            allowed: false,
+            reason: 'schedule_appointment_slot_not_offered',
+          });
       });
 
       it('refuses it without free slots, for a role that does not book, and when empty', async () => {

@@ -17,6 +17,7 @@ import { projectLeadFlowOperationalRules } from '../../leadflow-agents/services/
 import { LeadFlowBusinessModeTemplateEntity } from '../../leadflow-settings/entities/leadflow-business-mode-template.entity';
 import type { SimulateAgentDecisionDto } from '../dto/simulate-agent-decision.dto';
 import {
+  atScheduleStep,
   attendanceFlowFor,
   businessModeInstructionFor,
   resolveDecisionActions,
@@ -692,8 +693,23 @@ export class InboxAgentSimulationService {
             opportunityWillBeEnsured: !inboundHoldsBack(inboundOutcome),
             allowedServices: canonicalStringList(agentContext.offers),
             allowedDecisionActions: roleAllows,
-            appointmentRequestAvailable: appointmentRequest,
-            scheduleAppointmentAvailable: appointmentSchedule,
+            appointmentRequestAvailable:
+              appointmentRequest &&
+              atScheduleStep(
+                attendanceFlow,
+                sentState?.nodeId,
+                decision.flow?.node_id,
+              ),
+            scheduleAppointmentAvailable:
+              appointmentSchedule &&
+              atScheduleStep(
+                attendanceFlow,
+                sentState?.nodeId,
+                decision.flow?.node_id,
+              ),
+            offeredSlotIds: new Set(
+              (agendaSlots?.slots ?? []).map((slot) => slot.id),
+            ),
             allowedCloseReasons: rolePolicy.closeReasons
               ? new Set<string>(rolePolicy.closeReasons)
               : undefined,

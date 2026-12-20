@@ -352,7 +352,7 @@ describe('InboxGovernedActionWorker schedule_appointment (AG7)', () => {
     });
 
     it('is nothing when the booking did not run: the model words never speak for it', async () => {
-      for (const status of ['failed', 'stale', 'blocked', 'planned'])
+      for (const status of ['failed', 'stale', 'blocked'])
         await expect(
           harness({
             siblings: [
@@ -364,6 +364,21 @@ describe('InboxGovernedActionWorker schedule_appointment (AG7)', () => {
             ],
           }).replyFor(),
         ).resolves.toEqual({ unresolved: true });
+    });
+
+    it('waits while the booking is planned or being applied by another worker', async () => {
+      for (const status of ['planned', 'claimed'])
+        await expect(
+          harness({
+            siblings: [
+              {
+                actionType: 'schedule_appointment',
+                status,
+                applicationResult: {},
+              },
+            ],
+          }).replyFor(),
+        ).resolves.toEqual({ pending: true });
     });
 
     it('is the model reply when the decision booked nothing', async () => {

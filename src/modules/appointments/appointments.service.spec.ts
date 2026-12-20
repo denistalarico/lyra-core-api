@@ -68,6 +68,7 @@ describe('AppointmentsService', () => {
     const reminderRepository = createRepository(reminders);
     const outboxRepository = createRepository(outbox);
     const manager = {
+      query: jest.fn(() => Promise.resolve([])),
       getRepository: jest.fn((entity) => {
         if (entity === ScheduledItemEntity) return itemRepository;
         if (entity === ScheduledItemParticipantEntity) {

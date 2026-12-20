@@ -270,6 +270,29 @@ export function appointmentScheduleOpen(
   );
 }
 
+/**
+ * The appointment actions belong to the "Agendar" step (AG6/AG7): the server
+ * accepts them only when the conversation stands on that step (before this
+ * reply) or the decision itself moves onto it. A schedule step elsewhere in the
+ * graph does not open them.
+ */
+export function atScheduleStep(
+  flow:
+    | { nodes: ReadonlyArray<{ id: string; type: string }> }
+    | null
+    | undefined,
+  currentNodeId: string | null | undefined,
+  decisionNodeId: string | null | undefined,
+): boolean {
+  return Boolean(
+    flow?.nodes.some(
+      (node) =>
+        node.type === 'schedule' &&
+        (node.id === currentNodeId || node.id === decisionNodeId),
+    ),
+  );
+}
+
 export function resolveDecisionActions(
   agentType: string | null | undefined,
   catalogAllowsStageTransition: boolean,

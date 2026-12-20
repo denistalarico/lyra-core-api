@@ -6,6 +6,7 @@ import { InboxDomainOutboxEntity } from '../inbox/entities/inbox-domain-outbox.e
 import { InboxConversationEntity } from '../inbox/entities/inbox-conversation.entity';
 import {
   bookAgentAppointment,
+  lockAgenda,
   offerSlotsFor,
   scopeOfConversation,
   type AgentBookingResult,
@@ -293,6 +294,69 @@ run('Agent appointment booking PostgreSQL (AG7)', () => {
       appointmentStatus: 'confirmed',
       request: { state: 'confirmed', answeredBy: 'agent' },
     });
+  });
+
+  it('waits for a person dating the request and then leaves it alone (shared lock, read again)', async () => {
+    const scoped = await conversation({ company: await newCompany() });
+    const request = await AgencyDataSource.transaction((manager) =>
+      createAgentAppointmentRequest(manager, {
+        conversation: scoped,
+        preference: 'segunda cedo',
+        subject: 'Orçamento',
+        contactName: null,
+        opportunityId: null,
+        assignedUserId: null,
+        agentId: null,
+        decisionId: randomUUID(),
+      }),
+    );
+    const wide = availability({ minNoticeMinutes: 0, maxAdvanceDays: 14 });
+    const personsSlot = new Date('2026-12-21T17:00:00Z');
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let locked: () => void = () => undefined;
+    const lockTaken = new Promise<void>((resolve) => (locked = resolve));
+    // What a manual confirmation does: the agenda lock, then the row.
+    const person = AgencyDataSource.transaction(async (manager) => {
+      await lockAgenda(manager, scopeOfConversation(scoped));
+      const repository = manager.getRepository(ScheduledItemEntity);
+      const item = await repository.findOneOrFail({
+        where: { id: request.itemId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      locked();
+      await held;
+      item.startAt = personsSlot;
+      item.endAt = new Date(personsSlot.getTime() + 3_600_000);
+      item.metadata = {
+        ...item.metadata,
+        request: { state: 'confirmed', answeredByUserId: 'person' },
+      };
+      await repository.save(item);
+    });
+    await lockTaken;
+    const agent = book(scoped, {
+      slotId: '2026-12-21T09:00',
+      availability: wide,
+    });
+    // The agent is queued behind the person, not racing them.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    release();
+    await person;
+    const result = await agent;
+    expect(result).toMatchObject({
+      status: 'already_scheduled',
+      itemId: request.itemId,
+    });
+    const rows = await AgencyDataSource.getRepository(ScheduledItemEntity).find(
+      { where: { tenantId, sourceConversationId: scoped.id } },
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].startAt?.toISOString()).toBe(personsSlot.toISOString());
+    expect(rows[0].metadata).toMatchObject({
+      request: { state: 'confirmed', answeredByUserId: 'person' },
+    });
+    expect(rows[0].metadata).not.toHaveProperty('booking');
   });
 
   it('never lets another company or tenant take a slot away', async () => {

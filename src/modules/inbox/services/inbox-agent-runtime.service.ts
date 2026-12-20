@@ -61,6 +61,7 @@ import { LeadFlowClientSettingsEntity } from '../../leadflow-settings/entities/l
 import { LeadFlowBusinessModeTemplateEntity } from '../../leadflow-settings/entities/leadflow-business-mode-template.entity';
 import { LeadFlowSettingsContextType } from '../../leadflow-settings/enums/leadflow-settings-context-type.enum';
 import {
+  atScheduleStep,
   attendanceFlowFor,
   businessModeInstructionFor,
   resolveDecisionActions,
@@ -1233,6 +1234,11 @@ export class InboxAgentRuntimeService {
         farewellLanguageOf(agentProfile),
       );
       const holdsBack = inboundHoldsBack(inboundOutcome);
+      const atAgendar = atScheduleStep(
+        attendanceFlow,
+        flowState?.nodeId,
+        proposal.flow?.node_id,
+      );
       const actionPlan = suppressed
         ? []
         : await this.actionPlanner.plan({
@@ -1249,8 +1255,11 @@ export class InboxAgentRuntimeService {
             allowedServices,
             transitionCatalog: stageTransitionCatalog,
             allowedDecisionActions: roleAllows,
-            appointmentRequestAvailable: appointmentRequest,
-            scheduleAppointmentAvailable: appointmentSchedule,
+            appointmentRequestAvailable: appointmentRequest && atAgendar,
+            scheduleAppointmentAvailable: appointmentSchedule && atAgendar,
+            offeredSlotIds: new Set(
+              (agendaSlots?.slots ?? []).map((slot) => slot.id),
+            ),
             allowedCloseReasons: rolePolicy.closeReasons
               ? new Set<string>(rolePolicy.closeReasons)
               : undefined,

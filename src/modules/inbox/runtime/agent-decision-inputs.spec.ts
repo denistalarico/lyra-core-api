@@ -2,6 +2,7 @@ import { resolveAgentRolePolicy } from '../../leadflow-agents/catalog/agent-role
 import { getCatalogConversationPlaybook } from '../../leadflow-settings/catalog/business-mode-templates.catalog';
 import {
   appointmentRequestOpen,
+  atScheduleStep,
   playbookForAttendance,
   playbookForCapabilities,
   playbookForRole,
@@ -187,5 +188,31 @@ describe('booking availability (AG7)', () => {
     expect(fallback.appointmentRequest).toBe(true);
     expect(fallback.allowedActions).toContain('request_appointment');
     expect(fallback.allowedActions).not.toContain('schedule_appointment');
+  });
+});
+
+describe('appointment actions stay on the Agendar step (AG10)', () => {
+  const flow = {
+    nodes: [
+      { id: 'hi', type: 'greeting' },
+      { id: 'ask', type: 'collect' },
+      { id: 'book', type: 'schedule' },
+      { id: 'done', type: 'handoff' },
+    ],
+  };
+
+  it.each([
+    ['standing on the step', 'book', 'done', true],
+    ['the decision moves onto it', 'ask', 'book', true],
+    ['first turn, decision lands on it', null, 'book', true],
+    ['elsewhere in the graph', 'hi', 'ask', false],
+    ['the step is passed without being visited', 'ask', 'done', false],
+    ['no state and no decision node', null, undefined, false],
+  ])('%s', (_label, current, decided, expected) => {
+    expect(atScheduleStep(flow, current, decided)).toBe(expected);
+  });
+
+  it('is closed without a flow', () => {
+    expect(atScheduleStep(null, 'book', 'book')).toBe(false);
   });
 });

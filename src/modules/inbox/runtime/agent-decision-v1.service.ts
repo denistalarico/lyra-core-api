@@ -791,6 +791,11 @@ export class BusinessModeActionPlanner {
     appointmentRequestAvailable?: boolean;
     /** The agent may book (AG7): `schedule_appointment` is only refused without it. */
     scheduleAppointmentAvailable?: boolean;
+    /**
+     * The slot ids the contact was actually offered in this turn. The booking
+     * accepts only one of them; without the set nothing is accepted.
+     */
+    offeredSlotIds?: ReadonlySet<string>;
     /** Narrower than AGENT_CLOSE_REASONS when the role limits the reasons. */
     allowedCloseReasons?: ReadonlySet<string>;
   }): Promise<CommercialActionPlanItem[]> {
@@ -1034,15 +1039,18 @@ export class BusinessModeActionPlanner {
       const slotId = cleanRequestText(scheduleAppointment.slot_id, 40);
       const subject = cleanRequestText(scheduleAppointment.subject, 200);
       const available = input.scheduleAppointmentAvailable === true;
+      const offered = Boolean(slotId && input.offeredSlotIds?.has(slotId));
       result.push({
         key: 'schedule_appointment',
         type: 'schedule_appointment',
-        allowed: available && Boolean(slotId),
+        allowed: available && Boolean(slotId) && offered,
         reason: !available
           ? 'schedule_appointment_not_available'
           : !slotId
             ? 'schedule_appointment_empty'
-            : null,
+            : !offered
+              ? 'schedule_appointment_slot_not_offered'
+              : null,
         value: slotId ?? undefined,
         schedule: slotId ? { slotId, subject } : undefined,
       });

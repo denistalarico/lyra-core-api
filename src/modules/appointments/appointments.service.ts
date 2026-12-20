@@ -18,6 +18,7 @@ import { resolveCompanyAwareScope } from '../../common/context/company-aware-sco
 import { InboxDomainOutboxEntity } from '../inbox/entities/inbox-domain-outbox.entity';
 import { TeamChatMeetingsService } from '../team-chat/services/team-chat-meetings.service';
 import type { LeadFlowEventName } from '../leadflow-events/types/leadflow-event.types';
+import { lockAgenda } from './agent-appointment-booking';
 import { isAppointmentRequest } from './agent-appointment-request';
 import {
   ConfirmAppointmentRequestDto,
@@ -398,6 +399,25 @@ export class AppointmentsService {
   ): Promise<ScheduledItemEntity> {
     this.validateDateRange(dto.startAt, dto.endAt);
     return this.dataSource.transaction(async (manager) => {
+      // Same lock as the agent's booking, taken before the row lock; the item
+      // is read again under both, so a request the agent just dated is a 409.
+      const peek = await manager.getRepository(ScheduledItemEntity).findOne({
+        where: {
+          id,
+          tenantId: this.requireTenantId(ctx),
+          workspaceId: this.requireWorkspaceId(ctx),
+          ...this.companyScopeWhere(ctx),
+          deletedAt: IsNull(),
+        },
+      });
+      if (!peek) throw new NotFoundException('Scheduled item not found.');
+      await lockAgenda(manager, {
+        tenantId: peek.tenantId,
+        workspaceId: peek.workspaceId,
+        agencyClientId: peek.agencyClientId ?? null,
+        companyContextId: peek.companyContextId ?? null,
+        scopeKind: peek.scopeKind ?? null,
+      });
       const item = await this.getScheduledItemForUpdate(manager, ctx, id);
       if (!isAppointmentRequest(item)) {
         throw new ConflictException(

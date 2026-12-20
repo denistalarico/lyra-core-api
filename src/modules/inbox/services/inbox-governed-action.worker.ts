@@ -142,6 +142,19 @@ export class InboxGovernedActionWorker
         // On a booking turn the contact reads what the server answered after
         // it tried to book, never the model's own words about it.
         const booked = await this.bookingReplyFor(action, decision);
+        if (booked && 'pending' in booked) {
+          // Another worker is still booking: wait for its outcome instead of
+          // invalidating a reply that has not lost anything yet.
+          await this.dataSource
+            .getRepository(InboxGovernedActionEntity)
+            .update(action.id, {
+              status: 'planned',
+              claimedAt: null,
+              claimedBy: null,
+              attempts: () => 'GREATEST(attempts - 1, 0)',
+            });
+          return action;
+        }
         if (booked && 'unresolved' in booked) {
           await this.finish(action, 'invalid', 'schedule_unresolved', {});
           return action;
@@ -1573,12 +1586,15 @@ export class InboxGovernedActionWorker
    * produced. `null`: this decision booked nothing, the model's reply goes out
    * as always. `{ unresolved }`: it asked to book and the booking did not run
    * (blocked, stale, failed): nothing goes out, because the model's words would
-   * speak for a booking that does not exist.
+   * speak for a booking that does not exist. `{ pending }`: the booking is still
+   * planned or being applied (another worker); the reply waits for its outcome.
    */
   private async bookingReplyFor(
     action: InboxGovernedActionEntity,
     decision: InboxAgentDecisionEntity,
-  ): Promise<{ text: string } | { unresolved: true } | null> {
+  ): Promise<
+    { text: string } | { unresolved: true } | { pending: true } | null
+  > {
     const booking = await this.dataSource
       .getRepository(InboxGovernedActionEntity)
       .findOneBy({
@@ -1588,6 +1604,8 @@ export class InboxGovernedActionWorker
         actionType: 'schedule_appointment',
       });
     if (booking?.actionType !== 'schedule_appointment') return null;
+    if (booking.status === 'planned' || booking.status === 'claimed')
+      return { pending: true };
     const text = booking.applicationResult?.replyText;
     return booking.status === 'applied' && typeof text === 'string' && text
       ? { text }
