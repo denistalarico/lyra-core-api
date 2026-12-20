@@ -181,6 +181,8 @@ export function contactMessageAt(
     required: ReadonlySet<string>;
     /** The registered offers: a field "do cadastro" is answered with one. */
     offers?: string[];
+    /** How many times the contact has already answered at this very step. */
+    repeat?: number;
   },
 ): string | null {
   if (node.type === 'handoff' || node.type === 'end') return null;
@@ -223,7 +225,11 @@ export function contactMessageAt(
     return answers.length ? answers.join('. ') + '.' : 'Pode seguir.';
   }
   if (node.type === 'confirm_summary') return 'Confirmo, está tudo certo.';
-  if (node.type === 'schedule') return 'Pode ser amanhã à tarde.';
+  // A vague "à tarde" makes the agent ask again: give a day and an hour.
+  if (node.type === 'schedule')
+    return options.repeat
+      ? 'Amanhã às 19h, por favor. Pode confirmar esse horário?'
+      : 'Pode ser amanhã às 19h.';
   if (node.type === 'invite') return 'Aceito, pode ser.';
   if (node.type === 'inform') return 'Entendi, obrigada! Era só isso.';
   if (node.type === 'request_media') return 'Não tenho agora, pode seguir sem.';

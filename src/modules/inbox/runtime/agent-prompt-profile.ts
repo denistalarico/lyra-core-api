@@ -256,7 +256,7 @@ function introductionRule(policy: unknown, firstAgentReply: boolean): string {
     return 'Apresentação: esta é a primeira resposta do agente, mas a apresentação é somente quando perguntado. Não abra a conversa se apresentando; se o contato perguntar quem fala ou se é uma pessoa, apresente-se e diga que é um assistente virtual.';
   // Absent means first reply: it is what every agent did before the policy was
   // honored, so an agent that never chose keeps introducing itself.
-  return 'Apresentação: esta é a primeira resposta do agente. Apresente-se uma única vez, com o nome de agent_operator quando houver, e deixe claro que é um assistente virtual, usando o texto de disclosure de agent_operator quando houver.';
+  return 'Apresentação: esta é a primeira resposta do agente. Apresente-se uma única vez, com o nome de agent_operator quando houver, numa só frase curta que já deixe claro que é um assistente virtual (use o texto de disclosure de agent_operator quando houver, sem acrescentar outra frase). Não repita "assistente virtual" nem a apresentação no resto da mensagem.';
 }
 
 const TONES: Record<string, string> = {

@@ -305,6 +305,11 @@ export function decisionRepairInstruction(
         `REPAIR_RULE: o campo ${JSON.stringify(playbookDetails.offerField ?? '')} só aceita um item do cadastro, escrito como na lista ALLOWED_OFFERS: ${JSON.stringify(playbookDetails.allowedOffers ?? [])}. Se o contato pediu algo fora da lista (ou a lista está vazia), não registre o campo (value=null), diga com educação que não tem essa opção e mostre as da lista; sem lista, chame uma pessoa (handoff=true, flow.transition "handoff"). Nunca prometa disponibilidade.`,
       );
       break;
+    case 'decision_reply_foreign_script':
+      instruction.push(
+        'REPAIR_RULE: a reply trouxe caracteres de outro alfabeto que o contato não usou. Reescreva a reply inteira somente no idioma da conversa, com o alfabeto latino.',
+      );
+      break;
     case 'decision_scope_violation':
       instruction.push(
         `REPAIR_RULE: o assunto desta mensagem (intent="${playbookDetails.scopeIntent ?? ''}") não é do seu papel e precisa de uma pessoa. Devolva handoff=true com handoff_reason=${JSON.stringify(playbookDetails.scopeHandoffReason ?? 'scope_violation')}, sem recommended_cta, etapa, serviço nem follow-ups, e uma reply que apenas avise que uma pessoa da equipe continuará neste mesmo canal, sem tratar do assunto. Com fluxo, use flow.transition "handoff".`,
@@ -1038,6 +1043,12 @@ export class InboxAgentRuntimeService {
             this.schema.assertEvidenceRefs(
               providerResult.decision,
               allowedEvidenceRefs,
+            );
+            this.schema.assertReplyScript(
+              providerResult.decision,
+              messageProjection
+                .filter((message) => message.direction === 'inbound')
+                .map((message) => String(message.content ?? '')),
             );
             // Nothing of a decision about spam is kept, so the conversation
             // rules below do not apply to it (a repair could force a handoff).

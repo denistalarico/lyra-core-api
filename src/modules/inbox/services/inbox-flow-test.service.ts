@@ -602,6 +602,7 @@ export class InboxFlowTestService {
           known: new Set(known),
           required: new Set(required),
           offers,
+          repeat: sameNode - 1,
         },
       );
       if (!lead) break;

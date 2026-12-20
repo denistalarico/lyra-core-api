@@ -199,7 +199,7 @@ describe('AgentDecision v1 schema and policy', () => {
     expect(on.systemPolicy).toContain('Preencha sempre support');
     expect(on.systemPolicy).toContain('duas tentativas de solução');
     expect(on.systemPolicy).toContain('platform-system-policy-v28');
-    expect(on.promptVersion).toBe('leadflow-prompt-compiler-v20');
+    expect(on.promptVersion).toBe('leadflow-prompt-compiler-v21');
     const off = build(false);
     expect(off.systemPolicy).not.toContain('Preencha sempre support');
     expect(on.promptHash).not.toBe(off.promptHash);
@@ -340,6 +340,21 @@ describe('AgentDecision v1 schema and policy', () => {
         ['message:1'],
       ),
     ).toThrow('decision_evidence_invalid');
+  });
+
+  it('refuses a reply with another alphabet the contact did not use', () => {
+    const schema = new AgentDecisionV1Service();
+    const stray = { ...validDecision, reply: 'Podemos falar այսօր?' };
+    expect(() => schema.assertReplyScript(stray, ['Oi, tudo bem?'])).toThrow(
+      'decision_reply_foreign_script',
+    );
+    expect(() => schema.assertReplyScript(stray, ['Բարեւ'])).not.toThrow();
+    expect(() =>
+      schema.assertReplyScript(
+        { ...validDecision, reply: 'Olá! Posso ajudar? 😊 ção' },
+        [],
+      ),
+    ).not.toThrow();
   });
 
   it('rejects an invented stage deterministically', async () => {

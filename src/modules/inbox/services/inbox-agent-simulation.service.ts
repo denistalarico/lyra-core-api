@@ -515,6 +515,12 @@ export class InboxAgentSimulationService {
         try {
           this.schema.assert(result.decision);
           this.schema.assertEvidenceRefs(result.decision, allowedEvidenceRefs);
+          this.schema.assertReplyScript(
+            result.decision,
+            messages
+              .filter((message) => message.direction === 'inbound')
+              .map((message) => message.content),
+          );
           // Same as the live runtime: nothing of a flagged decision is kept.
           if (
             inboundSuppresses(

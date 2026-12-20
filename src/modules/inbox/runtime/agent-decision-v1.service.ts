@@ -129,6 +129,10 @@ export type CommercialActionPlanItem = {
   schedule?: { slotId: string; subject: string | null; language?: string };
 };
 
+/** Greek, Cyrillic, Armenian, Hebrew, Arabic, Indic, Thai, Georgian, Hangul, kana and CJK. */
+const FOREIGN_SCRIPT =
+  /[\u0370-\u058F\u0590-\u08FF\u0900-\u0EFF\u1000-\u10FF\u1100-\u11FF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/u;
+
 @Injectable()
 export class AgentDecisionV1Service {
   /**
@@ -261,6 +265,19 @@ export class AgentDecisionV1Service {
       throw new Error('decision_schema_invalid_support');
   }
 
+  /**
+   * A model now and then drops a word in another alphabet (Armenian, Cyrillic,
+   * CJK…) into a Portuguese reply. Unless the contact wrote in that alphabet,
+   * the reply is refused so the repair attempt rewrites it.
+   */
+  assertReplyScript(decision: AgentDecisionV1, contactTexts: string[]): void {
+    if (
+      FOREIGN_SCRIPT.test(decision.reply ?? '') &&
+      !contactTexts.some((text) => FOREIGN_SCRIPT.test(text))
+    )
+      throw new Error('decision_reply_foreign_script');
+  }
+
   assertEvidenceRefs(decision: AgentDecisionV1, allowedRefs: string[]): void {
     const allowed = new Set(allowedRefs);
     const referenced = [
@@ -277,7 +294,7 @@ export class AgentDecisionV1Service {
 @Injectable()
 export class AgentDecisionPromptBuilder {
   private readonly logger = new Logger(AgentDecisionPromptBuilder.name);
-  readonly version = 'leadflow-prompt-compiler-v20';
+  readonly version = 'leadflow-prompt-compiler-v21';
   /**
    * The fixed instructions alone take 18,000 to 26,000 characters; what is left
    * is the company's registration and the conversation.

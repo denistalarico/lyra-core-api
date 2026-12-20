@@ -959,6 +959,20 @@ export function attendanceQualificationFields(businessMode?: string | null) {
     }));
 }
 
+/**
+ * Data about the person, offered in the checklist whatever the Business Mode.
+ * The mode's own fields describe the business; these describe the contact.
+ */
+export const ATTENDANCE_CONTACT_FIELDS = [
+  { key: 'lead_name', label: 'Nome' },
+  { key: 'phone', label: 'Telefone' },
+  { key: 'email', label: 'E-mail' },
+  { key: 'document', label: 'CPF ou CNPJ' },
+  { key: 'address', label: 'Endereço' },
+  { key: 'city', label: 'Cidade' },
+  { key: 'company', label: 'Empresa' },
+] as const;
+
 /** What `GET /leadflow/agents/attendance/step-catalog` returns. */
 export function attendanceStepCatalog(businessMode: string | null) {
   return {
@@ -983,6 +997,7 @@ export function attendanceStepCatalog(businessMode: string | null) {
       needsValue: key !== 'filled',
     })),
     qualificationFields: attendanceQualificationFields(businessMode),
+    contactFields: ATTENDANCE_CONTACT_FIELDS,
     types: STEP_TYPES.map((spec) => ({
       type: spec.type,
       label: spec.label,
