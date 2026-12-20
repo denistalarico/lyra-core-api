@@ -11,6 +11,7 @@ import {
   requiredFlowFields,
   resolveFlowState,
 } from '../../leadflow-agents/catalog/attendance-flow.graph';
+import { LeadFlowAgentType } from '../../leadflow-agents/enums/leadflow-agent-type.enum';
 import {
   resolveAgentRolePolicy,
   type AgentRolePolicy,
@@ -304,6 +305,8 @@ export function resolveDecisionActions(
     allowedActions,
     appointmentRequest,
     appointmentSchedule,
+    // AG9: only a Support agent reports its turn; the others answer null.
+    supportSignals: rolePolicy.type === LeadFlowAgentType.Support,
   };
 }
 

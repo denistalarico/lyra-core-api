@@ -44,6 +44,13 @@ import {
 import { isAgentIntent } from '../../leadflow-agents/catalog/agent-scope.catalog';
 import { flowTestIdempotencyKey } from '../flow-test/flow-test.limits';
 import {
+  applySupportOutcome,
+  nextSupportCounters,
+  resolveSupportOutcome,
+  type SupportOutcome,
+} from '../runtime/agent-support';
+import { resolveSupportSettings } from '../../leadflow-agents/catalog/agent-support.catalog';
+import {
   applyDispositionOutcome,
   farewellLanguageOf,
   dispositionAudit,
@@ -283,6 +290,7 @@ export class InboxAgentSimulationService {
       allowedActions,
       appointmentRequest,
       appointmentSchedule,
+      supportSignals,
     } = resolveDecisionActions(
       agent.type,
       false,
@@ -365,10 +373,19 @@ export class InboxAgentSimulationService {
         rolePolicy.appointmentHandoff && isAppointmentHandoffMode(template),
       appointmentRequest,
       appointmentSchedule,
+      supportSignals,
       agendaSlots: appointmentSchedule ? agendaSlots : null,
       conversationProgress: {
         canonicalFacts,
         scopeRedirects: Object.keys(scopeRedirected),
+        ...(supportSignals
+          ? {
+              support: {
+                solutionAttempts: dto.supportState?.solutionAttempts ?? 0,
+                noBasisStreak: dto.supportState?.noBasisStreak ?? 0,
+              },
+            }
+          : {}),
       },
       flowState: attendanceFlow ? sentState : null,
       knownFields: knownFlowFieldsFrom(previous, canonicalFacts),
@@ -480,6 +497,7 @@ export class InboxAgentSimulationService {
           handoffRouteIds: agentProfile.handoffRoutes?.map((route) => route.id),
           appointmentRequest,
           appointmentSchedule,
+          supportSignals,
           systemPolicy: repairReason
             ? `${prompt.systemPolicy}\n${decisionRepairInstruction(
                 repairReason,
@@ -628,6 +646,39 @@ export class InboxAgentSimulationService {
           ? { language: farewellLanguageOf(agentProfile) }
           : undefined,
       );
+    // Support only (AG9): the same closed list of transfers and ceilings the
+    // live runtime applies. The simulation counts the replies it was given.
+    const supportCounters = {
+      solutionAttempts: dto.supportState?.solutionAttempts ?? 0,
+      noBasisStreak: dto.supportState?.noBasisStreak ?? 0,
+    };
+    const supportOutcome: SupportOutcome =
+      decision &&
+      supportSignals &&
+      scopeOutcome.kind === 'in_scope' &&
+      !scopeForced &&
+      !inboundSuppresses(inboundOutcome)
+        ? resolveSupportOutcome(decision, {
+            isSupport: true,
+            sensitiveTopics: resolveSupportSettings(
+              configuredProfile.attendance,
+            ).sensitiveTopics,
+            counters: supportCounters,
+            agentReplies: priorAgentReplies,
+            agentRepliesToday: null,
+            contactTexts: messages
+              .filter((message) => message.direction === 'inbound')
+              .map((message) => message.content),
+            disposition: dispositionOutcome,
+          })
+        : { kind: 'none', reason: 'not_support' };
+    const supportModelReply = decision?.reply ?? null;
+    if (decision)
+      decision = applySupportOutcome(
+        decision,
+        supportOutcome,
+        farewellLanguageOf(agentProfile),
+      );
     const actionPlan =
       decision && !inboundSuppresses(inboundOutcome)
         ? await this.actionPlanner.plan({
@@ -762,6 +813,37 @@ export class InboxAgentSimulationService {
             ? outOfScopeStreak + 1
             : 0,
       },
+      ...(supportSignals
+        ? {
+            support: {
+              turn: decision?.support?.turn ?? null,
+              sensitiveTopic: decision?.support?.sensitive_topic ?? null,
+              outcome: supportOutcome.kind,
+              ...(supportOutcome.kind === 'none'
+                ? { ignored: supportOutcome.reason }
+                : {}),
+              ...(supportOutcome.kind === 'handoff'
+                ? {
+                    cause: supportOutcome.cause,
+                    handoffReason: supportOutcome.handoffReason,
+                  }
+                : {}),
+              // The reply the model wrote, when the server replaced it.
+              ...(decision && supportModelReply !== decision.reply
+                ? { modelReply: supportModelReply }
+                : {}),
+              // Send this back as `supportState` to continue the conversation.
+              state:
+                decision && scopeOutcome.kind === 'in_scope' && !scopeForced
+                  ? nextSupportCounters(
+                      supportCounters,
+                      decision,
+                      supportOutcome,
+                    )
+                  : supportCounters,
+            },
+          }
+        : {}),
       provider: result?.provider ?? null,
       model: result?.model ?? null,
       usage: result?.usage ?? null,

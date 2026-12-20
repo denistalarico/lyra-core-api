@@ -33,6 +33,13 @@ import {
   INBOUND_KIND_SPEC,
   isInboundKind,
 } from '../../leadflow-agents/catalog/agent-inbound-filter.catalog';
+import {
+  SUPPORT_SENSITIVE_TOPIC_SPEC,
+  SUPPORT_SENSITIVE_TOPICS,
+  SUPPORT_TURN_SPEC,
+  SUPPORT_TURNS,
+} from '../../leadflow-agents/catalog/agent-support.catalog';
+import { validSupportDecision } from './agent-support';
 import type { AttendanceFlowState } from '../../leadflow-agents/catalog/attendance-flow.catalog';
 import type { KnownFlowFields } from '../../leadflow-agents/catalog/attendance-flow.graph';
 
@@ -72,6 +79,19 @@ const PHYSICAL_RISK_GUIDANCE =
 /** Sent only with `LEADFLOW_HEALTH_RISK_GUIDANCE_ENABLED=true`: the text needs a health professional's approval first. */
 const HEALTH_RISK_GUIDANCE =
   'Exceção de saúde, em qualquer resposta ou handoff: se a mensagem indicar risco à saúde, diga primeiro, em uma frase, só a conduta geral do caso: dor no peito, falta de ar, desmaio ou perda súbita da visão, ligar para o SAMU (192); visão embaçada de repente, procurar atendimento médico ainda hoje; dúvida sobre dobrar, mudar ou parar um remédio, não alterar a dose sem falar com o médico ou farmacêutico. Não diagnostique, não avalie a gravidade e não oriente além disso.';
+
+/**
+ * What a Support agent reports and how it conducts the attendance (AG9). The
+ * server counts the attempts, applies the limits and writes the transfer text;
+ * the model only classifies and stays inside the company context.
+ */
+const SUPPORT_POLICY_LINES = [
+  `Preencha sempre support: turn com exatamente um destes valores: ${SUPPORT_TURNS.map((key) => `${key} (${SUPPORT_TURN_SPEC[key]})`).join('; ')}; e sensitive_topic com o assunto sensível que o contato levantou na última mensagem, entre ${SUPPORT_SENSITIVE_TOPICS.map((key) => `${key} (${SUPPORT_SENSITIVE_TOPIC_SPEC[key].description})`).join('; ')}, ou null. Preencha mesmo quando não pretende chamar uma pessoa: quem decide a transferência é o servidor.`,
+  'Responda somente com o que o contexto da empresa diz. Se a resposta não estiver lá, use turn="no_basis": diga que não tem essa informação por aqui, sem inventar nem supor, e faça uma única pergunta para entender melhor o que o contato precisa; é essa pergunta, e não o handoff, que vale na primeira vez em que faltar base. Se mesmo depois dela continuar sem base, chame uma pessoa (handoff=true).',
+  'Com turn="solution", termine perguntando se isso resolveu. Você tem até duas tentativas de solução sem o contato confirmar; na terceira o servidor chama uma pessoa no seu lugar. Perguntar ou explicar de novo um passo (turn="clarification") não conta como tentativa. conversationContext.playbookProgress.support traz solutionAttempts (tentativas de solução já feitas nesta conversa) e noBasisStreak (respostas seguidas sem base). Com solutionAttempts igual a 2 e o contato dizendo que o problema continua, não tente uma terceira: chame uma pessoa (handoff=true).',
+  'Só use disposition="done_success" quando o próprio contato confirmar que o problema foi resolvido depois de uma resposta sua. Dúvida nova, "mais ou menos" ou silêncio não são confirmação.',
+  'Nunca prometa nem negue reembolso, cancelamento, cobrança, prazo de resolução ou providência jurídica por conta própria: a empresa decide esses casos. Preencha sensitive_topic e, se a empresa os entrega a uma pessoa, o servidor faz a transferência e escreve a mensagem ao contato.',
+];
 
 export type CommercialActionPlanItem = {
   key: string;
@@ -233,6 +253,12 @@ export class AgentDecisionV1Service {
       !validScheduleAppointment(item.schedule_appointment)
     )
       throw new Error('decision_schema_invalid_schedule_appointment');
+    if (
+      item.support !== undefined &&
+      item.support !== null &&
+      !validSupportDecision(item.support)
+    )
+      throw new Error('decision_schema_invalid_support');
   }
 
   assertEvidenceRefs(decision: AgentDecisionV1, allowedRefs: string[]): void {
@@ -251,7 +277,7 @@ export class AgentDecisionV1Service {
 @Injectable()
 export class AgentDecisionPromptBuilder {
   private readonly logger = new Logger(AgentDecisionPromptBuilder.name);
-  readonly version = 'leadflow-prompt-compiler-v19';
+  readonly version = 'leadflow-prompt-compiler-v20';
   /**
    * The fixed instructions alone take 18,000 to 26,000 characters; what is left
    * is the company's registration and the conversation.
@@ -282,6 +308,8 @@ export class AgentDecisionPromptBuilder {
     appointmentRequest?: boolean;
     /** The agent books from the slots below (role, flow and agenda allow). */
     appointmentSchedule?: boolean;
+    /** A Support agent: it reports its turn and the sensitive subject (AG9). */
+    supportSignals?: boolean;
     /** The free slots the server offers, in the company's time zone (AG7). */
     agendaSlots?: AgendaSlotsLayer | null;
     conversationProgress?: unknown;
@@ -394,6 +422,7 @@ export class AgentDecisionPromptBuilder {
             'Se nenhum horário da lista servir, não preencha schedule_appointment: explique que esses são os horários disponíveis e, se o contato insistir em outro, proponha handoff=true com handoff_reason curto. Preencha schedule_appointment uma única vez por conversa.',
           ]
         : []),
+      ...(input.supportSignals ? SUPPORT_POLICY_LINES : []),
       'Com handoff=false ninguém da equipe é avisado: nunca diga que vai confirmar, verificar ou consultar a equipe. Se a informação não existir no contexto, diga que não a tem por aqui e ofereça chamar uma pessoa, ou siga com a próxima pergunta.',
       'Quando companyContext listar as cidades, os bairros ou os convênios que a empresa atende, trate a lista como completa: se o que o contato pediu não estiver nela, diga com clareza que hoje a empresa não atende e cite o que atende, sem encerrar a conversa (disposition continue). Sem a lista, ou se ela for só uma descrição geral (um raio, uma região, "entre outros"), não conclua que não atende.',
       'Nunca invente preço, desconto, horário, disponibilidade, política, garantia, serviço ou link.',
@@ -406,8 +435,8 @@ export class AgentDecisionPromptBuilder {
     const platformLayer = this.layer(
       'platform_policy',
       input.farewellOnClose
-        ? 'platform-system-policy-v27'
-        : 'platform-system-policy-v26',
+        ? 'platform-system-policy-v29'
+        : 'platform-system-policy-v28',
       'trusted',
       platformPolicy,
     );

@@ -123,6 +123,16 @@ import {
   resolveAgentScope,
   type ScopeOutcome,
 } from '../runtime/agent-scope';
+import {
+  applySupportOutcome,
+  readSupportState,
+  recordSupportState,
+  resolveSupportOutcome,
+  supportAudit,
+  supportCountersBefore,
+  type SupportOutcome,
+} from '../runtime/agent-support';
+import { resolveSupportSettings } from '../../leadflow-agents/catalog/agent-support.catalog';
 import { InboxAgentDecisionEntity } from '../entities/inbox-agent-decision.entity';
 import type { InboxAgentDecisionReviewOutcome } from '../entities/inbox-agent-decision.entity';
 import { InboxChannelEntity } from '../entities/inbox-channel.entity';
@@ -770,6 +780,7 @@ export class InboxAgentRuntimeService {
         allowedActions,
         appointmentRequest,
         appointmentSchedule,
+        supportSignals,
       } = resolveDecisionActions(
         agent.type,
         Boolean(stageTransitionCatalog?.capabilities.canProposeStageTransition),
@@ -784,6 +795,18 @@ export class InboxAgentRuntimeService {
         derivatives,
       );
       const messageProjection = projectedEvidence.messages;
+      // The attempts so far, as of the contact's last message: the model is
+      // told them (a Support agent cannot count what it cannot see) and the
+      // server judges the turn against the same numbers.
+      const supportInboundRef =
+        [...messageProjection]
+          .reverse()
+          .find((message) => message.direction === 'inbound')?.evidenceRef ??
+        null;
+      const supportCountersSnapshot = supportCountersBefore(
+        readSupportState(conversation.metadata),
+        supportInboundRef,
+      );
       const transcriptionProjection: Array<Record<string, unknown>> = [
         ...projectedEvidence.transcriptions,
       ];
@@ -856,11 +879,13 @@ export class InboxAgentRuntimeService {
           isAppointmentHandoffMode(businessModeTemplate),
         appointmentRequest,
         appointmentSchedule,
+        supportSignals,
         agendaSlots: appointmentSchedule ? agendaSlots : null,
         conversationProgress: {
           ...(currentProgress ?? {}),
           canonicalFacts,
           scopeRedirects: Object.keys(scopeRedirected),
+          ...(supportSignals ? { support: supportCountersSnapshot } : {}),
         },
         flowState,
         knownFields: knownFlowFieldsFrom(currentProgress, canonicalFacts),
@@ -993,6 +1018,7 @@ export class InboxAgentRuntimeService {
             ),
             appointmentRequest,
             appointmentSchedule,
+            supportSignals,
             systemPolicy: repairReason
               ? `${prompt.systemPolicy}\n${decisionRepairInstruction(
                   repairReason,
@@ -1174,6 +1200,37 @@ export class InboxAgentRuntimeService {
         proposal,
         dispositionOutcome,
         farewell,
+      );
+      // Support only (AG9): the closed list of transfers and the platform's
+      // reply ceilings. A subject the scope redirected, a flagged message and
+      // every other role are left alone.
+      const supportApplies =
+        supportSignals &&
+        scopeOutcome.kind === 'in_scope' &&
+        !scopeForced &&
+        !suppressed;
+      const supportReplies = supportApplies
+        ? await this.supportReplyCounts(conversation, cycle?.startedAt ?? null)
+        : { conversation: 0, contactToday: null };
+      const supportOutcome: SupportOutcome = supportApplies
+        ? resolveSupportOutcome(proposal, {
+            isSupport: true,
+            sensitiveTopics: resolveSupportSettings(
+              configuredProfile.attendance,
+            ).sensitiveTopics,
+            counters: supportCountersSnapshot,
+            agentReplies: supportReplies.conversation,
+            agentRepliesToday: supportReplies.contactToday,
+            contactTexts: messageProjection
+              .filter((message) => message.direction === 'inbound')
+              .map((message) => message.content),
+            disposition: dispositionOutcome,
+          })
+        : { kind: 'none', reason: 'not_support' };
+      proposal = applySupportOutcome(
+        proposal,
+        supportOutcome,
+        farewellLanguageOf(agentProfile),
       );
       const holdsBack = inboundHoldsBack(inboundOutcome);
       const actionPlan = suppressed
@@ -1445,6 +1502,13 @@ export class InboxAgentRuntimeService {
             decisionId,
             inboundRef,
           );
+          lockedConversation.metadata = recordSupportState(
+            lockedConversation.metadata,
+            proposal,
+            supportOutcome,
+            decisionId,
+            inboundRef,
+          );
         }
         const refusalConfirmed = refusalReview === 'confirmed';
         const refusalClosed = refusalConfirmed;
@@ -1598,6 +1662,7 @@ export class InboxAgentRuntimeService {
           proposal,
           classification,
         );
+        const supportAuditRecord = supportAudit(proposal, supportOutcome);
         const decision = await manager
           .getRepository(InboxAgentDecisionEntity)
           .save({
@@ -1632,6 +1697,7 @@ export class InboxAgentRuntimeService {
               ...(dispositionAuditRecord
                 ? { disposition: dispositionAuditRecord }
                 : {}),
+              ...(supportAuditRecord ? { support: supportAuditRecord } : {}),
               ...(scopeRedirectedIntent
                 ? {
                     scope: {
@@ -1799,6 +1865,56 @@ export class InboxAgentRuntimeService {
         `Agenda availability unavailable: ${error instanceof Error ? error.message : 'unknown'}`,
       );
       return null;
+    }
+  }
+
+  /**
+   * What the agent already said in this attendance and to this contact in the
+   * last 24 hours, for the platform's reply ceilings (AG9). A failed send is not
+   * a reply. A read that fails counts as zero: the ceiling is a brake, and it
+   * must never take the conversation down.
+   */
+  private async supportReplyCounts(
+    conversation: InboxConversationEntity,
+    cycleStartedAt: string | null,
+  ): Promise<{ conversation: number; contactToday: number | null }> {
+    const base = () =>
+      this.dataSource
+        .getRepository(InboxMessageEntity)
+        .createQueryBuilder('message')
+        .where(
+          'message.tenant_id = :tenantId AND message.workspace_id = :workspaceId',
+          {
+            tenantId: conversation.tenantId,
+            workspaceId: conversation.workspaceId,
+          },
+        )
+        .andWhere(
+          "message.direction = 'outbound' AND message.sender_type = 'agent' AND message.status <> 'failed'",
+        );
+    try {
+      const inConversation = base().andWhere(
+        'message.conversation_id = :conversationId',
+        { conversationId: conversation.id },
+      );
+      if (cycleStartedAt)
+        inConversation.andWhere('message.occurred_at >= :cycleStartedAt', {
+          cycleStartedAt,
+        });
+      const contactToday = conversation.contactId
+        ? await base()
+            .andWhere('message.contact_id = :contactId', {
+              contactId: conversation.contactId,
+            })
+            .andWhere("message.occurred_at >= now() - interval '24 hours'")
+            .getCount()
+        : null;
+      return { conversation: await inConversation.getCount(), contactToday };
+    } catch (error) {
+      this.logger.warn(
+        `Support reply count unavailable: ${error instanceof Error ? error.message : 'unknown'}`,
+      );
+      return { conversation: 0, contactToday: null };
     }
   }
 

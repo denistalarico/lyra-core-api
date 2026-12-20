@@ -16,6 +16,7 @@ import {
 } from './agent-disposition';
 import { resolveInboundClassification } from './inbound-classification';
 import { resolveDecisionActions } from './agent-decision-inputs';
+import { resolveSupportOutcome } from './agent-support';
 import {
   readScopeRedirects,
   recordScopeRedirect,
@@ -25,9 +26,9 @@ import {
 
 describe('Inbox Agent synthetic golden cases', () => {
   it('versions the required PII-free activation scenarios', () => {
-    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(66);
+    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(72);
     expect(new Set(INBOX_AGENT_GOLDEN_CASES.map((item) => item.id)).size).toBe(
-      66,
+      72,
     );
     expect(
       INBOX_AGENT_GOLDEN_CASES.every(
@@ -244,6 +245,68 @@ describe('Inbox Agent synthetic golden cases', () => {
         ).toBe(followUp);
       // A live close never leaves a farewell or a follow-up behind.
       if (outcome.kind === 'close') expect(outcome.live).toBe(true);
+    },
+  );
+
+  it.each(
+    INBOX_AGENT_GOLDEN_CASES.filter((item) => item.support).map(
+      (item) => [item.id, item] as const,
+    ),
+  )(
+    'runs the support scenario %s against the server rules (AG9)',
+    (_id, scenario) => {
+      const spec = scenario.support!;
+      const disposition = scenario.disposition
+        ? resolveAgentDisposition(
+            {
+              disposition: scenario.disposition.value,
+              handoff: false,
+              confidence: scenario.disposition.confidence ?? 0.9,
+              evidence_refs: ['message:last'],
+              close_reason: null,
+            },
+            {
+              mode: 'live',
+              sells: false,
+              latestInboundRef: 'message:last',
+              latestInboundText: scenario.messages.at(-1) ?? '',
+              previousOutboundAsked:
+                scenario.previousOutbound?.includes('?') ?? false,
+              outOfScopeStreak: 0,
+              refusalReviewPending: false,
+            },
+          )
+        : ({
+            kind: 'none',
+            disposition: 'continue',
+            reason: 'continue',
+          } as const);
+      const outcome = resolveSupportOutcome(
+        {
+          handoff: false,
+          support: {
+            turn: spec.turn,
+            sensitive_topic: spec.sensitiveTopic ?? null,
+          },
+        },
+        {
+          isSupport: true,
+          sensitiveTopics: spec.sensitiveTopics ?? [],
+          counters: {
+            solutionAttempts: spec.state?.solutionAttempts ?? 0,
+            noBasisStreak: spec.state?.noBasisStreak ?? 0,
+          },
+          agentReplies: spec.priorReplies ?? 0,
+          agentRepliesToday: null,
+          contactTexts: scenario.messages,
+          disposition,
+        },
+      );
+      const reached = outcome.kind === 'none' ? 'none' : outcome.kind;
+      expect(reached).toBe(spec.outcome);
+      if (outcome.kind === 'handoff') expect(outcome.cause).toBe(spec.cause);
+      // A transfer is exactly a case that expects a person.
+      expect(outcome.kind === 'handoff').toBe(scenario.expected.handoff);
     },
   );
 

@@ -64,6 +64,47 @@ describe('normalizeAgentAttendance', () => {
     expect(readAgentAttendance({ instructions: 'x'.repeat(1501) })).toBeNull();
   });
 
+  describe('support transfers (AG9)', () => {
+    it('keeps the known sensitive subjects in catalog order and marks the attendance as v2', () => {
+      expect(
+        normalizeAgentAttendance({
+          support: { sensitiveTopics: ['legal', 'refund', 'legal'] },
+        }),
+      ).toEqual({
+        version: 2,
+        support: { sensitiveTopics: ['refund', 'legal'] },
+      });
+    });
+
+    it('keeps an empty list (everything turned off) and drops an empty object', () => {
+      expect(
+        normalizeAgentAttendance({ support: { sensitiveTopics: [] } }),
+      ).toEqual({ version: 2, support: { sensitiveTopics: [] } });
+      expect(normalizeAgentAttendance({ support: {} })).toBeUndefined();
+    });
+
+    it('refuses an unknown subject and a wrong shape', () => {
+      for (const support of [
+        'refund',
+        [],
+        { sensitiveTopics: 'refund' },
+        { sensitiveTopics: ['refund', 'payroll'] },
+      ])
+        expect(() => normalizeAgentAttendance({ support })).toThrow(
+          AgentAttendanceInvalidError,
+        );
+    });
+
+    it('reads a broken stored value as absent instead of throwing', () => {
+      expect(
+        readAgentAttendance({
+          instructions: 'Atenda.',
+          support: { sensitiveTopics: ['payroll'] },
+        }),
+      ).toEqual({ version: 1, instructions: 'Atenda.' });
+    });
+  });
+
   describe('scope ("Fora do meu assunto")', () => {
     it('keeps only known subjects, the two modes and a bounded channel text', () => {
       expect(

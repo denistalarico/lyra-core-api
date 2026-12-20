@@ -1637,6 +1637,129 @@ run('Inbox Runtime PostgreSQL concurrency', () => {
       }
     },
   );
+
+  describe('support transfers and ceilings (AG9)', () => {
+    const supportDecision = (messageId: string) => ({
+      ...validDecision,
+      reply: 'Reinicie o aplicativo e abra o relatório. Isso resolveu?',
+      evidence_refs: [`message:${messageId}`],
+      intent: 'support_request',
+      disposition: 'continue',
+      support: { turn: 'solution', sensitive_topic: null },
+    });
+
+    async function supportBatch(agentReplies: number) {
+      const conversationId = await insertConversation(
+        tenantId,
+        workspaceId,
+        'ai_active',
+      );
+      const channelId = await channelIdForConversation(conversationId);
+      await AgencyDataSource.query(
+        `UPDATE leadflow_agents SET type='support' WHERE tenant_id=$1 AND workspace_id=$2`,
+        [tenantId, workspaceId],
+      );
+      // A reply the agent gave to another conversation must not be counted
+      // against this one, and a failed send is not a reply.
+      for (let index = 0; index < agentReplies; index += 1)
+        await AgencyDataSource.query(
+          `INSERT INTO inbox_messages (tenant_id,workspace_id,conversation_id,direction,sender_type,content,status,occurred_at) VALUES ($1,$2,$3,'outbound','agent',$4,'sent',now()-interval '1 hour'+($5||' seconds')::interval)`,
+          [tenantId, workspaceId, conversationId, `Resposta ${index}`, index],
+        );
+      await AgencyDataSource.query(
+        `INSERT INTO inbox_messages (tenant_id,workspace_id,conversation_id,direction,sender_type,content,status,occurred_at) VALUES ($1,$2,$3,'outbound','agent','Falhou','failed',now()-interval '30 minutes')`,
+        [tenantId, workspaceId, conversationId],
+      );
+      const messageId = randomUUID();
+      await AgencyDataSource.query(
+        `INSERT INTO inbox_messages (id,tenant_id,workspace_id,conversation_id,direction,sender_type,content,status,occurred_at) VALUES ($1,$2,$3,$4,'inbound','contact','Ainda não abre o relatório','received',now())`,
+        [messageId, tenantId, workspaceId, conversationId],
+      );
+      const batchId = randomUUID();
+      await AgencyDataSource.query(
+        `INSERT INTO inbox_processing_batches (id,tenant_id,workspace_id,conversation_id,channel_id,status,due_at) VALUES ($1,$2,$3,$4,$5,'pending',now()-interval '1 second')`,
+        [batchId, tenantId, workspaceId, conversationId, channelId],
+      );
+      const decide = jest.fn().mockResolvedValue({
+        decision: supportDecision(messageId),
+        provider: 'fake',
+        model: 'fake',
+        usage: {},
+        latencyMs: 1,
+      });
+      const runtime = new InboxAgentRuntimeService(
+        AgencyDataSource,
+        {} as never,
+        { supportsMultimodal: () => true, decide } as never,
+        {
+          maxImagesPerRun: 3,
+          autoReplyEnabled: false,
+          autoCrmEnabled: false,
+        } as never,
+        new AgentDecisionPromptBuilder(),
+        new AgentDecisionV1Service(),
+        new BusinessModeActionPlanner(AgencyDataSource),
+      );
+      await runtime.claimAndProcess('support-worker');
+      const [decision] = await AgencyDataSource.query<
+        Array<{
+          proposal: { reply: string; handoff: boolean; handoff_reason: string };
+          policy_result: { support?: Record<string, unknown> };
+        }>
+      >(
+        `SELECT proposal,policy_result FROM inbox_agent_decisions WHERE batch_id=$1`,
+        [batchId],
+      );
+      const [conversation] = await AgencyDataSource.query<
+        Array<{ metadata: Record<string, any> }>
+      >(`SELECT metadata FROM inbox_conversations WHERE id=$1`, [
+        conversationId,
+      ]);
+      return { decide, decision, conversation };
+    }
+
+    it('counts the first solution attempt and keeps the model’s answer', async () => {
+      const { decide, decision, conversation } = await supportBatch(2);
+      expect(decide).toHaveBeenCalledWith(
+        expect.objectContaining({ supportSignals: true }),
+      );
+      expect(decision.proposal.handoff).toBe(false);
+      expect(decision.proposal.reply).toMatch(/Isso resolveu/);
+      expect(decision.policy_result.support).toMatchObject({
+        turn: 'solution',
+        outcome: 'none',
+      });
+      expect(conversation.metadata.leadflowSupport).toMatchObject({
+        solutionAttempts: 1,
+        noBasisStreak: 0,
+        lastTurn: 'solution',
+      });
+    });
+
+    it('offers a person at the reply ceiling, counting only this attendance’s sent replies', async () => {
+      // 12 sent replies; the failed send in the fixture would be the 13th.
+      const { decision, conversation } = await supportBatch(12);
+      expect(decision.proposal).toMatchObject({
+        handoff: true,
+        handoff_reason: 'support:reply_limit',
+      });
+      expect(decision.proposal.reply).not.toMatch(/Isso resolveu/);
+      expect(decision.policy_result.support).toMatchObject({
+        outcome: 'handoff',
+        cause: 'reply_limit',
+      });
+      // A transfer leaves the counters as they were.
+      expect(conversation.metadata.leadflowSupport).toMatchObject({
+        solutionAttempts: 0,
+        lastTurn: null,
+      });
+    });
+
+    it('does not offer a person one reply before the ceiling', async () => {
+      const { decision } = await supportBatch(11);
+      expect(decision.proposal.handoff).toBe(false);
+    });
+  });
 });
 
 function makeGovernedCrmWorker() {

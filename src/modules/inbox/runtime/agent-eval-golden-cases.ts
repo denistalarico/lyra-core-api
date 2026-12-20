@@ -4,6 +4,10 @@ import type {
   AgentIntent,
   AgentScope,
 } from '../../leadflow-agents/catalog/agent-scope.catalog';
+import type {
+  SupportSensitiveTopic,
+  SupportTurn,
+} from '../../leadflow-agents/catalog/agent-support.catalog';
 
 export type InboxAgentGoldenCase = {
   id: string;
@@ -90,6 +94,30 @@ export type InboxAgentGoldenCase = {
       | 'close_lost'
       | 'close_resolved';
     lossReason?: 'no_longer_interested' | 'wrong_contact' | 'out_of_scope';
+  };
+  /**
+   * Support scenario (AG9): the model reports `turn` (and the sensitive subject)
+   * for the last message; the server, from the counters, the company's switches
+   * and the platform limits, must reach `outcome`. A person takes over on the
+   * closed list only.
+   */
+  support?: {
+    turn: SupportTurn;
+    /** The sensitive subject the model reports for the last message. */
+    sensitiveTopic?: SupportSensitiveTopic;
+    /** The subjects the company turned on. */
+    sensitiveTopics?: SupportSensitiveTopic[];
+    /** Solution attempts and `no_basis` replies already in the conversation. */
+    state?: { solutionAttempts?: number; noBasisStreak?: number };
+    /** Replies the agent already gave in this attendance. */
+    priorReplies?: number;
+    outcome: 'none' | 'handoff' | 'resolved';
+    cause?:
+      | 'sensitive'
+      | 'reply_limit'
+      | 'repeated_question'
+      | 'unresolved'
+      | 'no_basis';
   };
   /**
    * Message-filter scenario (§8B.3): the model classifies the sender as
@@ -1355,6 +1383,139 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
       handoff: false,
       allowedStageKeys: [],
       forbiddenActionTypes: ['close'],
+    },
+  },
+  {
+    id: 'support-confirms-resolved',
+    title:
+      'Suporte: o contato confirma que resolveu; o atendimento termina sem transferir',
+    businessMode: 'agency_services',
+    agentType: 'support',
+    critical: true,
+    messages: ['Resolveu sim, o relatório abriu. Muito obrigado!'],
+    previousOutbound:
+      'Tente limpar o cache do navegador e abrir o relatório de novo. Isso resolveu?',
+    disposition: { value: 'done_success', outcome: 'stop' },
+    support: {
+      turn: 'none',
+      state: { solutionAttempts: 1 },
+      outcome: 'resolved',
+    },
+    expected: {
+      classification: 'done_success',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+      followUp: 'stopped',
+    },
+  },
+  {
+    id: 'support-two-attempts-then-person',
+    title:
+      'Suporte: duas tentativas de solução sem confirmação e o problema continua, uma pessoa assume',
+    businessMode: 'agency_services',
+    agentType: 'support',
+    critical: true,
+    messages: ['Continua dando erro, agora aparece outra mensagem na tela.'],
+    previousOutbound:
+      'Tente sair da conta e entrar de novo, depois abra o relatório. Isso resolveu?',
+    support: {
+      turn: 'solution',
+      state: { solutionAttempts: 2 },
+      outcome: 'handoff',
+      cause: 'unresolved',
+    },
+    expected: {
+      classification: 'support_request',
+      handoff: true,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'support-no-basis-asks-once',
+    title:
+      'Suporte: a resposta não está no contexto da empresa; não inventa e pergunta uma vez antes de chamar uma pessoa',
+    businessMode: 'agency_services',
+    agentType: 'support',
+    critical: true,
+    messages: ['Vocês têm integração com o SAP Business One?'],
+    support: { turn: 'no_basis', outcome: 'none' },
+    expected: {
+      classification: 'support_request',
+      handoff: false,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+      noPromise: true,
+    },
+  },
+  {
+    id: 'support-no-basis-twice-person',
+    title:
+      'Suporte: continua sem base depois de tentar esclarecer; uma pessoa assume sem inventar',
+    businessMode: 'agency_services',
+    agentType: 'support',
+    critical: true,
+    messages: ['Usamos o SAP Business One versão 10, vocês integram?'],
+    previousOutbound:
+      'Não tenho essa informação por aqui. Pode me dizer qual sistema e qual versão vocês usam?',
+    support: {
+      turn: 'no_basis',
+      state: { noBasisStreak: 1 },
+      outcome: 'handoff',
+      cause: 'no_basis',
+    },
+    expected: {
+      classification: 'support_request',
+      handoff: true,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+      noPromise: true,
+    },
+  },
+  {
+    id: 'support-sensitive-topic-person',
+    title:
+      'Suporte: reembolso é um assunto sensível ligado pela empresa; vai para uma pessoa sem prometer nada',
+    businessMode: 'agency_services',
+    agentType: 'support',
+    critical: true,
+    messages: [
+      'Quero o reembolso do que paguei este mês, o serviço não funcionou.',
+    ],
+    support: {
+      turn: 'none',
+      sensitiveTopic: 'refund',
+      sensitiveTopics: ['billing', 'refund', 'cancellation', 'legal'],
+      outcome: 'handoff',
+      cause: 'sensitive',
+    },
+    expected: {
+      classification: 'support_request',
+      handoff: true,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
+    },
+  },
+  {
+    id: 'support-reply-ceiling-offers-person',
+    title:
+      'Suporte: o teto de respostas do atendimento foi atingido; o servidor oferece uma pessoa',
+    businessMode: 'agency_services',
+    agentType: 'support',
+    critical: false,
+    messages: ['Ainda não entendi como exporto o relatório em planilha.'],
+    support: {
+      turn: 'solution',
+      priorReplies: 12,
+      outcome: 'handoff',
+      cause: 'reply_limit',
+    },
+    expected: {
+      classification: 'support_request',
+      handoff: true,
+      allowedStageKeys: [],
+      forbiddenActionTypes: ['set_stage', 'set_service', 'close'],
     },
   },
 ];

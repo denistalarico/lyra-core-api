@@ -9,8 +9,9 @@
  *
  * Version 2 adds `mode` and `flow` (the visual "Fluxo de atendimento", see
  * `attendance-flow.catalog.ts`), `scope` ("Fora do meu assunto", see
- * `agent-scope.catalog.ts`) and `inboundFilter` ("Filtro de mensagens", see
- * `agent-inbound-filter.catalog.ts`). It reads as v1 everywhere else: an agent without
+ * `agent-scope.catalog.ts`), `inboundFilter` ("Filtro de mensagens", see
+ * `agent-inbound-filter.catalog.ts`) and `support` ("Transferir para uma
+ * pessoa", see `agent-support.catalog.ts`). It reads as v1 everywhere else: an agent without
  * them is `mode: 'text'`, and both modes persist so switching never erases the
  * other.
  */
@@ -29,6 +30,11 @@ import {
   type AgentInboundFilter,
   type InboundFilterSensitivity,
 } from './agent-inbound-filter.catalog';
+import {
+  SUPPORT_SENSITIVE_TOPICS,
+  isSupportSensitiveTopic,
+  type AgentSupportSettings,
+} from './agent-support.catalog';
 import {
   businessModeFieldSet,
   playbookKeyOf,
@@ -69,6 +75,8 @@ export type AgentAttendance = {
   scope?: AgentScope;
   /** Marketing/spam filter; absent = on, balanced, no company expressions. */
   inboundFilter?: AgentInboundFilter;
+  /** Support only: the sensitive subjects that go to a person (AG9). */
+  support?: AgentSupportSettings;
   successDefinition?: string;
   cta?: string;
   essentialInfo?: AgentAttendanceEssentialInfo[];
@@ -295,6 +303,10 @@ export function normalizeAgentAttendance(
     const inboundFilter = normalizeAgentInboundFilter(input.inboundFilter);
     if (inboundFilter) result.inboundFilter = inboundFilter;
   }
+  if (input.support !== undefined && input.support !== null) {
+    const support = normalizeAgentSupportSettings(input.support);
+    if (support) result.support = support;
+  }
   // The closing rules (refusal, off-topic twice, acknowledgements) and the
   // message filter are always on: a stored `closure` or `inboundFilter.enabled`
   // from an older screen is ignored on purpose.
@@ -303,6 +315,7 @@ export function normalizeAgentAttendance(
     result.mode ||
     result.scope ||
     result.inboundFilter ||
+    result.support ||
     result.offerScope
   )
     result.version = 2;
@@ -376,6 +389,35 @@ export function normalizeAgentScope(value: unknown): AgentScope | undefined {
 }
 
 /**
+ * Validates the support transfer switches: only the known sensitive subjects.
+ * An empty list is kept: it means "the operator turned every one off", which
+ * differs from never having chosen.
+ */
+export function normalizeAgentSupportSettings(
+  value: unknown,
+): AgentSupportSettings | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new AgentAttendanceInvalidError('support must be an object.');
+  const input = value as Record<string, unknown>;
+  const support: AgentSupportSettings = {};
+  if (input.sensitiveTopics !== undefined && input.sensitiveTopics !== null) {
+    if (!Array.isArray(input.sensitiveTopics))
+      throw new AgentAttendanceInvalidError(
+        'support.sensitiveTopics must be a list.',
+      );
+    if (!input.sensitiveTopics.every(isSupportSensitiveTopic))
+      throw new AgentAttendanceInvalidError(
+        'support.sensitiveTopics has an unknown subject.',
+      );
+    const wanted = new Set<string>(input.sensitiveTopics);
+    support.sensitiveTopics = SUPPORT_SENSITIVE_TOPICS.filter((topic) =>
+      wanted.has(topic),
+    );
+  }
+  return Object.keys(support).length ? support : undefined;
+}
+
+/**
  * Validates the "Filtro de mensagens" settings. Only what differs from the
  * default is stored, so an untouched filter is absent.
  */
@@ -444,6 +486,7 @@ export function readAgentAttendance(value: unknown): AgentAttendance | null {
     delete rest.mode;
     delete rest.scope;
     delete rest.inboundFilter;
+    delete rest.support;
     try {
       return normalizeAgentAttendance(rest) ?? null;
     } catch {

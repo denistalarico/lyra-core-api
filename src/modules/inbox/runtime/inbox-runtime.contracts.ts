@@ -1,6 +1,10 @@
 import type { AgentDisposition } from '../../leadflow-agents/catalog/agent-disposition.catalog';
 import type { InboundKind } from '../../leadflow-agents/catalog/agent-inbound-filter.catalog';
 import type { AgentIntent } from '../../leadflow-agents/catalog/agent-scope.catalog';
+import type {
+  SupportSensitiveTopic,
+  SupportTurn,
+} from '../../leadflow-agents/catalog/agent-support.catalog';
 
 export type InboxProviderUsage = {
   inputTokens?: number;
@@ -106,6 +110,16 @@ export type AgentScheduleAppointment = {
   subject: string | null;
 };
 
+/**
+ * What a Support reply is and the sensitive subject the contact raised (AG9).
+ * The model only reports; when a person takes over is the server's
+ * (`agent-support.ts`).
+ */
+export type AgentSupportSignal = {
+  turn: SupportTurn;
+  sensitive_topic: SupportSensitiveTopic | null;
+};
+
 export type AgentDecisionV1 = {
   schema_version: 1;
   reply: string | null;
@@ -192,6 +206,12 @@ export type AgentDecisionV1 = {
    * the server's. Absent on older decisions.
    */
   schedule_appointment?: AgentScheduleAppointment | null;
+  /**
+   * Support only (AG9): what this reply is (solution, clarification, no basis)
+   * and the sensitive subject raised, if any. The server counts attempts and
+   * applies the transfers; null for every other role and on older decisions.
+   */
+  support?: AgentSupportSignal | null;
   proposed_actions: Array<{
     type:
       | 'set_stage'
@@ -241,6 +261,8 @@ export type AgentDecisionInput = {
   appointmentRequest?: boolean;
   /** Opens `schedule_appointment`: the agent books from the offered slots. */
   appointmentSchedule?: boolean;
+  /** Opens `support`: a Support agent reports its turn and the sensitive subject. */
+  supportSignals?: boolean;
   systemPolicy: string;
   untrustedData: string;
   promptVersion: string;

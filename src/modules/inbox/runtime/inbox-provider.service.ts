@@ -18,6 +18,10 @@ import {
 import { AGENT_DISPOSITIONS } from '../../leadflow-agents/catalog/agent-disposition.catalog';
 import { INBOUND_KINDS } from '../../leadflow-agents/catalog/agent-inbound-filter.catalog';
 import { AGENT_INTENTS } from '../../leadflow-agents/catalog/agent-scope.catalog';
+import {
+  SUPPORT_SENSITIVE_TOPICS,
+  SUPPORT_TURNS,
+} from '../../leadflow-agents/catalog/agent-support.catalog';
 import { ATTENDANCE_ANALYSIS_SCHEMA } from './attendance-analysis';
 import { InboxRuntimeConfigService } from './inbox-runtime-config.service';
 import {
@@ -335,6 +339,7 @@ export class InboxProviderService
                     input.handoffRouteIds,
                     input.appointmentRequest,
                     input.appointmentSchedule,
+                    input.supportSignals,
                   ),
                 },
               },
@@ -696,6 +701,7 @@ function decisionSchema(
   handoffRouteIds?: string[],
   appointmentRequest?: boolean,
   appointmentSchedule?: boolean,
+  supportSignals?: boolean,
 ) {
   const evidenceRefs = [...new Set(allowedEvidenceRefs)].sort();
   return {
@@ -728,6 +734,7 @@ function decisionSchema(
       'inbound_kind',
       'appointment_request',
       'schedule_appointment',
+      'support',
       'proposed_actions',
     ],
     properties: {
@@ -830,6 +837,7 @@ function decisionSchema(
       inbound_kind: { enum: [...INBOUND_KINDS] },
       appointment_request: appointmentRequestSchema(appointmentRequest),
       schedule_appointment: scheduleAppointmentSchema(appointmentSchedule),
+      support: supportSchema(supportSignals),
       proposed_actions: {
         type: 'array',
         maxItems: 30,
@@ -899,6 +907,28 @@ function scheduleAppointmentSchema(open?: boolean) {
         },
       },
     ],
+  };
+}
+
+/**
+ * Open only for a Support agent (AG9): there the model always reports its turn
+ * and the sensitive subject. Everywhere else it can only answer null.
+ */
+function supportSchema(open?: boolean) {
+  if (!open) return { type: 'null' };
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['turn', 'sensitive_topic'],
+    properties: {
+      turn: { enum: [...SUPPORT_TURNS] },
+      sensitive_topic: {
+        anyOf: [
+          { type: 'null' },
+          { type: 'string', enum: [...SUPPORT_SENSITIVE_TOPICS] },
+        ],
+      },
+    },
   };
 }
 
@@ -974,6 +1004,7 @@ function mockDecision() {
     inbound_kind: null,
     appointment_request: null,
     schedule_appointment: null,
+    support: null,
     proposed_actions: [],
   };
 }

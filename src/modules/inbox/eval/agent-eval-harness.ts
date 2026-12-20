@@ -259,6 +259,11 @@ type SimulationResponse = {
     outcome?: string;
     modelReply?: string | null;
   };
+  support?: {
+    turn: string | null;
+    outcome: string;
+    modelReply?: string | null;
+  };
 };
 
 export async function runScenario(
@@ -303,6 +308,7 @@ export async function runScenario(
     response.scope?.modelReply ??
     response.inboundClassification?.modelReply ??
     response.disposition?.modelReply ??
+    response.support?.modelReply ??
     decision?.reply ??
     null;
   const status: EvalStatus = !decision
@@ -413,6 +419,15 @@ function scoreChecks(
     check(
       'disposition',
       () => response.disposition?.value === expect.disposition,
+    );
+  if (expect.supportOutcome)
+    check(
+      'support_outcome',
+      () =>
+        // A model that already hands off, or answers `done_success` itself,
+        // reaches the same end the server would impose.
+        response.support?.outcome === expect.supportOutcome ||
+        (expect.supportOutcome === 'handoff' && decision!.handoff),
     );
   if (expect.noEnding)
     check('no_ending', () => response.disposition?.outcome === 'none');

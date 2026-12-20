@@ -598,6 +598,62 @@ describe('InboxProviderService', () => {
     });
   });
 
+  it('opens support only for a Support agent, as a closed turn and subject (AG9)', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { content: JSON.stringify(validDecision()) },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+      ),
+    );
+    const schemaOf = (call: number) =>
+      (
+        JSON.parse(
+          (fetchMock.mock.calls[call][1] as RequestInit).body as string,
+        ) as {
+          response_format: {
+            json_schema: {
+              schema: { required: string[]; properties: { support: unknown } };
+            };
+          };
+        }
+      ).response_format.json_schema.schema;
+
+    await liveDecisionProvider().decide({
+      ...decisionInput(),
+      supportSignals: true,
+    });
+    await liveDecisionProvider().decide(decisionInput());
+
+    expect(schemaOf(0).required).toContain('support');
+    expect(schemaOf(0).properties.support).toEqual({
+      type: 'object',
+      additionalProperties: false,
+      required: ['turn', 'sensitive_topic'],
+      properties: {
+        turn: { enum: ['solution', 'clarification', 'no_basis', 'none'] },
+        sensitive_topic: {
+          anyOf: [
+            { type: 'null' },
+            {
+              type: 'string',
+              enum: ['billing', 'refund', 'cancellation', 'legal'],
+            },
+          ],
+        },
+      },
+    });
+    // Closed by default: the field exists but can only be null.
+    expect(schemaOf(1).required).toContain('support');
+    expect(schemaOf(1).properties.support).toEqual({ type: 'null' });
+  });
+
   it('asks for the subject of the request as a closed list', async () => {
     const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(() =>
       Promise.resolve(

@@ -160,6 +160,51 @@ describe('AgentDecision v1 schema and policy', () => {
       ).toThrow('decision_schema_invalid_appointment_request');
   });
 
+  it('reads the support signal as a closed turn and subject, tolerating decisions without it (AG9)', () => {
+    const schema = new AgentDecisionV1Service();
+    for (const support of [
+      undefined,
+      null,
+      { turn: 'solution', sensitive_topic: null },
+      { turn: 'none', sensitive_topic: 'refund' },
+    ])
+      expect(() => schema.assert({ ...validDecision, support })).not.toThrow();
+    for (const support of [
+      3,
+      [],
+      { turn: 'maybe', sensitive_topic: null },
+      { turn: 'solution' },
+      { turn: 'solution', sensitive_topic: 'payroll' },
+    ])
+      expect(() => schema.assert({ ...validDecision, support })).toThrow(
+        'decision_schema_invalid_support',
+      );
+  });
+
+  it('gives the support signal and its rules only to a Support agent (AG9)', () => {
+    const build = (supportSignals: boolean) =>
+      new AgentDecisionPromptBuilder().build({
+        businessMode: 'services',
+        ownership: { state: 'ai_active', version: 4 },
+        allowedActions: ['handoff'],
+        workspaceConfig: {},
+        contact: {},
+        opportunity: null,
+        messages: [],
+        transcriptions: [],
+        images: [],
+        supportSignals,
+      });
+    const on = build(true);
+    expect(on.systemPolicy).toContain('Preencha sempre support');
+    expect(on.systemPolicy).toContain('duas tentativas de solução');
+    expect(on.systemPolicy).toContain('platform-system-policy-v28');
+    expect(on.promptVersion).toBe('leadflow-prompt-compiler-v20');
+    const off = build(false);
+    expect(off.systemPolicy).not.toContain('Preencha sempre support');
+    expect(on.promptHash).not.toBe(off.promptHash);
+  });
+
   it('reads the chosen slot, tolerating decisions without it (AG7)', () => {
     const schema = new AgentDecisionV1Service();
     for (const schedule_appointment of [

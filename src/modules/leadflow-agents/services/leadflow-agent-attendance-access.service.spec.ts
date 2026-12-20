@@ -201,6 +201,54 @@ describe('company attendance access', () => {
   });
 });
 
+describe('support settings preservation (AG9)', () => {
+  const preserve = (
+    service: unknown,
+    agent: object,
+    previous: unknown,
+    input: unknown,
+  ) =>
+    (
+      service as {
+        preserveAttendanceFlow: (a: object, p: unknown, i: unknown) => void;
+      }
+    ).preserveAttendanceFlow(agent, previous, input);
+
+  it('keeps the sensitive subjects when a screen that does not know them saves', () => {
+    const { service } = fixture();
+    const previous = {
+      version: 2,
+      support: { sensitiveTopics: ['refund'] },
+    };
+    const agent = {
+      behaviorConfig: { attendance: { version: 1, instructions: 'Nova.' } },
+    };
+    preserve(service, agent, previous, { instructions: 'Nova.' });
+    expect(agent.behaviorConfig.attendance).toMatchObject({
+      instructions: 'Nova.',
+      support: { sensitiveTopics: ['refund'] },
+    });
+  });
+
+  it('lets the screen that sends them change or clear the list', () => {
+    const { service } = fixture();
+    const agent = {
+      behaviorConfig: {
+        attendance: { version: 2, support: { sensitiveTopics: [] } },
+      },
+    };
+    preserve(
+      service,
+      agent,
+      { version: 2, support: { sensitiveTopics: ['refund'] } },
+      { support: { sensitiveTopics: [] } },
+    );
+    expect(agent.behaviorConfig.attendance).toMatchObject({
+      support: { sensitiveTopics: [] },
+    });
+  });
+});
+
 describe('new agent flow materialization', () => {
   it.each([false, true])(
     'provisions Reception with an active checklist (custom Business Mode: %s)',
@@ -243,6 +291,38 @@ describe('new agent flow materialization', () => {
       instructions: 'Seja breve.',
       flow: { origin: 'checklist', entryNodeId: 'greet' },
     });
+  });
+
+  it('turns the sensitive support subjects on for a new Support agent only (AG9)', () => {
+    const { service } = fixture();
+    const support = {
+      type: LeadFlowAgentType.Support,
+      behaviorConfig: {},
+    };
+    expect(materialize(service, support, 'agency_services')).toBe(true);
+    expect(support.behaviorConfig).toMatchObject({
+      attendance: {
+        mode: 'flow',
+        support: {
+          sensitiveTopics: ['billing', 'refund', 'cancellation', 'legal'],
+        },
+      },
+    });
+    // What the operator already chose is never overwritten.
+    const chosen = {
+      type: LeadFlowAgentType.Support,
+      behaviorConfig: {
+        attendance: { support: { sensitiveTopics: ['legal'] } },
+      },
+    };
+    expect(materialize(service, chosen, 'agency_services')).toBe(true);
+    expect(chosen.behaviorConfig.attendance).toMatchObject({
+      support: { sensitiveTopics: ['legal'] },
+    });
+    // Another role gets no support settings.
+    const sales = { type: LeadFlowAgentType.Sales, behaviorConfig: {} };
+    expect(materialize(service, sales, 'agency_services')).toBe(true);
+    expect(sales.behaviorConfig).not.toHaveProperty('attendance.support');
   });
 
   it('works for an agent with an empty behavior config', () => {

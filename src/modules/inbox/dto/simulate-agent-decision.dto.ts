@@ -73,6 +73,24 @@ export class SimulatedFlowStateDto {
   knownValues?: Record<string, string>;
 }
 
+/**
+ * Where a simulated Support conversation stands (AG9): the previous response's
+ * `support.state`. The simulation stores nothing, so the counters travel here.
+ */
+export class SimulatedSupportStateDto {
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(9)
+  solutionAttempts?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(9)
+  noBasisStreak?: number;
+}
+
 /** A made-up past purchase of the simulated contact. */
 export class SimulatedHistoryDto {
   @IsOptional()
@@ -138,6 +156,15 @@ export class SimulateAgentDecisionDto {
   @Min(0)
   @Max(5)
   outOfScopeStreak?: number;
+
+  /**
+   * Support counters of the simulated conversation (the previous response's
+   * `support.state`): solution attempts so far and `no_basis` replies in a row.
+   */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SimulatedSupportStateDto)
+  supportState?: SimulatedSupportStateDto;
 
   /**
    * Previews what the agent would do under another close mode (§8A.3); without

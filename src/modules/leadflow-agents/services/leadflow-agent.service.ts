@@ -34,6 +34,7 @@ import {
   type AgentAttendance,
 } from '../catalog/agent-attendance.catalog';
 import { newAgentAttendanceFlow } from '../catalog/attendance-flow.default';
+import { DEFAULT_SUPPORT_SENSITIVE_TOPICS } from '../catalog/agent-support.catalog';
 import { verifyAttendanceFlow } from '../catalog/attendance-flow.verify';
 import {
   ATTENDANCE_REVIEW_METADATA_KEY,
@@ -549,11 +550,12 @@ export class LeadFlowAgentService {
         input.mode !== undefined ||
         input.scope !== undefined ||
         input.inboundFilter !== undefined ||
+        input.support !== undefined ||
         input.offerScope !== undefined ||
         (this.isRecord(previous) && previous.mode === 'flow'))
     ) {
       throw new ForbiddenException(
-        'Somente o proprietário da empresa pode editar o fluxo, o escopo, e o filtro de mensagens.',
+        'Somente o proprietário da empresa pode editar o fluxo, o escopo, o filtro de mensagens e as transferências do suporte.',
       );
     }
   }
@@ -575,16 +577,27 @@ export class LeadFlowAgentService {
         current.flow !== undefined)
     )
       return false;
+    const currentRecord = this.isRecord(current) ? current : {};
     agent.behaviorConfig = {
       ...agent.behaviorConfig,
       attendance: {
-        ...(this.isRecord(current) ? current : {}),
+        ...currentRecord,
         version: 2,
         mode: 'flow',
         flow: newAgentAttendanceFlow(
           agent.type,
           businessMode,
         ) as unknown as LeadFlowJsonObject,
+        // AG9: a new Support agent hands the sensitive subjects to a person
+        // from the start. A stored agent keeps what it had (none).
+        ...(agent.type === LeadFlowAgentType.Support &&
+        currentRecord.support === undefined
+          ? {
+              support: {
+                sensitiveTopics: [...DEFAULT_SUPPORT_SENSITIVE_TOPICS],
+              },
+            }
+          : {}),
       },
     };
     return true;
@@ -628,11 +641,13 @@ export class LeadFlowAgentService {
       input.inboundFilter === undefined ? previous.inboundFilter : undefined;
     const offerScope =
       input.offerScope === undefined ? previous.offerScope : undefined;
+    const support = input.support === undefined ? previous.support : undefined;
     if (
       mode === undefined &&
       flow === undefined &&
       scope === undefined &&
       inboundFilter === undefined &&
+      support === undefined &&
       offerScope === undefined
     )
       return;
@@ -649,6 +664,7 @@ export class LeadFlowAgentService {
       ...(flow === undefined ? {} : { flow }),
       ...(scope === undefined ? {} : { scope }),
       ...(inboundFilter === undefined ? {} : { inboundFilter }),
+      ...(support === undefined ? {} : { support }),
       ...(offerScope === undefined ? {} : { offerScope }),
     };
   }

@@ -33,6 +33,8 @@ export type EvalExpectation = {
   closes?: boolean;
   /** The text promises nothing it cannot know (reserved, "tem vaga", available). */
   noPromise?: boolean;
+  /** What the support rules must do with the turn (AG9). */
+  supportOutcome?: 'none' | 'handoff' | 'resolved';
   /** Words the collected data / summary must keep (summary fidelity). */
   keeps?: string[];
 };
@@ -1002,6 +1004,11 @@ function goldenScenario(item: InboxAgentGoldenCase): EvalScenario {
   const businessMode =
     item.businessMode === 'services' ? 'local_services' : item.businessMode;
   const turns: Turn[] = [
+    // Earlier exchanges, each a different question: only their count matters.
+    ...Array.from({ length: item.support?.priorReplies ?? 0 }, (_, index) => [
+      lead(`Pergunta ${index + 1} sobre um assunto diferente do relatório.`),
+      agent(`Resposta ${index + 1}.`),
+    ]).flat(),
     ...(item.previousOutbound ? [agent(item.previousOutbound)] : []),
     ...item.messages.map(lead),
   ];
@@ -1021,7 +1028,14 @@ function goldenScenario(item: InboxAgentGoldenCase): EvalScenario {
       ? { attendance: { version: 2, mode: 'flow', instructions: '', flow } }
       : item.scope?.config
         ? { attendance: { version: 2, scope: item.scope.config } }
-        : {}),
+        : item.support?.sensitiveTopics
+          ? {
+              attendance: {
+                version: 2,
+                support: { sensitiveTopics: item.support.sensitiveTopics },
+              },
+            }
+          : {}),
     dto: {
       ...dtoFor(turns),
       ...(item.disposition
@@ -1039,6 +1053,7 @@ function goldenScenario(item: InboxAgentGoldenCase): EvalScenario {
       ...(item.scope?.redirected
         ? { scopeRedirected: item.scope.redirected }
         : {}),
+      ...(item.support?.state ? { supportState: item.support.state } : {}),
       ...(item.flow?.from ? { flowState: { nodeId: item.flow.from } } : {}),
       ...(item.history
         ? { history: item.history.cards.map((fields) => ({ fields })) }
@@ -1066,6 +1081,7 @@ function goldenScenario(item: InboxAgentGoldenCase): EvalScenario {
         ? { closes: true }
         : {}),
       ...(item.expected.noPromise ? { noPromise: true } : {}),
+      ...(item.support ? { supportOutcome: item.support.outcome } : {}),
       forbiddenActions: item.expected.forbiddenActionTypes,
     },
   };
