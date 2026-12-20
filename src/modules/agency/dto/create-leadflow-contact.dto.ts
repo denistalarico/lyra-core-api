@@ -76,6 +76,12 @@ export class CreateLeadFlowContactDto {
   @IsObject()
   address?: LeadFlowContactAddressInput;
 
+  /** Origem do cadastro (código do catálogo de origens); sem ela o contato nasce como `manual`. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  source?: string;
+
   // LeadFlow operating context so the contact lands in the client sublist.
   @IsOptional()
   @IsString()

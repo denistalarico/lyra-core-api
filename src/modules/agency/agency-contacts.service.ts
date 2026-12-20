@@ -997,6 +997,9 @@ export class AgencyContactsService {
       throw new NotFoundException('Contact not found.');
     if (company) dto = { ...dto, clientId: company.agencyClientId };
 
+    const source = this.optionalString(dto.source) ?? 'manual';
+    if (source !== 'manual') await this.ensureValidContactSource(ctx, source);
+
     const candidate = this.contactsRepo.create({
       tenantId: ctx.tenantId,
       workspaceId,
@@ -1004,7 +1007,7 @@ export class AgencyContactsService {
       displayName: dto.displayName.trim(),
       documentType: this.optionalString(dto.documentType),
       documentNumber: this.optionalString(dto.documentNumber),
-      source: 'manual',
+      source,
       businessMode: 'agency_service',
       lifecycleStage: 'lead',
       lifecycleStages: ['lead'],
