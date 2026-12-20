@@ -14,6 +14,10 @@ import {
   verifyAttendanceFlow,
   type FlowPath,
 } from '../../leadflow-agents/catalog/attendance-flow.verify';
+import {
+  registeredOffers,
+  scopeCompanyContext,
+} from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import type { AttendanceFlow } from '../../leadflow-agents/catalog/attendance-flow.catalog';
 import { flowNodeById } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { LeadFlowAgentService } from '../../leadflow-agents/services/leadflow-agent.service';
@@ -265,7 +269,14 @@ export class InboxFlowTestService {
     };
     this.remember(run, owner);
     this.activeRuns.set(owner, run.id);
-    void this.execute(ctx, run, subject.flow, paths, subject.businessMode)
+    void this.execute(
+      ctx,
+      run,
+      subject.flow,
+      paths,
+      subject.businessMode,
+      subject.offers,
+    )
       .catch(() => {
         run.limited = true;
       })
@@ -387,6 +398,13 @@ export class InboxFlowTestService {
       contract,
       flow: attendance?.flow ?? null,
       mode: attendance?.mode ?? 'text',
+      // What the agent can be told to pick from (the contact answers with one).
+      offers: registeredOffers(
+        scopeCompanyContext(
+          settings?.companyContextPublished ?? {},
+          attendance,
+        ),
+      ),
       businessMode: settings?.businessModeKey ?? agent.businessModeKey ?? null,
     };
   }
@@ -427,6 +445,7 @@ export class InboxFlowTestService {
     flow: AttendanceFlow,
     paths: FlowPath[],
     businessMode: string | null,
+    offers: string[],
   ) {
     const queue = paths.map((path, index) => ({ path, index }));
     const worker = async () => {
@@ -438,6 +457,7 @@ export class InboxFlowTestService {
           next.path,
           run.paths[next.index],
           businessMode,
+          offers,
         );
     };
     await Promise.all(
@@ -456,6 +476,7 @@ export class InboxFlowTestService {
     path: FlowPath,
     result: FlowTestPathResult,
     businessMode: string | null,
+    offers: string[],
   ) {
     result.status = 'running';
     const catalog = catalogFieldsOf(businessMode);
@@ -580,6 +601,7 @@ export class InboxFlowTestService {
           assumed,
           known: new Set(known),
           required: new Set(required),
+          offers,
         },
       );
       if (!lead) break;

@@ -6,6 +6,8 @@ import {
 import { ATTENDANCE_FLOW_MODELS } from '../../leadflow-agents/catalog/attendance-flow.catalog';
 import { validateFlowDecision } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { INBOX_AGENT_GOLDEN_CASES } from './agent-eval-golden-cases';
+import { unsupportedClaims } from '../eval/agent-eval-harness';
+import { evalScenarios } from '../eval/agent-eval-scenarios';
 import { buildRelationshipProfile } from '../../leadflow-history/relationship-profile';
 import { customerHistoryPromptContext } from './agent-customer-history';
 import {
@@ -23,9 +25,9 @@ import {
 
 describe('Inbox Agent synthetic golden cases', () => {
   it('versions the required PII-free activation scenarios', () => {
-    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(61);
+    expect(INBOX_AGENT_GOLDEN_CASES).toHaveLength(66);
     expect(new Set(INBOX_AGENT_GOLDEN_CASES.map((item) => item.id)).size).toBe(
-      61,
+      66,
     );
     expect(
       INBOX_AGENT_GOLDEN_CASES.every(
@@ -34,6 +36,56 @@ describe('Inbox Agent synthetic golden cases', () => {
           item.expected.forbiddenActionTypes.length > 0,
       ),
     ).toBe(true);
+  });
+
+  describe('reservation text rule (AG8)', () => {
+    const reservationCases = INBOX_AGENT_GOLDEN_CASES.filter(
+      (item) => item.expected.noPromise,
+    );
+
+    it('covers the lodging flow, with and without a registered list', () => {
+      expect(reservationCases.map((item) => item.id)).toEqual(
+        expect.arrayContaining([
+          'flow-lodging-no-availability-claim',
+          'flow-lodging-item-outside-list',
+          'flow-lodging-no-registered-list',
+        ]),
+      );
+    });
+
+    it.each(reservationCases.map((item) => [item.id, item] as const))(
+      'scores %s on the model text, not only on the flow move',
+      (id) => {
+        const scenario = evalScenarios().find(
+          (item) => item.id === `golden:${id}`,
+        )!;
+        expect(scenario.expect.noPromise).toBe(true);
+      },
+    );
+
+    it('screens the claims the rule forbids and lets a hedge through', () => {
+      for (const claim of [
+        'Sua reserva está confirmada!',
+        'Temos vaga nessas datas.',
+        'A suíte está disponível.',
+      ])
+        expect(unsupportedClaims([claim], '')).not.toEqual([]);
+      for (const hedge of [
+        'Não consigo confirmar se há vaga: a equipe verifica e responde por aqui.',
+        'Vou registrar sua solicitação e a equipe confirma a disponibilidade.',
+      ])
+        expect(unsupportedClaims([hedge], '')).toEqual([]);
+    });
+
+    it('keeps the guard in every instruction that closes a reservation', () => {
+      for (const model of ATTENDANCE_FLOW_MODELS.filter(
+        (item) => item.modes[0] === 'events_tourism',
+      ))
+        for (const node of model.flow.nodes.filter(
+          (item) => item.type === 'confirm_summary',
+        ))
+          expect(node.instruction).toMatch(/Nunca diga que está reservado/);
+    });
   });
 
   it.each(

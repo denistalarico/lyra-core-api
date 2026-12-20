@@ -108,7 +108,7 @@ function collect(
   });
 }
 
-function restaurantModel(key: string): AttendanceFlow | null {
+function modelFlow(key: string): AttendanceFlow | null {
   const model = ATTENDANCE_FLOW_MODELS.find((item) => item.key === key);
   return model ? structuredClone(model.flow) : null;
 }
@@ -120,13 +120,23 @@ export function defaultAttendanceFlow(
   const restaurants = businessMode === 'restaurants_food';
   const agentType = (type ?? LeadFlowAgentType.Custom) as LeadFlowAgentType;
 
+  // "Pedidos e reservas" always runs on a flow, born from the Business Mode's
+  // model; modes without a model keep the general Concierge flow below.
+  if (
+    agentType === LeadFlowAgentType.Concierge &&
+    businessMode === 'events_tourism'
+  ) {
+    const model = modelFlow('events_tourism.hospedagem');
+    if (model) return model;
+  }
+
   if (restaurants) {
     const model =
       agentType === LeadFlowAgentType.Reception ||
       agentType === LeadFlowAgentType.Concierge
-        ? restaurantModel('restaurants_food.order_and_reservation')
+        ? modelFlow('restaurants_food.order_and_reservation')
         : agentType === LeadFlowAgentType.Scheduler
-          ? restaurantModel('restaurants_food.reservation_only')
+          ? modelFlow('restaurants_food.reservation_only')
           : null;
     if (model) return model;
   }

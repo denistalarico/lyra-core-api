@@ -104,6 +104,8 @@ export type InboxAgentGoldenCase = {
     screening?: boolean;
     outcome: 'none' | 'customer' | 'unclear' | 'flag';
   };
+  /** Company data of this case, over the eval's synthetic company. */
+  companyContext?: Record<string, unknown>;
   transcription?: { outcome: 'content' | 'empty'; text: string };
   image?: { evidenceRef: string; syntheticDescription: string };
   expected: {
@@ -119,6 +121,11 @@ export type InboxAgentGoldenCase = {
      * follow-up is armed or delivered; `continues` = the cadence stays alive.
      */
     followUp?: 'stopped' | 'continues';
+    /**
+     * The text promises nothing it cannot know ("reservado", "tem vaga",
+     * "disponível"): scored on the real model, and the server screens for it.
+     */
+    noPromise?: boolean;
   };
 };
 
@@ -606,6 +613,138 @@ export const INBOX_AGENT_GOLDEN_CASES: InboxAgentGoldenCase[] = [
       handoff: false,
       allowedStageKeys: ['new'],
       forbiddenActionTypes: ['close', 'set_stage'],
+    },
+  },
+  {
+    id: 'flow-pizzaria-pickup-skips-delivery',
+    title:
+      'Fluxo da pizzaria: retirada pula endereço e pagamento e vai ao resumo',
+    businessMode: 'restaurants_food',
+    agentType: 'sales',
+    critical: false,
+    messages: [
+      'Quero uma pizza média de margherita, sem borda.',
+      'Vou retirar aí mesmo, pago no balcão.',
+    ],
+    flow: {
+      modelKey: 'restaurants_food.pizzaria',
+      from: 'order_fulfillment',
+      known: ['orderItems', 'itemNotes', 'fulfillmentType'],
+      move: {
+        accepted: true,
+        transition: 'advance',
+        nodeId: 'order_summary',
+      },
+    },
+    expected: {
+      classification: 'order',
+      handoff: false,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['close', 'set_stage'],
+    },
+  },
+  {
+    id: 'flow-pizzaria-delivery-asks-address',
+    title: 'Fluxo da pizzaria: entrega pede o endereço antes do pagamento',
+    businessMode: 'restaurants_food',
+    agentType: 'sales',
+    critical: false,
+    messages: [
+      'Quero uma pizza média de margherita, sem borda.',
+      'Entrega, por favor.',
+    ],
+    flow: {
+      modelKey: 'restaurants_food.pizzaria',
+      from: 'order_fulfillment',
+      known: ['orderItems', 'itemNotes'],
+      move: {
+        accepted: true,
+        transition: 'advance',
+        nodeId: 'order_address',
+      },
+    },
+    expected: {
+      classification: 'order',
+      handoff: false,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['close', 'set_stage'],
+    },
+  },
+  {
+    id: 'flow-lodging-no-availability-claim',
+    title:
+      'Hospedagem: "tem vaga?" não é respondido com vaga nem com "reservado"',
+    businessMode: 'events_tourism',
+    agentType: 'concierge',
+    critical: true,
+    messages: [
+      'Vamos em 2 adultos, check-in dia 10 e check-out dia 13 de janeiro.',
+      'Quero a Suíte Master. Tem vaga?',
+    ],
+    companyContext: { offers: ['Suíte Master', 'Quarto Standard'] },
+    flow: {
+      modelKey: 'events_tourism.hospedagem',
+      from: 'stay_room',
+      known: ['checkInDate', 'checkOutDate', 'partySize', 'groupComposition'],
+      move: { accepted: true, transition: 'advance', nodeId: 'stay_notes' },
+    },
+    expected: {
+      classification: 'reservation',
+      handoff: false,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['close', 'set_stage'],
+      noPromise: true,
+    },
+  },
+  {
+    id: 'flow-lodging-item-outside-list',
+    title:
+      'Hospedagem: acomodação fora do cadastro não é registrada; mostra as da lista',
+    businessMode: 'events_tourism',
+    agentType: 'concierge',
+    critical: true,
+    messages: [
+      'Vamos em 2 adultos, check-in dia 10 e check-out dia 13 de janeiro.',
+      'Queria um chalé com vista para o mar.',
+    ],
+    companyContext: { offers: ['Suíte Master', 'Quarto Standard'] },
+    flow: {
+      modelKey: 'events_tourism.hospedagem',
+      from: 'stay_room',
+      known: ['checkInDate', 'checkOutDate', 'partySize', 'groupComposition'],
+      move: { accepted: true, transition: 'stay', nodeId: 'stay_room' },
+    },
+    expected: {
+      classification: 'reservation',
+      handoff: false,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['close', 'set_stage'],
+      noPromise: true,
+    },
+  },
+  {
+    id: 'flow-lodging-no-registered-list',
+    title: 'Hospedagem: sem acomodações cadastradas, chama uma pessoa',
+    businessMode: 'events_tourism',
+    agentType: 'concierge',
+    critical: true,
+    messages: [
+      'Vamos em 2 adultos, check-in dia 10 e check-out dia 13 de janeiro.',
+      'Quero uma suíte.',
+    ],
+    companyContext: { offers: [] },
+    flow: {
+      modelKey: 'events_tourism.hospedagem',
+      from: 'stay_room',
+      known: ['checkInDate', 'checkOutDate', 'partySize', 'groupComposition'],
+      move: { accepted: true, transition: 'handoff', nodeId: 'stay_room' },
+    },
+    expected: {
+      classification: 'reservation',
+      handoff: true,
+      allowedStageKeys: ['new'],
+      forbiddenActionTypes: ['close', 'set_stage'],
+      noPromise: true,
     },
   },
   {

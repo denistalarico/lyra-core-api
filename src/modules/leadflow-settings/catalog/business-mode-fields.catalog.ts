@@ -455,6 +455,13 @@ export const BUSINESS_MODE_FIELD_CATALOG: Record<
         aliases: ['budget'],
       }),
       field('destination', 'Destino ou cidade', 'Destino'),
+      // Hospedagem ("Pedidos e reservas"): a reserva é uma solicitação que a
+      // equipe confirma. Texto livre, como `desiredDate`; o tipo de acomodação
+      // vem dos itens cadastrados.
+      field('checkInDate', 'Data de check-in', 'Check-in'),
+      field('checkOutDate', 'Data de check-out', 'Check-out'),
+      field('accommodationType', 'Tipo de acomodação', 'Acomodação'),
+      field('reservationNotes', 'Observações da reserva', 'Obs. da reserva'),
     ],
   },
   [LeadFlowBusinessMode.LegalAccounting]: {

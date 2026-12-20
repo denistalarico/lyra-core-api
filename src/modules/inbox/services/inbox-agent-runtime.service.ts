@@ -75,7 +75,10 @@ import {
   type AgendaSlotsLayer,
 } from '../../appointments/agent-appointment-booking';
 import { readFormsAddonEnabled } from '../../forms/forms-addon.state';
-import { scopeCompanyContext } from '../../leadflow-agents/catalog/agent-attendance.catalog';
+import {
+  registeredOffers,
+  scopeCompanyContext,
+} from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import { agentPromptProfileFrom } from '../runtime/agent-prompt-profile';
 import {
   applyDispositionOutcome,
@@ -284,6 +287,11 @@ export function decisionRepairInstruction(
     case 'decision_flow_stuck':
       instruction.push(
         `REPAIR_RULE: a etapa atual já teve ${playbookDetails.turnsInNode ?? 0} respostas (limite ${playbookDetails.maxTurnsInNode ?? 4}) sem avançar. Não fique nela: avance se o contato já deu o que ela pede, ou chame uma pessoa (handoff=true, handoff_reason="flow_stuck", flow.transition "handoff").`,
+      );
+      break;
+    case 'decision_flow_offer_invalid':
+      instruction.push(
+        `REPAIR_RULE: o campo ${JSON.stringify(playbookDetails.offerField ?? '')} só aceita um item do cadastro, escrito como na lista ALLOWED_OFFERS: ${JSON.stringify(playbookDetails.allowedOffers ?? [])}. Se o contato pediu algo fora da lista (ou a lista está vazia), não registre o campo (value=null), diga com educação que não tem essa opção e mostre as da lista; sem lista, chame uma pessoa (handoff=true, flow.transition "handoff"). Nunca prometa disponibilidade.`,
       );
       break;
     case 'decision_scope_violation':
@@ -1036,6 +1044,7 @@ export class InboxAgentRuntimeService {
                   decision: providerResult.decision,
                   playbook: conversationPlaybook,
                   canonicalFacts,
+                  offers: registeredOffers(agentContext),
                 });
             }
             progressReader.assertScopeDecision({

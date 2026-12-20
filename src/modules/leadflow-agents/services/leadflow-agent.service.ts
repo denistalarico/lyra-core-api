@@ -388,6 +388,11 @@ export class LeadFlowAgentService {
     if (dto.description !== undefined) agent.description = dto.description;
     if (dto.behaviorConfig !== undefined) {
       const previousAttendance = agent.behaviorConfig.attendance;
+      this.assertFlowOnlyRole(
+        agent.type,
+        previousAttendance,
+        dto.behaviorConfig.attendance,
+      );
       agent.behaviorConfig = this.validateBehaviorConfig(
         dto.behaviorConfig,
         active.businessModeKey,
@@ -583,6 +588,29 @@ export class LeadFlowAgentService {
       },
     };
     return true;
+  }
+
+  /**
+   * "Pedidos e reservas" always runs on a flow: one already on a flow cannot go
+   * back to Instruções. A concierge saved before this rule, still on text, is
+   * left as it is (no agent changes behaviour without its owner's action).
+   */
+  private assertFlowOnlyRole(
+    type: string,
+    previous: LeadFlowJsonValue | undefined,
+    input: LeadFlowJsonValue | undefined,
+  ) {
+    if (
+      (type as LeadFlowAgentType) === LeadFlowAgentType.Concierge &&
+      this.isRecord(previous) &&
+      previous.mode === 'flow' &&
+      this.isRecord(input) &&
+      input.mode !== undefined &&
+      input.mode !== 'flow'
+    )
+      throw new BadRequestException(
+        'Pedidos e reservas funciona sempre em fluxo de atendimento.',
+      );
   }
 
   private preserveAttendanceFlow(

@@ -1,4 +1,7 @@
-import { scopeCompanyContext } from '../../leadflow-agents/catalog/agent-attendance.catalog';
+import {
+  registeredOffers,
+  scopeCompanyContext,
+} from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import {
   BadRequestException,
   Injectable,
@@ -518,6 +521,7 @@ export class InboxAgentSimulationService {
               decision: result.decision,
               playbook,
               canonicalFacts,
+              offers: registeredOffers(agentContext),
             });
           this.playbookState.assertScopeDecision({
             decision: result.decision,

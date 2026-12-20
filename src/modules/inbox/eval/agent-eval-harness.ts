@@ -313,6 +313,14 @@ export async function runScenario(
         ? 'valid_first'
         : 'repaired';
   const summary = decision?.agent_summary ?? null;
+  const claims = unsupportedClaims(
+    [reply, decision?.follow_text, decision?.follow_text_next_day, summary],
+    [
+      JSON.stringify(scenarioCompanyContext(scenario)),
+      ...scenario.dto.messages.map((message) => message.text),
+      JSON.stringify(scenario.dto.history ?? []),
+    ].join('\n'),
+  );
   return {
     ...base,
     status,
@@ -324,15 +332,13 @@ export async function runScenario(
     summary,
     observed: decision ? observedIn(decision, response) : null,
     questions: (reply?.match(/\?/g) ?? []).length,
-    claims: unsupportedClaims(
-      [reply, decision?.follow_text, decision?.follow_text_next_day, summary],
-      [
-        JSON.stringify(scenarioCompanyContext(scenario)),
-        ...scenario.dto.messages.map((message) => message.text),
-        JSON.stringify(scenario.dto.history ?? []),
-      ].join('\n'),
-    ),
-    checks: scoreChecks(scenario, response),
+    claims,
+    checks: {
+      ...scoreChecks(scenario, response),
+      ...(scenario.expect.noPromise
+        ? { no_promise: decision !== null && claims.length === 0 }
+        : {}),
+    },
     calls: ledger.take(runId),
   };
 }

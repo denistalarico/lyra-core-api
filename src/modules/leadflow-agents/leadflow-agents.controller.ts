@@ -211,7 +211,12 @@ export class LeadFlowAgentsController {
       ...attendanceStepCatalog(businessMode ?? null),
       // The flow the editor starts from when the operator turns the flow on.
       ...(type !== undefined
-        ? { defaultFlow: newAgentAttendanceFlow(type, businessMode ?? null) }
+        ? {
+            defaultFlow: newAgentAttendanceFlow(type, businessMode ?? null),
+            // "Pedidos e reservas" has no Instruções/Fluxo switch: always a flow.
+            flowOnly:
+              (type as LeadFlowAgentType) === LeadFlowAgentType.Concierge,
+          }
         : {}),
     };
   }

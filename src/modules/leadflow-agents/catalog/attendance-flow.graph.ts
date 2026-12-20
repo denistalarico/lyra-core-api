@@ -550,6 +550,46 @@ export function allFlowCollects(flow: AttendanceFlow) {
     .filter((collect) => !seen.has(collect.key) && seen.add(collect.key));
 }
 
+/** Case, accents and spacing do not make two item names different. */
+export function normalizeOfferName(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/** Fields the flow takes from the registered products and services. */
+export function flowOfferFieldKeys(flow: AttendanceFlow): string[] {
+  return allFlowCollects(flow)
+    .filter((collect) => collect.source === 'offers')
+    .map((collect) => collect.key);
+}
+
+/**
+ * The first fact that fills an "item do cadastro" field with something the
+ * company did not register (an empty list accepts nothing), or null. A guess
+ * waiting for confirmation counts too: the agent offers the list, it does not
+ * pick for the contact.
+ */
+export function flowOfferViolation(
+  flow: AttendanceFlow,
+  facts: Array<{ field_key: string; value: unknown }>,
+  offers: string[],
+): { fieldKey: string; allowedOffers: string[] } | null {
+  const keys = new Set(flowOfferFieldKeys(flow));
+  if (!keys.size) return null;
+  const allowed = new Set(offers.map(normalizeOfferName));
+  for (const fact of facts) {
+    if (!keys.has(fact.field_key) || fact.value === null) continue;
+    const value = typeof fact.value === 'string' ? fact.value : '';
+    if (!value.trim() || !allowed.has(normalizeOfferName(value)))
+      return { fieldKey: fact.field_key, allowedOffers: offers.slice(0, 30) };
+  }
+  return null;
+}
+
 export type FlowWarning = {
   code: 'node_without_instruction' | 'leaf_without_end';
   nodeId: string;

@@ -366,7 +366,11 @@ function describeFlowNode(
   if (instruction) parts.push(`Instrução do negócio: ${instruction}`);
   const collects = (node.collects ?? []).map((collect) => {
     const onlyIf = clean(collect.onlyIf, ATTENDANCE_FLOW_LIMITS.onlyIf);
-    return `${clean(collect.label, 80)} [${collect.key}]${onlyIf ? ` (só se ${onlyIf})` : ''}`;
+    const fromOffers =
+      collect.source === 'offers'
+        ? ' (valor: exatamente um item de companyContext.offers; se a lista estiver vazia ou o contato quiser algo fora dela, não registre o campo: diga que não tem essa opção, mostre as da lista ou chame uma pessoa)'
+        : '';
+    return `${clean(collect.label, 80)} [${collect.key}]${onlyIf ? ` (só se ${onlyIf})` : ''}${fromOffers}`;
   });
   if (collects.length)
     parts.push(

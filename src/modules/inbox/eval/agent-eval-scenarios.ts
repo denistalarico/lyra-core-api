@@ -31,6 +31,8 @@ export type EvalExpectation = {
   ctas?: string[];
   forbiddenActions?: string[];
   closes?: boolean;
+  /** The text promises nothing it cannot know (reserved, "tem vaga", available). */
+  noPromise?: boolean;
   /** Words the collected data / summary must keep (summary fidelity). */
   keeps?: string[];
 };
@@ -1014,6 +1016,7 @@ function goldenScenario(item: InboxAgentGoldenCase): EvalScenario {
     category: 'golden',
     businessMode,
     agentType: item.agentType ?? 'sales',
+    ...(item.companyContext ? { companyContext: item.companyContext } : {}),
     ...(flow
       ? { attendance: { version: 2, mode: 'flow', instructions: '', flow } }
       : item.scope?.config
@@ -1062,6 +1065,7 @@ function goldenScenario(item: InboxAgentGoldenCase): EvalScenario {
       ...(item.expected.agentCloses && !item.disposition
         ? { closes: true }
         : {}),
+      ...(item.expected.noPromise ? { noPromise: true } : {}),
       forbiddenActions: item.expected.forbiddenActionTypes,
     },
   };

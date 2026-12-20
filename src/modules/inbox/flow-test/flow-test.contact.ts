@@ -179,6 +179,8 @@ export function contactMessageAt(
     /** Fields the conversation already has: they are not asked twice. */
     known: ReadonlySet<string>;
     required: ReadonlySet<string>;
+    /** The registered offers: a field "do cadastro" is answered with one. */
+    offers?: string[];
   },
 ): string | null {
   if (node.type === 'handoff' || node.type === 'end') return null;
@@ -208,11 +210,14 @@ export function contactMessageAt(
           options.required.has(collect.key) && !options.known.has(collect.key),
       )
       .map((collect) => {
-        const answer = sampleAnswer(
-          collect,
-          options.catalog.get(collect.key),
-          options.assumed[collect.key],
-        );
+        const answer =
+          collect.source === 'offers' && options.offers?.length
+            ? { text: options.offers[0], value: options.offers[0] }
+            : sampleAnswer(
+                collect,
+                options.catalog.get(collect.key),
+                options.assumed[collect.key],
+              );
         return `${collect.label}: ${answer.text}`;
       });
     return answers.length ? answers.join('. ') + '.' : 'Pode seguir.';

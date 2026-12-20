@@ -133,3 +133,32 @@ describe('flow test scripted contact', () => {
     expect(contactMessageAt(flow, orderPath, node('bye'), options)).toBeNull();
   });
 });
+
+describe('flow test contact in a flow with items from the cadastro', () => {
+  const stayFlow = ATTENDANCE_FLOW_MODELS.find(
+    (item) => item.key === 'events_tourism.hospedagem',
+  )!.flow;
+  const stayPath = attendanceFlowPaths(stayFlow)[0];
+  const room = stayFlow.nodes.find((item) => item.id === 'stay_room')!;
+  const options = {
+    catalog: catalogFieldsOf('events_tourism'),
+    assumed: {},
+    known: new Set<string>(),
+    required: new Set(['accommodationType']),
+  };
+
+  it('answers with a registered item, so the test never trips on the list', () => {
+    expect(
+      contactMessageAt(stayFlow, stayPath, room, {
+        ...options,
+        offers: ['Suíte Master', 'Quarto Standard'],
+      }),
+    ).toBe('Tipo de acomodação: Suíte Master.');
+  });
+
+  it('with nothing registered it gives a sample, and the agent must call a person', () => {
+    expect(contactMessageAt(stayFlow, stayPath, room, options)).toMatch(
+      /Tipo de acomodação: /,
+    );
+  });
+});

@@ -82,6 +82,8 @@ describe('attendance flow catalog', () => {
       'Pedido e reserva',
       'Só pedido',
       'Só reserva',
+      'Pizzaria',
+      'Lanchonete',
     ]);
     const other = attendanceStepCatalog('real_estate');
     expect(other.templates.every((t) => t.group === 'general')).toBe(true);

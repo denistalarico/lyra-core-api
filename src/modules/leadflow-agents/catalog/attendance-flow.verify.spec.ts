@@ -196,8 +196,9 @@ describe('attendance flow verification', () => {
 
   it('what the write path accepts never has an error here', () => {
     for (const item of ATTENDANCE_FLOW_MODELS) {
-      const saved = normalizeAttendanceFlow(item.flow, { businessMode: MODE });
-      expect(verifyAttendanceFlow(saved, MODE).errors).toEqual([]);
+      const mode = item.modes[0];
+      const saved = normalizeAttendanceFlow(item.flow, { businessMode: mode });
+      expect(verifyAttendanceFlow(saved, mode).errors).toEqual([]);
     }
   });
 

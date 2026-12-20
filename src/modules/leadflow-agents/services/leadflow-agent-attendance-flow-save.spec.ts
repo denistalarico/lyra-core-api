@@ -12,6 +12,11 @@ type Internals = {
     previous: unknown,
     input: unknown,
   ) => void;
+  assertFlowOnlyRole: (
+    type: string,
+    previous: unknown,
+    input: unknown,
+  ) => void;
 };
 
 const service = Object.create(
@@ -101,6 +106,40 @@ describe('saving the attendance tab', () => {
     expect(replaced.behaviorConfig.attendance).toMatchObject({
       offerScope: ['Barba'],
     });
+  });
+});
+
+describe('"Pedidos e reservas" always in a flow', () => {
+  const onFlow = { version: 2, mode: 'flow' };
+
+  it('refuses to send a concierge that runs a flow back to Instruções (400)', () => {
+    expect(() =>
+      service.assertFlowOnlyRole('concierge', onFlow, { mode: 'text' }),
+    ).toThrow(BadRequestException);
+  });
+
+  it('lets a screen that does not send the mode, or keeps the flow, save', () => {
+    expect(() =>
+      service.assertFlowOnlyRole('concierge', onFlow, { instructions: 'x' }),
+    ).not.toThrow();
+    expect(() =>
+      service.assertFlowOnlyRole('concierge', onFlow, { mode: 'flow' }),
+    ).not.toThrow();
+  });
+
+  it('does not touch a concierge saved before the rule, still on text', () => {
+    expect(() =>
+      service.assertFlowOnlyRole('concierge', { version: 2 }, { mode: 'text' }),
+    ).not.toThrow();
+    expect(() =>
+      service.assertFlowOnlyRole('concierge', undefined, { mode: 'text' }),
+    ).not.toThrow();
+  });
+
+  it('applies to the role only', () => {
+    expect(() =>
+      service.assertFlowOnlyRole('sales', onFlow, { mode: 'text' }),
+    ).not.toThrow();
   });
 });
 

@@ -6,6 +6,7 @@ import type {
 } from '../../leadflow-agents/catalog/attendance-flow.catalog';
 import { ATTENDANCE_FLOW_LIMITS } from '../../leadflow-agents/catalog/attendance-flow.catalog';
 import {
+  flowOfferViolation,
   nextFlowState,
   resolveFlowState,
   validateFlowDecision,
@@ -67,6 +68,7 @@ export type ConversationPlaybookDecisionErrorCode =
   | 'decision_flow_invalid_transition'
   | 'decision_flow_invalid_branch'
   | 'decision_flow_stuck'
+  | 'decision_flow_offer_invalid'
   | 'decision_scope_violation';
 
 /**
@@ -92,6 +94,9 @@ export type ConversationPlaybookDecisionErrorDetails = {
   allowedBranchIds?: string[];
   turnsInNode?: number;
   maxTurnsInNode?: number;
+  /** Field that takes an item of the company's registered offers. */
+  offerField?: string;
+  allowedOffers?: string[];
   scopeIntent?: string;
   scopeHandoffReason?: string;
 };
@@ -175,7 +180,25 @@ export class ConversationPlaybookStateService {
     decision: AgentDecisionV1;
     playbook?: ConversationPlaybook | null;
     canonicalFacts?: Record<string, CanonicalConversationFact>;
+    /**
+     * The registered products and services this agent serves. With it, a field
+     * the flow takes "do cadastro" accepts only these (none registered accepts
+     * nothing). Absent: the check is not run.
+     */
+    offers?: string[];
   }) {
+    if (input.offers) {
+      const offer = flowOfferViolation(
+        input.flow,
+        input.decision.extracted_facts,
+        input.offers,
+      );
+      if (offer)
+        rejectDecision('decision_flow_offer_invalid', {
+          offerField: offer.fieldKey,
+          allowedOffers: offer.allowedOffers,
+        });
+    }
     const state = resolveFlowState(input.flow, input.previous?.flow);
     const known = this.knownFlowFields({
       previous: input.previous,

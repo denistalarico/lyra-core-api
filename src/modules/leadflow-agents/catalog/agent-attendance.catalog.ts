@@ -726,11 +726,18 @@ export function normalizeAttendanceFlow(
             );
         if (collectRule)
           rules.push({ rule: collectRule, where: `field ${key}` });
+        if (
+          collect.source !== undefined &&
+          collect.source !== null &&
+          collect.source !== 'offers'
+        )
+          fail(`field ${key} has an unknown source.`);
         collects.push({
           key,
           label,
           ...(collectOnlyIf ? { onlyIf: collectOnlyIf } : {}),
           ...(collectRule ? { rule: collectRule } : {}),
+          ...(collect.source === 'offers' ? { source: 'offers' as const } : {}),
         });
       }
       if (collects.length) node.collects = collects;

@@ -47,6 +47,12 @@ export type AttendanceFlowCollect = {
    * the server then keeps equal to the rule's sentence.
    */
   rule?: FlowRule;
+  /**
+   * Where the answer must come from. `offers`: one item of the company's
+   * registered products and services (`companyContext.offers`); the server
+   * refuses any other value, so the agent never invents an item.
+   */
+  source?: 'offers';
 };
 
 export type AttendanceFlowBranch = {
@@ -332,6 +338,7 @@ export type AttendanceStepTemplate = {
 };
 
 const RESTAURANTS = ['restaurants_food'];
+const TOURISM = ['events_tourism'];
 
 /** The address is asked only on delivery: the server checks it. */
 const ON_DELIVERY: FlowRule = {
@@ -485,6 +492,166 @@ export const ATTENDANCE_STEP_TEMPLATES: AttendanceStepTemplate[] = [
     instruction: 'Passe para a equipe combinar os detalhes.',
     modes: RESTAURANTS,
   },
+
+  {
+    templateKey: 'restaurants_food.pizza_items',
+    type: 'collect_info',
+    title: 'Pizzas',
+    instruction:
+      'Descubra sabor e tamanho de cada pizza (ou meio a meio) e a quantidade: "uma" já é 1. Só ofereça o que estiver no cadastro; não invente sabor nem preço.',
+    collects: [{ key: 'orderItems', label: 'Pizzas (sabor e tamanho)' }],
+    modes: RESTAURANTS,
+  },
+  {
+    templateKey: 'restaurants_food.pizza_extras',
+    type: 'collect_info',
+    title: 'Borda, bebida e observações',
+    instruction:
+      'Pergunte se quer borda recheada, bebida ou alguma observação (sem cebola, bem passada). Só ofereça o que estiver no cadastro.',
+    collects: [{ key: 'itemNotes', label: 'Borda, bebida e observações' }],
+    modes: RESTAURANTS,
+  },
+  {
+    templateKey: 'restaurants_food.fulfillment_delivery_pickup',
+    type: 'collect_info',
+    title: 'Entrega ou retirada',
+    instruction: 'Pergunte se será entrega ou retirada (delivery ou pickup).',
+    collects: [{ key: 'fulfillmentType', label: 'Entrega ou retirada' }],
+    modes: RESTAURANTS,
+  },
+  {
+    templateKey: 'restaurants_food.payment_on_delivery',
+    type: 'collect_info',
+    title: 'Pagamento na entrega',
+    instruction:
+      'Pergunte a forma de pagamento na entrega e, se for dinheiro, o troco. Na retirada o pagamento é feito no balcão: não pergunte.',
+    collects: [
+      { key: 'paymentMethod', label: 'Forma de pagamento' },
+      { key: 'changeFor', label: 'Troco para', onlyIf: 'for dinheiro' },
+    ],
+    onlyIf: flowRuleText(ON_DELIVERY),
+    rule: ON_DELIVERY,
+    modes: RESTAURANTS,
+  },
+  {
+    templateKey: 'restaurants_food.snack_items',
+    type: 'collect_info',
+    title: 'Lanches e combos',
+    instruction:
+      'Descubra o lanche ou combo, a bebida e a quantidade: "um" já é 1. Só ofereça o que estiver no cadastro; não invente item nem preço.',
+    collects: [{ key: 'orderItems', label: 'Lanches, combos e bebidas' }],
+    modes: RESTAURANTS,
+  },
+  {
+    templateKey: 'restaurants_food.pizza_order_summary',
+    type: 'confirm_summary',
+    title: 'Resumo do pedido',
+    instruction:
+      'Resuma pizzas, borda e bebida, entrega ou retirada e, na entrega, o endereço e o pagamento. Não informe total, prazo nem taxa que não estejam no cadastro.',
+    modes: RESTAURANTS,
+  },
+
+  {
+    templateKey: 'events_tourism.stay_dates',
+    type: 'collect_info',
+    title: 'Check-in e check-out',
+    instruction:
+      'Pergunte a data de entrada (check-in) e a de saída (check-out). Registre como preferência: nunca diga que há vaga nessas datas.',
+    collects: [
+      { key: 'checkInDate', label: 'Data de check-in' },
+      { key: 'checkOutDate', label: 'Data de check-out' },
+    ],
+    modes: TOURISM,
+  },
+  {
+    templateKey: 'events_tourism.stay_guests',
+    type: 'collect_info',
+    title: 'Hóspedes',
+    instruction: 'Pergunte quantos hóspedes serão, entre adultos e crianças.',
+    collects: [
+      { key: 'partySize', label: 'Número de hóspedes' },
+      { key: 'groupComposition', label: 'Adultos e crianças' },
+    ],
+    modes: TOURISM,
+  },
+  {
+    templateKey: 'events_tourism.accommodation_type',
+    type: 'collect_info',
+    title: 'Tipo de acomodação',
+    instruction:
+      'Apresente os tipos de acomodação do cadastro e peça para escolher um. Aceite somente um item do cadastro; sem lista cadastrada, chame uma pessoa. Não prometa disponibilidade nem preço.',
+    collects: [
+      {
+        key: 'accommodationType',
+        label: 'Tipo de acomodação',
+        source: 'offers',
+      },
+    ],
+    modes: TOURISM,
+  },
+  {
+    templateKey: 'events_tourism.notes',
+    type: 'collect_info',
+    title: 'Observações',
+    instruction:
+      'Pergunte se há observações (horário de chegada, restrição, pedido especial). Se houver, leve-as no resumo para a equipe.',
+    collects: [{ key: 'reservationNotes', label: 'Observações da reserva' }],
+    modes: TOURISM,
+  },
+  {
+    templateKey: 'events_tourism.stay_summary',
+    type: 'confirm_summary',
+    title: 'Resumo da solicitação',
+    instruction:
+      'Resuma datas, hóspedes, acomodação e observações e diga que a equipe confirma disponibilidade e valores. Nunca diga que está reservado ou confirmado, nem prometa vaga.',
+    modes: TOURISM,
+  },
+  {
+    templateKey: 'events_tourism.experience_choice',
+    type: 'collect_info',
+    title: 'Passeio ou evento',
+    instruction:
+      'Apresente os passeios e eventos do cadastro e peça para escolher um. Aceite somente um item do cadastro; sem lista cadastrada, chame uma pessoa. Não prometa disponibilidade nem preço.',
+    collects: [
+      {
+        key: 'experienceType',
+        label: 'Passeio ou evento',
+        source: 'offers',
+      },
+    ],
+    modes: TOURISM,
+  },
+  {
+    templateKey: 'events_tourism.experience_date',
+    type: 'collect_info',
+    title: 'Data desejada',
+    instruction:
+      'Pergunte a data desejada e se as datas são flexíveis. Registre como preferência: nunca diga que há vaga.',
+    collects: [
+      { key: 'desiredDate', label: 'Data desejada' },
+      { key: 'flexibleDates', label: 'Datas flexíveis' },
+    ],
+    modes: TOURISM,
+  },
+  {
+    templateKey: 'events_tourism.experience_party',
+    type: 'collect_info',
+    title: 'Participantes',
+    instruction: 'Pergunte quantas pessoas vão, entre adultos e crianças.',
+    collects: [
+      { key: 'partySize', label: 'Número de pessoas' },
+      { key: 'groupComposition', label: 'Adultos e crianças' },
+    ],
+    modes: TOURISM,
+  },
+  {
+    templateKey: 'events_tourism.experience_summary',
+    type: 'confirm_summary',
+    title: 'Resumo da solicitação',
+    instruction:
+      'Resuma passeio ou evento, data, pessoas e observações e diga que a equipe confirma disponibilidade e valores. Nunca diga que está reservado ou confirmado, nem prometa vaga.',
+    modes: TOURISM,
+  },
 ];
 
 export function attendanceStepTemplatesFor(
@@ -575,6 +742,57 @@ const RESERVATION_STEPS = (prefix: string) =>
     }),
   ]);
 
+/**
+ * Pizzaria: borda e bebida, Entrega × Retirada. Endereço e pagamento só na
+ * entrega (regra do servidor sobre `fulfillmentType`); troco só em dinheiro.
+ */
+const PIZZARIA_STEPS = chain([
+  step('order_items', 'restaurants_food.pizza_items'),
+  step('order_extras', 'restaurants_food.pizza_extras'),
+  step('order_fulfillment', 'restaurants_food.fulfillment_delivery_pickup'),
+  step('order_address', 'restaurants_food.delivery_address'),
+  step('order_payment', 'restaurants_food.payment_on_delivery'),
+  step('order_summary', 'restaurants_food.pizza_order_summary'),
+  step('order_handoff', 'general.handoff', {
+    handoff: {
+      reason: 'Pedido confirmado pelo cliente',
+      summaryRequired: true,
+    },
+  }),
+]);
+
+/**
+ * Hospedagem: a solicitação de reserva é da equipe (nível 2): o agente coleta
+ * e resume, nunca confirma vaga. O tipo de acomodação vem do cadastro.
+ */
+const HOSPEDAGEM_STEPS = chain([
+  step('stay_dates', 'events_tourism.stay_dates'),
+  step('stay_guests', 'events_tourism.stay_guests'),
+  step('stay_room', 'events_tourism.accommodation_type'),
+  step('stay_notes', 'events_tourism.notes'),
+  step('stay_summary', 'events_tourism.stay_summary'),
+  step('stay_handoff', 'general.handoff', {
+    handoff: {
+      reason: 'Solicitação de hospedagem para a equipe confirmar',
+      summaryRequired: true,
+    },
+  }),
+]);
+
+const PASSEIOS_STEPS = chain([
+  step('tour_choice', 'events_tourism.experience_choice'),
+  step('tour_date', 'events_tourism.experience_date'),
+  step('tour_party', 'events_tourism.experience_party'),
+  step('tour_notes', 'events_tourism.notes'),
+  step('tour_summary', 'events_tourism.experience_summary'),
+  step('tour_handoff', 'general.handoff', {
+    handoff: {
+      reason: 'Solicitação de passeio ou evento para a equipe confirmar',
+      summaryRequired: true,
+    },
+  }),
+]);
+
 export const ATTENDANCE_FLOW_MODELS: AttendanceFlowModel[] = [
   {
     key: 'restaurants_food.order_and_reservation',
@@ -642,6 +860,88 @@ export const ATTENDANCE_FLOW_MODELS: AttendanceFlowModel[] = [
         step('greet', 'general.greeting'),
         ...RESERVATION_STEPS('res'),
       ]),
+    },
+  },
+  {
+    key: 'restaurants_food.pizzaria',
+    label: 'Pizzaria',
+    description:
+      'Pizzas, borda e bebida; entrega ou retirada, com endereço e pagamento só na entrega.',
+    modes: RESTAURANTS,
+    flow: {
+      version: 1,
+      entryNodeId: 'greet',
+      nodes: chain([step('greet', 'general.greeting'), ...PIZZARIA_STEPS]),
+    },
+  },
+  {
+    key: 'restaurants_food.lanchonete',
+    label: 'Lanchonete',
+    description:
+      'Lanches e combos para entrega, retirada ou consumo no local; também tira dúvidas.',
+    modes: RESTAURANTS,
+    flow: {
+      version: 1,
+      entryNodeId: 'greet',
+      nodes: [
+        step('greet', 'general.greeting', { next: 'need' }),
+        step('need', 'general.what_do_you_need', {
+          branches: [
+            {
+              id: 'order',
+              label: 'Pedido',
+              when: 'o contato quer fazer um pedido (entrega, retirada ou consumo no local)',
+              to: 'order_items',
+            },
+            {
+              id: 'question',
+              label: 'Dúvida',
+              when: 'o contato só quer tirar uma dúvida (horário, cardápio, endereço)',
+              to: 'info',
+            },
+          ],
+        }),
+        ...chain([
+          step('order_items', 'restaurants_food.snack_items'),
+          step('order_custom', 'restaurants_food.customize'),
+          step('order_fulfillment', 'restaurants_food.fulfillment'),
+          step('order_address', 'restaurants_food.delivery_address'),
+          step('order_payment', 'restaurants_food.payment'),
+          step('order_summary', 'restaurants_food.order_summary'),
+          step('order_handoff', 'general.handoff', {
+            handoff: {
+              reason: 'Pedido confirmado pelo cliente',
+              summaryRequired: true,
+            },
+          }),
+        ]),
+        step('info', 'general.inform', { next: 'bye' }),
+        step('bye', 'general.end'),
+      ],
+    },
+  },
+  {
+    key: 'events_tourism.hospedagem',
+    label: 'Hospedagem',
+    description:
+      'Check-in, check-out, hóspedes e tipo de acomodação do cadastro; a equipe confirma a reserva.',
+    modes: TOURISM,
+    flow: {
+      version: 1,
+      entryNodeId: 'greet',
+      nodes: chain([step('greet', 'general.greeting'), ...HOSPEDAGEM_STEPS]),
+    },
+  },
+  {
+    key: 'events_tourism.passeios_eventos',
+    label: 'Passeios e eventos',
+    description:
+      'Passeio ou evento do cadastro, data e participantes; a equipe confirma a reserva.',
+    modes: TOURISM,
+    flow: {
+      version: 1,
+      entryNodeId: 'greet',
+      nodes: chain([step('greet', 'general.greeting'), ...PASSEIOS_STEPS]),
     },
   },
 ];
