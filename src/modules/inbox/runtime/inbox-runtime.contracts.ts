@@ -96,6 +96,16 @@ export type AgentAppointmentRequest = {
   subject: string | null;
 };
 
+/**
+ * The slot the contact picked from the ones the server offered (AG7). The id is
+ * the slot's local start (`YYYY-MM-DDTHH:mm`); the server re-checks it against
+ * the agenda and only then books. Never a date the model made up.
+ */
+export type AgentScheduleAppointment = {
+  slot_id: string;
+  subject: string | null;
+};
+
 export type AgentDecisionV1 = {
   schema_version: 1;
   reply: string | null;
@@ -176,6 +186,12 @@ export type AgentDecisionV1 = {
    * (once per conversation) and the team confirms. Absent on older decisions.
    */
   appointment_request?: AgentAppointmentRequest | null;
+  /**
+   * The slot the contact chose, for the roles that book (AG7, Vendas). The
+   * server books it or answers with other times; the reply the contact reads is
+   * the server's. Absent on older decisions.
+   */
+  schedule_appointment?: AgentScheduleAppointment | null;
   proposed_actions: Array<{
     type:
       | 'set_stage'
@@ -223,6 +239,8 @@ export type AgentDecisionInput = {
    * the field can only be null, so an agent that may not ask never can.
    */
   appointmentRequest?: boolean;
+  /** Opens `schedule_appointment`: the agent books from the offered slots. */
+  appointmentSchedule?: boolean;
   systemPolicy: string;
   untrustedData: string;
   promptVersion: string;

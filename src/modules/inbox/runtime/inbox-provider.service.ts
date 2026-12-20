@@ -334,6 +334,7 @@ export class InboxProviderService
                     input.flow,
                     input.handoffRouteIds,
                     input.appointmentRequest,
+                    input.appointmentSchedule,
                   ),
                 },
               },
@@ -694,6 +695,7 @@ function decisionSchema(
   flow?: { nodeIds: string[]; branchIds: string[] } | null,
   handoffRouteIds?: string[],
   appointmentRequest?: boolean,
+  appointmentSchedule?: boolean,
 ) {
   const evidenceRefs = [...new Set(allowedEvidenceRefs)].sort();
   return {
@@ -725,6 +727,7 @@ function decisionSchema(
       'disposition',
       'inbound_kind',
       'appointment_request',
+      'schedule_appointment',
       'proposed_actions',
     ],
     properties: {
@@ -826,6 +829,7 @@ function decisionSchema(
       disposition: { enum: [...AGENT_DISPOSITIONS] },
       inbound_kind: { enum: [...INBOUND_KINDS] },
       appointment_request: appointmentRequestSchema(appointmentRequest),
+      schedule_appointment: scheduleAppointmentSchema(appointmentSchedule),
       proposed_actions: {
         type: 'array',
         maxItems: 30,
@@ -869,6 +873,28 @@ function appointmentRequestSchema(open?: boolean) {
         required: ['preference', 'subject'],
         properties: {
           preference: { type: ['string', 'null'] },
+          subject: { type: ['string', 'null'] },
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * Open only where the agent books (AG7): the model answers with the id of a
+ * slot the server listed, or null. Everywhere else it can only answer null.
+ */
+function scheduleAppointmentSchema(open?: boolean) {
+  if (!open) return { type: 'null' };
+  return {
+    anyOf: [
+      { type: 'null' },
+      {
+        type: 'object',
+        additionalProperties: false,
+        required: ['slot_id', 'subject'],
+        properties: {
+          slot_id: { type: 'string' },
           subject: { type: ['string', 'null'] },
         },
       },
@@ -947,6 +973,7 @@ function mockDecision() {
     disposition: null,
     inbound_kind: null,
     appointment_request: null,
+    schedule_appointment: null,
     proposed_actions: [],
   };
 }

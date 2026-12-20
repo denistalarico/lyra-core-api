@@ -135,4 +135,19 @@ describe('agent role policy', () => {
       if (role.closeReasons)
         expect(role.allowedDecisionActions).toContain('close');
   });
+
+  it('lets only Vendas book an appointment (AG7)', () => {
+    const books = (type: LeadFlowAgentType) =>
+      AGENT_ROLE_POLICIES[type].allowedDecisionActions.includes(
+        'schedule_appointment',
+      );
+    expect(books(LeadFlowAgentType.Sales)).toBe(true);
+    for (const type of [
+      LeadFlowAgentType.Qualifier,
+      LeadFlowAgentType.Concierge,
+      LeadFlowAgentType.Reception,
+      LeadFlowAgentType.Support,
+    ])
+      expect(books(type)).toBe(false);
+  });
 });

@@ -150,3 +150,42 @@ describe('appointment request availability (AG6)', () => {
     expect(appointmentRequestOpen(resolved.roleAllows, flow)).toBe(expected);
   });
 });
+
+describe('booking availability (AG7)', () => {
+  const withSchedule = { nodes: [{ type: 'greeting' }, { type: 'schedule' }] };
+  const withoutSchedule = { nodes: [{ type: 'greeting' }] };
+
+  it.each([
+    ['sales', withSchedule, true, true],
+    ['sales', withSchedule, false, false],
+    ['sales', withoutSchedule, true, false],
+    ['sales', null, true, false],
+    ['qualifier', withSchedule, true, false],
+    ['concierge', withSchedule, true, false],
+    ['support', withSchedule, true, false],
+  ])(
+    '%s with flow %j and free slots %s: books %s',
+    (type, flow, slots, expected) => {
+      const resolved = resolveDecisionActions(type, false, flow, slots);
+      expect(resolved.appointmentSchedule).toBe(expected);
+      expect(resolved.allowedActions.includes('schedule_appointment')).toBe(
+        expected,
+      );
+    },
+  );
+
+  it('never opens the booking and the request together: no free slot falls back to asking the team', () => {
+    const booking = resolveDecisionActions('sales', false, withSchedule, true);
+    expect(booking.appointmentRequest).toBe(false);
+    expect(booking.allowedActions).not.toContain('request_appointment');
+    const fallback = resolveDecisionActions(
+      'sales',
+      false,
+      withSchedule,
+      false,
+    );
+    expect(fallback.appointmentRequest).toBe(true);
+    expect(fallback.allowedActions).toContain('request_appointment');
+    expect(fallback.allowedActions).not.toContain('schedule_appointment');
+  });
+});

@@ -69,6 +69,11 @@ import {
 } from '../runtime/agent-decision-inputs';
 import { resolveFlowState } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { createAgentAppointmentRequest } from '../../appointments/agent-appointment-request';
+import {
+  agendaSlotsForPrompt,
+  scopeOfConversation,
+  type AgendaSlotsLayer,
+} from '../../appointments/agent-appointment-booking';
 import { readFormsAddonEnabled } from '../../forms/forms-addon.state';
 import { scopeCompanyContext } from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import { agentPromptProfileFrom } from '../runtime/agent-prompt-profile';
@@ -743,14 +748,26 @@ export class InboxAgentRuntimeService {
               opportunity,
             )
           : null;
-      const { rolePolicy, roleAllows, allowedActions, appointmentRequest } =
-        resolveDecisionActions(
-          agent.type,
-          Boolean(
-            stageTransitionCatalog?.capabilities.canProposeStageTransition,
-          ),
-          attendanceFlow,
-        );
+      // The roles that book only do so with free slots to offer; otherwise the
+      // "Agendar" step falls back to the request for the team.
+      const agendaSlots = await this.offerAgendaSlots(
+        settings,
+        conversation,
+        agent.type,
+        attendanceFlow,
+      );
+      const {
+        rolePolicy,
+        roleAllows,
+        allowedActions,
+        appointmentRequest,
+        appointmentSchedule,
+      } = resolveDecisionActions(
+        agent.type,
+        Boolean(stageTransitionCatalog?.capabilities.canProposeStageTransition),
+        attendanceFlow,
+        agendaSlots !== null,
+      );
       const agentScope = configuredProfile.attendance?.scope;
       const scopeRedirected = readScopeRedirects(conversation.metadata);
       const projectedEvidence = projectConversationEvidence(
@@ -830,6 +847,8 @@ export class InboxAgentRuntimeService {
           rolePolicy.appointmentHandoff &&
           isAppointmentHandoffMode(businessModeTemplate),
         appointmentRequest,
+        appointmentSchedule,
+        agendaSlots: appointmentSchedule ? agendaSlots : null,
         conversationProgress: {
           ...(currentProgress ?? {}),
           canonicalFacts,
@@ -965,6 +984,7 @@ export class InboxAgentRuntimeService {
               (route) => route.id,
             ),
             appointmentRequest,
+            appointmentSchedule,
             systemPolicy: repairReason
               ? `${prompt.systemPolicy}\n${decisionRepairInstruction(
                   repairReason,
@@ -1164,10 +1184,18 @@ export class InboxAgentRuntimeService {
             transitionCatalog: stageTransitionCatalog,
             allowedDecisionActions: roleAllows,
             appointmentRequestAvailable: appointmentRequest,
+            scheduleAppointmentAvailable: appointmentSchedule,
             allowedCloseReasons: rolePolicy.closeReasons
               ? new Set<string>(rolePolicy.closeReasons)
               : undefined,
           });
+      // The server writes the confirmation, so it needs the agent's language.
+      for (const item of actionPlan)
+        if (item.type === 'schedule_appointment' && item.schedule)
+          item.schedule = {
+            ...item.schedule,
+            language: farewellLanguageOf(agentProfile),
+          };
       return await this.dataSource.transaction(async (manager) => {
         const lockedConversation = await manager
           .getRepository(InboxConversationEntity)
@@ -1490,6 +1518,10 @@ export class InboxAgentRuntimeService {
                 companyContext: {
                   ...agentContext,
                   operationalRules,
+                  // The times the server listed are facts the reply may cite.
+                  ...(appointmentSchedule && agendaSlots
+                    ? { agendaSlots: agendaSlots.slots.map((s) => s.label) }
+                    : {}),
                 },
                 companyContextHash:
                   settings?.companyContextPublishedHash ?? null,
@@ -1727,6 +1759,37 @@ export class InboxAgentRuntimeService {
         RoomAgentOperationalStatus.Available,
         'processing_finished',
       );
+    }
+  }
+
+  /**
+   * The free slots the agent may offer in this turn, or null when it cannot
+   * book: the role or the flow does not allow it, the company has no structured
+   * availability, nothing is free, or the agenda could not be read. Null always
+   * means "fall back to the request for the team", never an error: a broken
+   * agenda read must not take the conversation down with it.
+   */
+  private async offerAgendaSlots(
+    settings: LeadFlowClientSettingsEntity | null,
+    conversation: InboxConversationEntity,
+    agentType: string | null | undefined,
+    flow: Parameters<typeof resolveDecisionActions>[2],
+  ): Promise<AgendaSlotsLayer | null> {
+    if (
+      !resolveDecisionActions(agentType, false, flow, true).appointmentSchedule
+    )
+      return null;
+    try {
+      return await agendaSlotsForPrompt(this.dataSource.manager, {
+        settingsMetadata: settings?.metadata,
+        scope: scopeOfConversation(conversation),
+        preferredAssigneeId: conversation.assignedUserId ?? null,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Agenda availability unavailable: ${error instanceof Error ? error.message : 'unknown'}`,
+      );
+      return null;
     }
   }
 
@@ -2156,11 +2219,17 @@ export class InboxAgentRuntimeService {
           ),
       });
     }
-    if (input.proposal.reply !== null) {
+    // A booking turn has no reply of the model's: the server answers with the
+    // outcome. The action still exists so that answer has a slot to go out in.
+    const booking = input.actionPlan.some(
+      (action) =>
+        action.type === 'schedule_appointment' && action.allowed === true,
+    );
+    if (input.proposal.reply !== null || booking) {
       actions.push({
         type: 'reply',
         key: 'reply',
-        value: input.proposal.reply,
+        value: booking ? SCHEDULE_PLACEHOLDER_REPLY : input.proposal.reply,
         resolved: true,
       });
     }
@@ -2917,6 +2986,24 @@ export class InboxAgentRuntimeService {
             agentId: decision.agentId ?? null,
             decisionId: decision.id,
           });
+      } else if (type === 'schedule_appointment') {
+        // A person reviewing the decision does not book from here: the slot the
+        // contact chose becomes the same pending request the team answers.
+        const schedule = action.schedule as
+          | { slotId?: unknown; subject?: unknown }
+          | undefined;
+        const slotId = recordString(schedule?.slotId) || null;
+        if (slotId)
+          await createAgentAppointmentRequest(manager, {
+            conversation,
+            preference: `Horário escolhido pelo contato: ${slotId.replace('T', ' ')}`,
+            subject: recordString(schedule?.subject) || null,
+            contactName: null,
+            opportunityId: opportunity?.id ?? conversation.opportunityId,
+            assignedUserId: conversation.assignedUserId,
+            agentId: decision.agentId ?? null,
+            decisionId: decision.id,
+          });
       } else if (type === 'handoff') {
         const previousVersion = conversation.ownershipVersion;
         conversation.ownershipState = 'handoff_requested';
@@ -3377,6 +3464,9 @@ function recordString(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
+/** What the policy checks on a booking turn; the server's own text goes out. */
+const SCHEDULE_PLACEHOLDER_REPLY = 'Perfeito, vou registrar esse horário.';
+
 function isGovernedActionType(
   value: unknown,
 ): value is InboxGovernedActionType {
@@ -3393,6 +3483,7 @@ function isGovernedActionType(
     'close',
     'handoff',
     'request_appointment',
+    'schedule_appointment',
   ].includes(String(value));
 }
 

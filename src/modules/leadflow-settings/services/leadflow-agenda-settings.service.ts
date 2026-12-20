@@ -1,5 +1,9 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import type { RequestContext } from '../../../common/context/request-context.interface';
+import {
+  isAvailabilityConfigured,
+  normalizeAgendaAvailability,
+} from '../../appointments/agent-appointment-availability';
 import type { LeadFlowJsonObject } from '../types/leadflow-settings.types';
 import { LeadFlowClientSettingsService } from './leadflow-client-settings.service';
 
@@ -41,6 +45,8 @@ export class LeadFlowAgendaSettingsService {
     input: {
       appointmentsCalendar?: LeadFlowJsonObject;
       businessHours?: string;
+      /** AG7: when and with whom the agent may book. Stored cleaned. */
+      availability?: LeadFlowJsonObject;
     },
   ) {
     const clientId = this.clientId(ctx);
@@ -68,6 +74,13 @@ export class LeadFlowAgendaSettingsService {
         ...record(current.metadata),
         ...(input.appointmentsCalendar !== undefined
           ? { appointmentsCalendar: input.appointmentsCalendar }
+          : {}),
+        ...(input.availability !== undefined
+          ? {
+              agendaAvailability: normalizeAgendaAvailability(
+                input.availability,
+              ) as unknown as LeadFlowJsonObject,
+            }
           : {}),
       },
     });
@@ -98,10 +111,17 @@ export class LeadFlowAgendaSettingsService {
       return typeof value === 'string' ? value : undefined;
     };
     const promptHours = settings.clientPromptConfig?.businessHours;
+    const availability = normalizeAgendaAvailability(
+      settings.metadata?.agendaAvailability,
+    );
     return {
       metadata: {
         appointmentsCalendar: record(settings.metadata?.appointmentsCalendar),
       },
+      // `configured` is what lets the agent book: without it a seller agent
+      // only asks the team (AG6), and the screen says so to the owner.
+      availability,
+      availabilityConfigured: isAvailabilityConfigured(availability),
       clientPromptConfig:
         typeof promptHours === 'string' ? { businessHours: promptHours } : {},
       companyContextDraft: {

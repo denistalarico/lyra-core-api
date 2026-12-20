@@ -252,14 +252,38 @@ export function appointmentRequestOpen(
   );
 }
 
+/**
+ * The roles that book (AG7) do so only at the "Agendar" step and only while the
+ * server has free slots to offer. Without them the same step falls back to the
+ * request for the team (AG6): the two are never open together.
+ */
+export function appointmentScheduleOpen(
+  roleAllows: ReadonlySet<string>,
+  flow: { nodes: ReadonlyArray<{ type: string }> } | null | undefined,
+  slotsAvailable: boolean,
+): boolean {
+  return (
+    slotsAvailable &&
+    roleAllows.has('schedule_appointment') &&
+    Boolean(flow?.nodes.some((node) => node.type === 'schedule'))
+  );
+}
+
 export function resolveDecisionActions(
   agentType: string | null | undefined,
   catalogAllowsStageTransition: boolean,
   flow: { nodes: ReadonlyArray<{ type: string }> } | null = null,
+  slotsAvailable = false,
 ) {
   const rolePolicy = resolveAgentRolePolicy(agentType);
   const roleAllows = new Set<string>(rolePolicy.allowedDecisionActions);
-  const appointmentRequest = appointmentRequestOpen(roleAllows, flow);
+  const appointmentSchedule = appointmentScheduleOpen(
+    roleAllows,
+    flow,
+    slotsAvailable,
+  );
+  const appointmentRequest =
+    !appointmentSchedule && appointmentRequestOpen(roleAllows, flow);
   const canProposeStage =
     catalogAllowsStageTransition && roleAllows.has('set_stage');
   const allowedActions = [
@@ -272,8 +296,15 @@ export function resolveDecisionActions(
     'close',
     'handoff',
     ...(appointmentRequest ? ['request_appointment'] : []),
+    ...(appointmentSchedule ? ['schedule_appointment'] : []),
   ].filter((action) => action === 'set_stage' || roleAllows.has(action));
-  return { rolePolicy, roleAllows, allowedActions, appointmentRequest };
+  return {
+    rolePolicy,
+    roleAllows,
+    allowedActions,
+    appointmentRequest,
+    appointmentSchedule,
+  };
 }
 
 export function businessModeInstructionFor(

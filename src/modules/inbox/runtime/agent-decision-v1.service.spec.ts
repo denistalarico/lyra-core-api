@@ -160,6 +160,74 @@ describe('AgentDecision v1 schema and policy', () => {
       ).toThrow('decision_schema_invalid_appointment_request');
   });
 
+  it('reads the chosen slot, tolerating decisions without it (AG7)', () => {
+    const schema = new AgentDecisionV1Service();
+    for (const schedule_appointment of [
+      undefined,
+      null,
+      { slot_id: '2026-12-22T14:00', subject: 'orçamento' },
+      { slot_id: '2026-12-22T14:00', subject: null },
+    ])
+      expect(() =>
+        schema.assert({ ...validDecision, schedule_appointment }),
+      ).not.toThrow();
+    for (const schedule_appointment of [
+      3,
+      [],
+      { slot_id: 3, subject: null },
+      { subject: 'x' },
+      { slot_id: 'x', subject: 4 },
+    ])
+      expect(() =>
+        schema.assert({ ...validDecision, schedule_appointment }),
+      ).toThrow('decision_schema_invalid_schedule_appointment');
+  });
+
+  it('gives the agent only the server slots and tells it never to confirm (AG7)', () => {
+    const agendaSlots = {
+      timezone: 'America/Sao_Paulo',
+      durationMinutes: 60,
+      slots: [
+        { id: '2026-12-22T14:00', label: 'terça-feira, 22/12 às 14h' },
+        { id: '2026-12-23T10:00', label: 'quarta-feira, 23/12 às 10h' },
+      ],
+    };
+    const build = (open: boolean) =>
+      new AgentDecisionPromptBuilder().build({
+        businessMode: 'services',
+        ownership: { state: 'ai_active', version: 4 },
+        allowedActions: ['handoff', ...(open ? ['schedule_appointment'] : [])],
+        workspaceConfig: {},
+        contact: {},
+        opportunity: null,
+        messages: [],
+        transcriptions: [],
+        images: [],
+        appointmentSchedule: open,
+        agendaSlots: open ? agendaSlots : null,
+        // Even if the role also allowed asking, the booking replaces it.
+        appointmentHandoffMode: true,
+      });
+    const open = build(true);
+    expect(open.systemPolicy).toContain('schedule_appointment');
+    expect(open.systemPolicy).toContain('LAYER agenda_availability');
+    expect(open.systemPolicy).toContain('2026-12-22T14:00');
+    expect(open.systemPolicy).toContain('terça-feira, 22/12 às 14h');
+    expect(open.systemPolicy).toContain(
+      'Nunca diga que o horário está agendado',
+    );
+    expect(open.systemPolicy).not.toContain(
+      'proponha handoff=true imediatamente',
+    );
+    expect(open.layers.map((layer) => layer.key)).toContain(
+      'agenda_availability',
+    );
+    const closed = build(false);
+    expect(closed.systemPolicy).not.toContain('agenda_availability');
+    expect(closed.systemPolicy).not.toContain('schedule_appointment');
+    expect(open.promptHash).not.toBe(closed.promptHash);
+  });
+
   it('tells the agent to request, never to confirm, only when it may ask (AG6)', () => {
     const build = (appointmentRequest: boolean) =>
       new AgentDecisionPromptBuilder().build({
@@ -540,6 +608,100 @@ describe('AgentDecision v1 schema and policy', () => {
         type: 'set_stage',
         allowed: true,
         reason: null,
+      });
+    });
+
+    describe('booking an appointment (AG7)', () => {
+      const closerActions = new Set([
+        ...supportActions,
+        'schedule_appointment',
+      ]);
+      const choice = { slot_id: ' 2026-12-22T14:00 ', subject: ' Orçamento ' };
+      const plan = (
+        decision: Record<string, unknown>,
+        options: {
+          allowedDecisionActions?: ReadonlySet<string>;
+          scheduleAppointmentAvailable?: boolean;
+        },
+      ) =>
+        new BusinessModeActionPlanner({} as never).plan({
+          tenantId: 't',
+          workspaceId: 'w',
+          businessMode: 'services',
+          opportunity: null,
+          decision: { ...validDecision, ...decision },
+          ...options,
+        });
+      const item = (result: Awaited<ReturnType<typeof plan>>) =>
+        result.find((entry) => entry.type === 'schedule_appointment');
+
+      it('allows the chosen slot when the role books and the server has slots', async () => {
+        const result = await plan(
+          { schedule_appointment: choice },
+          {
+            allowedDecisionActions: closerActions,
+            scheduleAppointmentAvailable: true,
+          },
+        );
+        expect(item(result)).toMatchObject({
+          key: 'schedule_appointment',
+          allowed: true,
+          reason: null,
+          schedule: { slotId: '2026-12-22T14:00', subject: 'Orçamento' },
+        });
+      });
+
+      it('refuses it without free slots, for a role that does not book, and when empty', async () => {
+        expect(
+          item(
+            await plan(
+              { schedule_appointment: choice },
+              { allowedDecisionActions: closerActions },
+            ),
+          ),
+        ).toMatchObject({
+          allowed: false,
+          reason: 'schedule_appointment_not_available',
+        });
+        expect(
+          item(
+            await plan(
+              { schedule_appointment: choice },
+              {
+                allowedDecisionActions: supportActions,
+                scheduleAppointmentAvailable: true,
+              },
+            ),
+          ),
+        ).toMatchObject({
+          allowed: false,
+          reason: 'action_not_allowed_for_role',
+        });
+        expect(
+          item(
+            await plan(
+              { schedule_appointment: { slot_id: '  ', subject: null } },
+              {
+                allowedDecisionActions: closerActions,
+                scheduleAppointmentAvailable: true,
+              },
+            ),
+          ),
+        ).toMatchObject({
+          allowed: false,
+          reason: 'schedule_appointment_empty',
+        });
+      });
+
+      it('plans nothing when the decision does not choose a slot', async () => {
+        const result = await plan(
+          {},
+          {
+            allowedDecisionActions: closerActions,
+            scheduleAppointmentAvailable: true,
+          },
+        );
+        expect(item(result)).toBeUndefined();
       });
     });
 

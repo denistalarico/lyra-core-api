@@ -22,7 +22,8 @@ export type AgentDecisionActionType =
   | 'set_fact'
   | 'close'
   | 'handoff'
-  | 'request_appointment';
+  | 'request_appointment'
+  | 'schedule_appointment';
 
 /**
  * What one agent type is for, and the actions its decisions may resolve to.
@@ -248,7 +249,13 @@ export const AGENT_ROLE_POLICIES: Record<LeadFlowAgentType, AgentRolePolicy> = {
     LeadFlowAgentType.Sales,
     'Closer',
     'Conduzir a venda consultiva do lead qualificado: apresentar valor, tratar objeções e levar ao fechamento.',
-    ['set_stage', 'set_service', 'close', 'request_appointment'],
+    [
+      'set_stage',
+      'set_service',
+      'close',
+      'request_appointment',
+      'schedule_appointment',
+    ],
     {
       style: {
         replyChars: 500,

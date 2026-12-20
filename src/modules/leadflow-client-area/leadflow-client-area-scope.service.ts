@@ -120,6 +120,7 @@ const policyFields: Record<string, readonly string[]> = {
   'PATCH /leadflow/agenda/v1/settings': [
     'appointmentsCalendar',
     'businessHours',
+    'availability',
   ],
   // OR4: scope never travels in an Orion turn; the selected agent is proved below.
   'POST /orion/turns': ['text', 'surface', 'agentId', 'clientTurnId'],

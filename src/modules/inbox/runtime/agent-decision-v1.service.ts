@@ -1,3 +1,4 @@
+import type { AgendaSlotsLayer } from '../../appointments/agent-appointment-booking';
 import { Injectable, Logger } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -83,7 +84,8 @@ export type CommercialActionPlanItem = {
     | 'set_fact'
     | 'close'
     | 'handoff'
-    | 'request_appointment';
+    | 'request_appointment'
+    | 'schedule_appointment';
   allowed: boolean;
   reason: string | null;
   value?: string;
@@ -103,6 +105,8 @@ export type CommercialActionPlanItem = {
   valueType?: 'string' | 'number' | 'boolean';
   /** `request_appointment` only: what the contact asked for, cleaned. */
   appointment?: { preference: string | null; subject: string | null };
+  /** `schedule_appointment` only: the slot the contact chose, cleaned. */
+  schedule?: { slotId: string; subject: string | null; language?: string };
 };
 
 @Injectable()
@@ -223,6 +227,12 @@ export class AgentDecisionV1Service {
       !validAppointmentRequest(item.appointment_request)
     )
       throw new Error('decision_schema_invalid_appointment_request');
+    if (
+      item.schedule_appointment !== undefined &&
+      item.schedule_appointment !== null &&
+      !validScheduleAppointment(item.schedule_appointment)
+    )
+      throw new Error('decision_schema_invalid_schedule_appointment');
   }
 
   assertEvidenceRefs(decision: AgentDecisionV1, allowedRefs: string[]): void {
@@ -241,7 +251,7 @@ export class AgentDecisionV1Service {
 @Injectable()
 export class AgentDecisionPromptBuilder {
   private readonly logger = new Logger(AgentDecisionPromptBuilder.name);
-  readonly version = 'leadflow-prompt-compiler-v18';
+  readonly version = 'leadflow-prompt-compiler-v19';
   /**
    * The fixed instructions alone take 18,000 to 26,000 characters; what is left
    * is the company's registration and the conversation.
@@ -270,6 +280,10 @@ export class AgentDecisionPromptBuilder {
     appointmentHandoffMode?: boolean;
     /** The agent may ask the team for an appointment (role and flow allow). */
     appointmentRequest?: boolean;
+    /** The agent books from the slots below (role, flow and agenda allow). */
+    appointmentSchedule?: boolean;
+    /** The free slots the server offers, in the company's time zone (AG7). */
+    agendaSlots?: AgendaSlotsLayer | null;
     conversationProgress?: unknown;
     /** Where the conversation stands in the agent's flow, when it has one. */
     flowState?: AttendanceFlowState | null;
@@ -357,7 +371,9 @@ export class AgentDecisionPromptBuilder {
         : []),
       // With the request open, the instruction below replaces the immediate
       // handoff on scheduling: the agent first asks when the contact prefers.
-      ...(input.appointmentHandoffMode && !input.appointmentRequest
+      ...(input.appointmentHandoffMode &&
+      !input.appointmentRequest &&
+      !input.appointmentSchedule
         ? [
             'Este Business Mode atende agendamentos de diagnóstico, orçamento ou reunião, e o papel deste agente encaminha agendamentos. Quando o lead confirmar interesse em agendar, proponha handoff=true imediatamente, com handoff_reason curto e não vazio.',
             'Para esse handoff bastam uma necessidade ou interesse identificável e o canal atual utilizável. Não bloqueie a passagem por falta de orçamento, autoridade decisória ou questionário completo.',
@@ -369,6 +385,13 @@ export class AgentDecisionPromptBuilder {
             'Você pode pedir um agendamento à equipe com appointment_request, e só no passo "Agendar" do fluxo. Quando o contato disser o dia e o horário que prefere (ou que qualquer horário serve), preencha appointment_request.preference com essa preferência, nas palavras dele, e appointment_request.subject com o assunto em poucas palavras (diagnóstico, orçamento, visita, reserva), e proponha handoff=true com handoff_reason curto.',
             'Enquanto o contato não disser quando prefere, não chame a equipe só para agendar: deixe appointment_request null, handoff=false e pergunte o dia e o horário. Preencha appointment_request uma única vez por conversa; nas demais respostas é null.',
             'appointment_request é uma solicitação: a equipe confirma depois, neste mesmo canal. Nunca diga que o horário está agendado, reservado ou confirmado, não prometa data nem hora e não informe disponibilidade.',
+          ]
+        : []),
+      ...(input.appointmentSchedule
+        ? [
+            'Você agenda de verdade com schedule_appointment, e só no passo "Agendar" do fluxo. A camada agenda_availability traz os únicos horários livres (id e rótulo, no fuso da empresa). Ofereça ao contato 2 ou 3 deles, copiando os rótulos como estão, e pergunte qual prefere. Nunca ofereça, aceite nem invente um horário que não esteja na lista, e não informe disponibilidade além dela.',
+            'Só quando o contato escolher claramente um dos horários que você ofereceu, preencha schedule_appointment.slot_id com o id exato desse horário e schedule_appointment.subject com o assunto em poucas palavras. Nas demais respostas schedule_appointment é null. Com ele preenchido, reply é uma frase curta e neutra: o servidor registra o horário e é ele quem envia a confirmação ao contato. Nunca diga que o horário está agendado, reservado ou confirmado.',
+            'Se nenhum horário da lista servir, não preencha schedule_appointment: explique que esses são os horários disponíveis e, se o contato insistir em outro, proponha handoff=true com handoff_reason curto. Preencha schedule_appointment uma única vez por conversa.',
           ]
         : []),
       'Com handoff=false ninguém da equipe é avisado: nunca diga que vai confirmar, verificar ou consultar a equipe. Se a informação não existir no contexto, diga que não a tem por aqui e ofereça chamar uma pessoa, ou siga com a próxima pergunta.',
@@ -383,8 +406,8 @@ export class AgentDecisionPromptBuilder {
     const platformLayer = this.layer(
       'platform_policy',
       input.farewellOnClose
-        ? 'platform-system-policy-v25'
-        : 'platform-system-policy-v24',
+        ? 'platform-system-policy-v27'
+        : 'platform-system-policy-v26',
       'trusted',
       platformPolicy,
     );
@@ -428,12 +451,22 @@ export class AgentDecisionPromptBuilder {
         destinations: [],
       },
     );
+    // What the agent may offer, computed by the server for this turn.
+    const agendaLayer = input.agendaSlots
+      ? this.layer(
+          'agenda_availability',
+          'agenda-availability:v1',
+          'trusted',
+          input.agendaSlots,
+        )
+      : null;
     const systemPolicy = [
       platformLayer,
       businessModeLayer,
       agentRoleLayer,
       agentOperatorLayer,
       transitionCatalogLayer,
+      ...(agendaLayer ? [agendaLayer] : []),
     ]
       .map(
         (layer) =>
@@ -475,6 +508,7 @@ export class AgentDecisionPromptBuilder {
       agentRoleLayer,
       agentOperatorLayer,
       transitionCatalogLayer,
+      ...(agendaLayer ? [agendaLayer] : []),
       this.layer(
         'company_context',
         `company-context:v${input.companyContextVersion ?? 0}`,
@@ -726,6 +760,8 @@ export class BusinessModeActionPlanner {
      * appointment. Without it a request in the decision is refused.
      */
     appointmentRequestAvailable?: boolean;
+    /** The agent may book (AG7): `schedule_appointment` is only refused without it. */
+    scheduleAppointmentAvailable?: boolean;
     /** Narrower than AGENT_CLOSE_REASONS when the role limits the reasons. */
     allowedCloseReasons?: ReadonlySet<string>;
   }): Promise<CommercialActionPlanItem[]> {
@@ -964,6 +1000,24 @@ export class BusinessModeActionPlanner {
         appointment: { preference, subject },
       });
     }
+    const scheduleAppointment = input.decision.schedule_appointment;
+    if (scheduleAppointment) {
+      const slotId = cleanRequestText(scheduleAppointment.slot_id, 40);
+      const subject = cleanRequestText(scheduleAppointment.subject, 200);
+      const available = input.scheduleAppointmentAvailable === true;
+      result.push({
+        key: 'schedule_appointment',
+        type: 'schedule_appointment',
+        allowed: available && Boolean(slotId),
+        reason: !available
+          ? 'schedule_appointment_not_available'
+          : !slotId
+            ? 'schedule_appointment_empty'
+            : null,
+        value: slotId ?? undefined,
+        schedule: slotId ? { slotId, subject } : undefined,
+      });
+    }
     // The role is the outermost gate: an action the agent's role does not
     // permit is refused even when its own context checks out. Applied last so
     // the refusal reason is unambiguous.
@@ -1004,6 +1058,15 @@ function validAppointmentRequest(value: unknown): boolean {
   const item = value as Record<string, unknown>;
   return ['preference', 'subject'].every(
     (key) => item[key] === null || typeof item[key] === 'string',
+  );
+}
+
+function validScheduleAppointment(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  return (
+    typeof item.slot_id === 'string' &&
+    (item.subject === null || typeof item.subject === 'string')
   );
 }
 

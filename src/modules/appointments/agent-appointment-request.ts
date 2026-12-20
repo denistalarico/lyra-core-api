@@ -25,7 +25,7 @@ export type AppointmentRequestState =
 const REQUESTABLE_TYPES = ['event', 'meeting', 'call'];
 
 /** `chk_scheduled_items_source_channel` accepts only these values. */
-function sourceChannelOf(source: string | null | undefined): string {
+export function sourceChannelOf(source: string | null | undefined): string {
   switch (source) {
     case 'whatsapp':
     case 'instagram':

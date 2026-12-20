@@ -65,6 +65,10 @@ import {
   type ConversationPlaybookDecisionErrorDetails,
   type ConversationPlaybookProgress,
 } from '../runtime/conversation-playbook-state.service';
+import {
+  agendaSlotsForPrompt,
+  type AgendaSlotsLayer,
+} from '../../appointments/agent-appointment-booking';
 import { InboxProviderService } from '../runtime/inbox-provider.service';
 import {
   InboxProviderError,
@@ -247,8 +251,41 @@ export class InboxAgentSimulationService {
         ? canonicalFacts.lead_name.value
         : null;
     // No opportunity exists in a simulation, so no stage transition catalog.
-    const { rolePolicy, roleAllows, allowedActions, appointmentRequest } =
-      resolveDecisionActions(agent.type, false, attendanceFlow);
+    // Read-only: the real agenda of the company, so the test shows what the
+    // contact would be offered. Nothing is booked in a simulation.
+    let agendaSlots: AgendaSlotsLayer | null = null;
+    if (
+      settings &&
+      resolveDecisionActions(agent.type, false, attendanceFlow, true)
+        .appointmentSchedule
+    ) {
+      try {
+        agendaSlots = await agendaSlotsForPrompt(this.dataSource.manager, {
+          settingsMetadata: settings.metadata,
+          scope: {
+            tenantId: ctx.tenantId,
+            workspaceId,
+            agencyClientId: settings.agencyClientId ?? null,
+            companyContextId: settings.companyContextId ?? null,
+            scopeKind: settings.companyContextId ? 'company' : 'agency',
+          },
+        });
+      } catch {
+        agendaSlots = null;
+      }
+    }
+    const {
+      rolePolicy,
+      roleAllows,
+      allowedActions,
+      appointmentRequest,
+      appointmentSchedule,
+    } = resolveDecisionActions(
+      agent.type,
+      false,
+      attendanceFlow,
+      agendaSlots !== null,
+    );
     const startedAt = Date.now() - dto.messages.length * 60_000;
     const messages = dto.messages.map((message, index) => {
       const id = `sim-${index + 1}`;
@@ -324,6 +361,8 @@ export class InboxAgentSimulationService {
       appointmentHandoffMode:
         rolePolicy.appointmentHandoff && isAppointmentHandoffMode(template),
       appointmentRequest,
+      appointmentSchedule,
+      agendaSlots: appointmentSchedule ? agendaSlots : null,
       conversationProgress: {
         canonicalFacts,
         scopeRedirects: Object.keys(scopeRedirected),
@@ -437,6 +476,7 @@ export class InboxAgentSimulationService {
             : null,
           handoffRouteIds: agentProfile.handoffRoutes?.map((route) => route.id),
           appointmentRequest,
+          appointmentSchedule,
           systemPolicy: repairReason
             ? `${prompt.systemPolicy}\n${decisionRepairInstruction(
                 repairReason,
@@ -598,6 +638,7 @@ export class InboxAgentSimulationService {
             allowedServices: canonicalStringList(agentContext.offers),
             allowedDecisionActions: roleAllows,
             appointmentRequestAvailable: appointmentRequest,
+            scheduleAppointmentAvailable: appointmentSchedule,
             allowedCloseReasons: rolePolicy.closeReasons
               ? new Set<string>(rolePolicy.closeReasons)
               : undefined,

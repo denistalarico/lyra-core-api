@@ -22,6 +22,11 @@ export class PatchLeadFlowAgendaSettingsDto {
   @IsString()
   @MaxLength(2000)
   businessHours?: string;
+
+  /** AG7: structured availability; the server cleans and bounds it. */
+  @IsOptional()
+  @IsObject()
+  availability?: LeadFlowJsonObject;
 }
 
 /**

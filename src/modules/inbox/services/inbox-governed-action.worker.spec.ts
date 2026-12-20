@@ -106,7 +106,7 @@ describe('InboxGovernedActionWorker kill switches', () => {
     await expect(worker.processOnce('worker-test')).resolves.toBeNull();
     expect(query).toHaveBeenCalledWith(
       expect.stringMatching(
-        /WHEN 'ensure_contact' THEN 0[\s\S]*WHEN 'ensure_opportunity' THEN 1[\s\S]*WHEN 'reply' THEN 2[\s\S]*WHEN 'set_stage' THEN 3[\s\S]*WHEN 'handoff' THEN 5[\s\S]*ELSE 4/,
+        /WHEN 'ensure_contact' THEN 0[\s\S]*WHEN 'ensure_opportunity' THEN 1[\s\S]*WHEN 'schedule_appointment' THEN 2[\s\S]*WHEN 'reply' THEN 3[\s\S]*WHEN 'set_stage' THEN 4[\s\S]*WHEN 'handoff' THEN 6[\s\S]*ELSE 5/,
       ),
     );
   });

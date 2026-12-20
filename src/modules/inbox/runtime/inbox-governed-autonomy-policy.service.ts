@@ -14,7 +14,8 @@ export type InboxGovernedActionType =
   | 'set_fact'
   | 'close'
   | 'handoff'
-  | 'request_appointment';
+  | 'request_appointment'
+  | 'schedule_appointment';
 
 export type InboxGovernedPolicyOutcome =
   | 'allowed'
@@ -159,7 +160,10 @@ export class InboxGovernedAutonomyPolicyService {
 
     // A request for the team, not a confirmation: it only needs the planner's
     // verdict (role, flow and content) that `canonicalTargetResolved` carries.
-    if (input.actionType === 'request_appointment')
+    if (
+      input.actionType === 'request_appointment' ||
+      input.actionType === 'schedule_appointment'
+    )
       return input.canonicalTargetResolved
         ? result('allowed', 'appointment_request_valid')
         : result('requires_human', 'appointment_request_invalid');

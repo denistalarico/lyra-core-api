@@ -11,6 +11,15 @@ import { DataSource, EntityManager, IsNull } from 'typeorm';
 import { createHash } from 'crypto';
 import { AgencyWorkspaceUserEntity as WorkspaceUserEntity } from '../../agency/entities/agency-settings.entities';
 import { createAgentAppointmentRequest } from '../../appointments/agent-appointment-request';
+import {
+  agendaLanguageOf,
+  agendaRulesFromSettings,
+  composeBookingReply,
+  slotLabel,
+} from '../../appointments/agent-appointment-availability';
+import { bookAgentAppointment } from '../../appointments/agent-appointment-booking';
+import { LeadFlowClientSettingsEntity } from '../../leadflow-settings/entities/leadflow-client-settings.entity';
+import { LeadFlowSettingsContextType } from '../../leadflow-settings/enums/leadflow-settings-context-type.enum';
 import { ContactEntity } from '../../contacts/entities/contact.entity';
 import { ContactMethodEntity } from '../../contacts/entities/contact-method.entity';
 import { validContactName } from '../../contacts/contact-basic-data';
@@ -130,7 +139,14 @@ export class InboxGovernedActionWorker
         return action;
       }
       if (action.actionType === 'reply') {
-        const reply = decision.proposal.reply;
+        // On a booking turn the contact reads what the server answered after
+        // it tried to book, never the model's own words about it.
+        const booked = await this.bookingReplyFor(action, decision);
+        if (booked && 'unresolved' in booked) {
+          await this.finish(action, 'invalid', 'schedule_unresolved', {});
+          return action;
+        }
+        const reply = booked ? booked.text : decision.proposal.reply;
         if (
           typeof reply !== 'string' ||
           !reply.trim() ||
@@ -181,6 +197,13 @@ export class InboxGovernedActionWorker
         await this.finish(action, 'applied', null, result);
       } else if (action.actionType === 'request_appointment') {
         const result = await this.requestAppointment(
+          action,
+          decision,
+          conversation,
+        );
+        await this.finish(action, 'applied', null, result);
+      } else if (action.actionType === 'schedule_appointment') {
+        const result = await this.scheduleAppointment(
           action,
           decision,
           conversation,
@@ -334,10 +357,11 @@ export class InboxGovernedActionWorker
             CASE action_type
               WHEN 'ensure_contact' THEN 0
               WHEN 'ensure_opportunity' THEN 1
-              WHEN 'reply' THEN 2
-              WHEN 'set_stage' THEN 3
-              WHEN 'handoff' THEN 5
-              ELSE 4
+              WHEN 'schedule_appointment' THEN 2
+              WHEN 'reply' THEN 3
+              WHEN 'set_stage' THEN 4
+              WHEN 'handoff' THEN 6
+              ELSE 5
             END,
             created_at, id
           FOR UPDATE SKIP LOCKED LIMIT 1`,
@@ -1266,60 +1290,11 @@ export class InboxGovernedActionWorker
       conversation,
     );
     return this.dataSource.transaction(async (manager) => {
-      await this.assertWorkspaceControl(manager, action, 'crm_enabled');
-      const locked = await manager
-        .getRepository(InboxConversationEntity)
-        .findOne({
-          where: {
-            id: conversation.id,
-            tenantId: action.tenantId,
-            workspaceId: action.workspaceId,
-          },
-          lock: { mode: 'pessimistic_write' },
-        });
-      if (
-        !locked ||
-        locked.ownershipVersion !== action.ownershipVersion ||
-        locked.ownershipState !== 'ai_active'
-      )
-        throw new Error('ownership_changed');
-      const latestInbound = await manager
-        .getRepository(InboxMessageEntity)
-        .findOne({
-          where: {
-            tenantId: action.tenantId,
-            workspaceId: action.workspaceId,
-            conversationId: action.conversationId,
-            direction: 'inbound',
-          },
-          order: { occurredAt: 'DESC', createdAt: 'DESC' },
-        });
-      const expectedInboundId =
-        typeof decision.contextSnapshot?.latestInboundId === 'string'
-          ? decision.contextSnapshot.latestInboundId
-          : null;
-      if (expectedInboundId && expectedInboundId !== latestInbound?.id)
-        throw new Error('decision_context_stale');
-      const contact = locked.contactId
-        ? await manager.getRepository(ContactEntity).findOneBy({
-            id: locked.contactId,
-            tenantId: action.tenantId,
-            workspaceId: action.workspaceId,
-          })
-        : null;
-      const opportunityId =
-        locked.opportunityId ??
-        (
-          await manager.getRepository(CrmOpportunityEntity).findOne({
-            where: {
-              inboxConversationId: locked.id,
-              tenantId: action.tenantId,
-              workspaceId: action.workspaceId,
-            },
-            order: { createdAt: 'DESC' },
-          })
-        )?.id ??
-        null;
+      const { locked, contact, opportunityId } = await this.lockForAppointment(
+        manager,
+        action,
+        decision,
+      );
       const result = await createAgentAppointmentRequest(manager, {
         conversation: locked,
         preference,
@@ -1347,6 +1322,276 @@ export class InboxGovernedActionWorker
       });
       return { appointmentId: result.itemId, created: result.created };
     });
+  }
+
+  /**
+   * The guards every agenda write of the agent shares: the CRM switch, the
+   * conversation locked at the ownership version the decision was made at, and
+   * a decision that still describes the latest inbound message.
+   */
+  private async lockForAppointment(
+    manager: EntityManager,
+    action: InboxGovernedActionEntity,
+    decision: InboxAgentDecisionEntity,
+  ) {
+    await this.assertWorkspaceControl(manager, action, 'crm_enabled');
+    const locked = await manager
+      .getRepository(InboxConversationEntity)
+      .findOne({
+        where: {
+          id: action.conversationId,
+          tenantId: action.tenantId,
+          workspaceId: action.workspaceId,
+        },
+        lock: { mode: 'pessimistic_write' },
+      });
+    if (
+      !locked ||
+      locked.ownershipVersion !== action.ownershipVersion ||
+      locked.ownershipState !== 'ai_active'
+    )
+      throw new Error('ownership_changed');
+    const latestInbound = await manager
+      .getRepository(InboxMessageEntity)
+      .findOne({
+        where: {
+          tenantId: action.tenantId,
+          workspaceId: action.workspaceId,
+          conversationId: action.conversationId,
+          direction: 'inbound',
+        },
+        order: { occurredAt: 'DESC', createdAt: 'DESC' },
+      });
+    const expectedInboundId =
+      typeof decision.contextSnapshot?.latestInboundId === 'string'
+        ? decision.contextSnapshot.latestInboundId
+        : null;
+    if (expectedInboundId && expectedInboundId !== latestInbound?.id)
+      throw new Error('decision_context_stale');
+    const contact = locked.contactId
+      ? await manager.getRepository(ContactEntity).findOneBy({
+          id: locked.contactId,
+          tenantId: action.tenantId,
+          workspaceId: action.workspaceId,
+        })
+      : null;
+    const opportunityId =
+      locked.opportunityId ??
+      (
+        await manager.getRepository(CrmOpportunityEntity).findOne({
+          where: {
+            inboxConversationId: locked.id,
+            tenantId: action.tenantId,
+            workspaceId: action.workspaceId,
+          },
+          order: { createdAt: 'DESC' },
+        })
+      )?.id ??
+      null;
+    return { locked, contact, opportunityId };
+  }
+
+  /** The company's LeadFlow settings the deciding agent runs on. */
+  private async settingsMetadataOf(
+    decision: InboxAgentDecisionEntity,
+  ): Promise<Record<string, unknown> | null> {
+    const agent = decision.agentId
+      ? await this.dataSource.getRepository(LeadFlowAgentEntity).findOneBy({
+          id: decision.agentId,
+          tenantId: decision.tenantId,
+          workspaceId: decision.workspaceId,
+        })
+      : null;
+    const settings = await this.dataSource
+      .getRepository(LeadFlowClientSettingsEntity)
+      .findOne({
+        where: agent?.settingsId
+          ? {
+              id: agent.settingsId,
+              tenantId: decision.tenantId,
+              workspaceId: decision.workspaceId,
+            }
+          : {
+              tenantId: decision.tenantId,
+              workspaceId: decision.workspaceId,
+              contextType: LeadFlowSettingsContextType.Agency,
+              agencyClientId: IsNull(),
+            },
+      });
+    return settings?.metadata ?? null;
+  }
+
+  /**
+   * The agent books the slot the contact chose (AG7). The conflict check and
+   * the insert are one transaction under the agenda's lock, so two contacts
+   * choosing the same time cannot both get it. Whatever happens, the result
+   * carries the text the contact will read: "confirmed" only exists in the
+   * outcome where the item does.
+   *
+   * No domain outcome is an error: a taken slot answers with other times, and
+   * nothing free at all becomes a request for the team (AG6), so the contact is
+   * never left without an answer.
+   */
+  private async scheduleAppointment(
+    action: InboxGovernedActionEntity,
+    decision: InboxAgentDecisionEntity,
+    conversation: InboxConversationEntity,
+  ): Promise<Record<string, unknown>> {
+    const planned = this.plannedAction(decision, action.actionKey);
+    const schedule = planned?.schedule as
+      | { slotId?: unknown; subject?: unknown; language?: unknown }
+      | undefined;
+    const slotId = safeRecordString(schedule?.slotId).trim();
+    if (!planned || planned.allowed !== true || !slotId)
+      throw new Error('schedule_appointment_invalid');
+    const subject = safeRecordString(schedule?.subject) || null;
+    const language = agendaLanguageOf(safeRecordString(schedule?.language));
+    const { availability, closedDates } = agendaRulesFromSettings(
+      await this.settingsMetadataOf(decision),
+    );
+    const assignedUserId = await this.resolveRequestAssignee(
+      action,
+      decision,
+      conversation,
+    );
+    return this.dataSource.transaction(async (manager) => {
+      const { locked, contact, opportunityId } = await this.lockForAppointment(
+        manager,
+        action,
+        decision,
+      );
+      const outcome = availability
+        ? await bookAgentAppointment(manager, {
+            conversation: locked,
+            availability,
+            closedDates,
+            slotId,
+            subject,
+            contactName: contact?.displayName ?? null,
+            opportunityId,
+            preferredAssigneeId: assignedUserId,
+            agentId: decision.agentId ?? null,
+            decisionId: decision.id,
+          })
+        : null;
+      const timezone = availability?.timezone ?? 'UTC';
+      let result: Record<string, unknown>;
+      if (outcome?.status === 'booked') {
+        result = {
+          outcome: 'booked',
+          appointmentId: outcome.itemId,
+          startAt: outcome.startAt.toISOString(),
+          endAt: outcome.endAt.toISOString(),
+          assigneeUserId: outcome.assigneeUserId,
+          replyText: composeBookingReply(
+            {
+              kind: 'booked',
+              label: slotLabel(outcome.startAt, timezone, language),
+            },
+            language,
+          ),
+        };
+      } else if (outcome?.status === 'already_scheduled') {
+        result = {
+          outcome: 'already_scheduled',
+          appointmentId: outcome.itemId,
+          startAt: outcome.startAt.toISOString(),
+          replyText: composeBookingReply(
+            {
+              kind: 'already_scheduled',
+              label: slotLabel(outcome.startAt, timezone, language),
+            },
+            language,
+          ),
+        };
+      } else if (outcome && outcome.alternatives.length > 0) {
+        result = {
+          outcome: 'unavailable',
+          reason: outcome.reason,
+          alternatives: outcome.alternatives.map((slot) => slot.id),
+          replyText: composeBookingReply(
+            {
+              kind: 'alternatives',
+              labels: outcome.alternatives.map((slot) =>
+                slotLabel(slot.startAt, timezone, language),
+              ),
+            },
+            language,
+          ),
+        };
+      } else {
+        // Nothing free to offer (or the agenda was switched off meanwhile):
+        // what the contact chose reaches the team as a request.
+        const request = await createAgentAppointmentRequest(manager, {
+          conversation: locked,
+          preference: `Horário escolhido pelo contato: ${slotId.replace('T', ' ')}`,
+          subject,
+          contactName: contact?.displayName ?? null,
+          opportunityId,
+          assignedUserId,
+          agentId: decision.agentId ?? null,
+          decisionId: decision.id,
+        });
+        result = {
+          outcome: 'requested',
+          reason: outcome?.reason ?? 'not_configured',
+          appointmentId: request.itemId,
+          created: request.created,
+          replyText: composeBookingReply(
+            { kind: 'team_will_confirm' },
+            language,
+          ),
+        };
+      }
+      await manager.getRepository(InboxConversationEventEntity).save({
+        id: action.auditRef,
+        tenantId: action.tenantId,
+        workspaceId: action.workspaceId,
+        conversationId: action.conversationId,
+        eventType:
+          result.outcome === 'booked'
+            ? 'appointment_booked'
+            : result.outcome === 'requested'
+              ? 'appointment_requested'
+              : 'appointment_booking_unavailable',
+        actorType: 'system',
+        actorUserId: null,
+        payload: {
+          actionId: action.id,
+          policyVersion: action.policyVersion,
+          outcome: result.outcome,
+          appointmentId: result.appointmentId ?? null,
+          slotId,
+        },
+      });
+      return result;
+    });
+  }
+
+  /**
+   * On a booking turn the reply the contact reads is the one the booking
+   * produced. `null`: this decision booked nothing, the model's reply goes out
+   * as always. `{ unresolved }`: it asked to book and the booking did not run
+   * (blocked, stale, failed): nothing goes out, because the model's words would
+   * speak for a booking that does not exist.
+   */
+  private async bookingReplyFor(
+    action: InboxGovernedActionEntity,
+    decision: InboxAgentDecisionEntity,
+  ): Promise<{ text: string } | { unresolved: true } | null> {
+    const booking = await this.dataSource
+      .getRepository(InboxGovernedActionEntity)
+      .findOneBy({
+        tenantId: action.tenantId,
+        workspaceId: action.workspaceId,
+        decisionId: decision.id,
+        actionType: 'schedule_appointment',
+      });
+    if (booking?.actionType !== 'schedule_appointment') return null;
+    const text = booking.applicationResult?.replyText;
+    return booking.status === 'applied' && typeof text === 'string' && text
+      ? { text }
+      : { unresolved: true };
   }
 
   /**

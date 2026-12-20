@@ -930,6 +930,27 @@ describe('InboxAgentRuntimeService safety contracts', () => {
     ).toBe(false);
   });
 
+  it('lets a reply cite the times the server listed, and only those (AG7)', () => {
+    const listed = JSON.stringify({
+      agendaSlots: [
+        'segunda-feira, 21/12 às 9h',
+        'terça-feira, 22/12 às 14h30',
+      ],
+    }).toLowerCase();
+    expect(
+      factualReplyIsSupported(
+        'Tenho segunda-feira, 21/12 às 9h ou terça-feira, 22/12 às 14h30. Qual prefere?',
+        listed,
+      ),
+    ).toBe(true);
+    expect(
+      factualReplyIsSupported(
+        'Tenho quarta-feira, 23/12 às 10h. Qual prefere?',
+        listed,
+      ),
+    ).toBe(false);
+  });
+
   it('publishes runtime transitions with retry-safe batch identity', async () => {
     const recordTransition = jest.fn().mockResolvedValue({ kind: 'applied' });
     const service = serviceWith({}, { recordTransition });
