@@ -32,6 +32,7 @@ import { SettingsCryptoService } from '../../common/crypto/settings-crypto.servi
 import { AssetAccessService } from '../../common/files/asset-access.service';
 import { authorizeInboxMessage } from './inbox-attachment-urls';
 import { FilesService } from '../../common/files/files.service';
+import { purgeInboxChannel } from './services/inbox-channel-purge';
 import {
   INBOX_CHANNEL_CUSTOM_NAME_METADATA_KEY,
   mapInboxChannel,
@@ -1704,8 +1705,8 @@ export class InboxService {
   }
 
   /**
-   * Removes the Inbox channel of a deleted widget. Conversations already synced
-   * keep their `channelId`, so history survives the disconnection.
+   * Erases the Inbox channel of a deleted widget, conversations included:
+   * deleting a Webchat is disconnecting it.
    */
   async retireWebchatChannel(input: {
     tenantId: string;
@@ -1715,8 +1716,8 @@ export class InboxService {
     scopeKind: Exclude<InboxScopeKind, 'legacy_unassigned'>;
     widgetId: string;
   }) {
-    await this.channelsRepository.update(
-      {
+    const channels = await this.channelsRepository.find({
+      where: {
         tenantId: input.tenantId,
         workspaceId: input.workspaceId,
         agencyClientId: input.agencyClientId ?? IsNull(),
@@ -1725,10 +1726,29 @@ export class InboxService {
         type: 'webchat',
         provider: 'lyra_webchat',
         externalId: input.widgetId,
-        deletedAt: IsNull(),
       },
-      { status: 'archived', connectionStatus: 'disconnected' },
-    );
+      withDeleted: true,
+    });
+
+    for (const channel of channels) {
+      const paths = await this.channelsRepository.manager.transaction(
+        (manager) =>
+          purgeInboxChannel(manager, {
+            tenantId: input.tenantId,
+            workspaceId: input.workspaceId,
+            channelId: channel.id,
+          }),
+      );
+      for (const path of paths) {
+        try {
+          await this.filesService.deleteObject({ bucket: 'private', path });
+        } catch {
+          this.logger.warn(
+            `Webchat channel ${channel.id}: a media object could not be removed from storage.`,
+          );
+        }
+      }
+    }
   }
 
   private async ensureWebchatChannel(input: {

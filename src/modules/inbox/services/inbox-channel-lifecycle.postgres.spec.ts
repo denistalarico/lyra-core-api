@@ -48,7 +48,7 @@ run('InboxChannelLifecycleService PostgreSQL isolation', () => {
     await resetFixtures();
   });
 
-  it('serializes concurrent disconnects and atomically preserves history while cancelling work', async () => {
+  it('erases the channel and its conversations on disconnect, once', async () => {
     const channel = await AgencyDataSource.getRepository(
       InboxChannelEntity,
     ).save({
@@ -89,9 +89,7 @@ run('InboxChannelLifecycleService PostgreSQL isolation', () => {
       qualificationStatus: 'qualified',
       metadata: {},
     });
-    const message = await AgencyDataSource.getRepository(
-      InboxMessageEntity,
-    ).save({
+    await AgencyDataSource.getRepository(InboxMessageEntity).save({
       tenantId,
       workspaceId,
       conversationId: conversation.id,
@@ -99,7 +97,7 @@ run('InboxChannelLifecycleService PostgreSQL isolation', () => {
       direction: 'inbound',
       senderType: 'contact',
       messageType: 'text',
-      content: 'mensagem preservada',
+      content: 'mensagem a apagar',
       status: 'received',
       attachments: [],
       metadata: {},
@@ -117,9 +115,7 @@ run('InboxChannelLifecycleService PostgreSQL isolation', () => {
       dueAt: new Date(),
       messageCount: 1,
     });
-    const decision = await AgencyDataSource.getRepository(
-      InboxAgentDecisionEntity,
-    ).save({
+    await AgencyDataSource.getRepository(InboxAgentDecisionEntity).save({
       tenantId,
       workspaceId,
       conversationId: conversation.id,
@@ -143,91 +139,35 @@ run('InboxChannelLifecycleService PostgreSQL isolation', () => {
       userId: actorUserId,
     } as never;
 
-    const results = await Promise.all([
-      service.execute(
-        ctx,
-        channel.id,
-        'disconnect',
-        'same-disconnect-key',
-        'piloto',
-      ),
-      service.execute(
-        ctx,
-        channel.id,
-        'disconnect',
-        'same-disconnect-key',
-        'piloto',
-      ),
+    const results = await Promise.allSettled([
+      service.execute(ctx, channel.id, 'disconnect', 'same-disconnect-key'),
+      service.execute(ctx, channel.id, 'disconnect', 'same-disconnect-key'),
     ]);
 
-    expect(results.map((item) => item.idempotent).sort()).toEqual([
-      false,
-      true,
+    // The second request serializes on the row lock and finds nothing left.
+    expect(results.map((item) => item.status).sort()).toEqual([
+      'fulfilled',
+      'rejected',
     ]);
-    const persistedChannel = await AgencyDataSource.getRepository(
+    for (const entity of [
       InboxChannelEntity,
-    ).findOneByOrFail({ id: channel.id });
-    expect(persistedChannel).toMatchObject({
-      status: 'inactive',
-      connectionStatus: 'disconnected',
-      aiEnabled: false,
-      accessTokenEncrypted: null,
-      verifyToken: null,
-      webhookSecret: null,
-      externalPhoneNumberId: 'phone-audit-id',
-      externalAccountId: 'waba-audit-id',
-      disconnectedBy: actorUserId,
-    });
-    await expect(
-      AgencyDataSource.getRepository(InboxMessageEntity).findOneByOrFail({
-        id: message.id,
-      }),
-    ).resolves.toBeDefined();
-    await expect(
-      AgencyDataSource.getRepository(InboxConversationEntity).findOneByOrFail({
-        id: conversation.id,
-      }),
-    ).resolves.toMatchObject({
-      aiEnabled: false,
-      ownershipState: 'paused',
-      ownershipVersion: 5,
-      ownershipReason: 'channel_disconnected',
-    });
-    await expect(
-      AgencyDataSource.getRepository(
-        InboxProcessingBatchEntity,
-      ).findOneByOrFail({ id: batch.id }),
-    ).resolves.toMatchObject({
-      status: 'cancelled',
-      errorCode: 'channel_disconnected',
-    });
-    await expect(
-      AgencyDataSource.getRepository(InboxAgentDecisionEntity).findOneByOrFail({
-        id: decision.id,
-      }),
-    ).resolves.toMatchObject({
-      status: 'invalidated',
-      errorCode: 'channel_disconnected',
-    });
-    expect(
-      await AgencyDataSource.getRepository(
-        InboxChannelLifecycleRequestEntity,
-      ).count(),
-    ).toBe(1);
+      InboxConversationEntity,
+      InboxMessageEntity,
+      InboxProcessingBatchEntity,
+      InboxAgentDecisionEntity,
+      InboxChannelLifecycleRequestEntity,
+    ]) {
+      await expect(
+        AgencyDataSource.getRepository(entity).countBy({ tenantId }),
+      ).resolves.toBe(0);
+    }
     expect(
       (
         await AgencyDataSource.getRepository(InboxDomainOutboxEntity).findBy({
           tenantId,
         })
-      )
-        .map((event) => event.eventName)
-        .sort(),
-    ).toEqual([
-      'inbox.channel.credential_removed',
-      'inbox.channel.disconnect_requested',
-      'inbox.channel.disconnected',
-      'inbox.channel.pending_work_cancelled',
-    ]);
+      ).map((event) => event.eventName),
+    ).toEqual(['inbox.channel.disconnected']);
   });
 
   it('does not resolve a channel from another workspace', async () => {

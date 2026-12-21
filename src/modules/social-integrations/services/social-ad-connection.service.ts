@@ -57,6 +57,9 @@ export class SocialAdConnectionService {
 
     this.applyClientScope(query, input.agencyClientId);
     this.applyCompanyScope(query, input.companyContextId);
+    // A disconnected row only keeps the metrics history readable; it is not a
+    // connection any more and never comes back as a card to reconnect.
+    query.andWhere('connection.credentialRemovedAt IS NULL');
     if (input.clientAreaSessionId)
       query.andWhere(
         "(connection.connectionStatus NOT IN ('pending','awaiting_selection') OR connection.metadata->'clientAreaBinding'->>'sessionId' = :clientAreaSessionId)",

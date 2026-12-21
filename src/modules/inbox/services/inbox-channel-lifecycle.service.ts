@@ -1,28 +1,34 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
+import { FilesService } from '../../../common/files/files.service';
 import type { RequestContext } from '../../../common/context/request-context.interface';
-import { LeadFlowAgentChannelBindingEntity } from '../../leadflow-agents/entities/leadflow-agent-channel-binding.entity';
 import { InboxChannelEntity } from '../entities/inbox-channel.entity';
 import { InboxChannelLifecycleRequestEntity } from '../entities/inbox-channel-lifecycle-request.entity';
 import { InboxDomainOutboxEntity } from '../entities/inbox-domain-outbox.entity';
 import { mapInboxChannel } from '../mappers/inbox-channel.mapper';
 import { LeadFlowAgentBindingReconcilerService } from '../../leadflow-agents/services/leadflow-agent-binding-reconciler.service';
 import { inboxEntityMatchesScope } from '../inbox-company-scope';
+import { purgeInboxChannel } from './inbox-channel-purge';
 
 type Operation = 'pause' | 'resume' | 'disconnect';
 
 @Injectable()
 export class InboxChannelLifecycleService {
+  private readonly logger = new Logger(InboxChannelLifecycleService.name);
+
   constructor(
     @InjectDataSource('agency') private readonly dataSource: DataSource,
     @Optional()
     private readonly bindingReconciler?: LeadFlowAgentBindingReconcilerService,
+    @Optional()
+    private readonly filesService?: FilesService,
   ) {}
 
   async execute(
@@ -35,6 +41,7 @@ export class InboxChannelLifecycleService {
     const key = this.requireIdempotencyKey(idempotencyKey);
     const workspaceId = this.requireWorkspace(ctx);
     const sanitizedReason = reason?.trim().slice(0, 500) || null;
+    let storedObjects: string[] = [];
 
     const result = await this.dataSource.transaction(async (manager) => {
       // Lock before reading the idempotency record. Concurrent requests with
@@ -64,6 +71,36 @@ export class InboxChannelLifecycleService {
       }
 
       const now = new Date();
+      // Disconnecting is not pausing: the channel and everything received
+      // through it are erased. Also clears rows left disconnected before this
+      // rule. A retry finds no channel and answers 404.
+      if (operation === 'disconnect') {
+        const view = mapInboxChannel(channel);
+        storedObjects = await purgeInboxChannel(manager, {
+          tenantId: ctx.tenantId,
+          workspaceId,
+          channelId,
+        });
+        await this.publish(manager, {
+          ctx,
+          workspaceId,
+          channel,
+          operation,
+          key,
+          now,
+          eventName: 'inbox.channel.disconnected',
+        });
+        return {
+          ok: true,
+          idempotent: false,
+          operation,
+          channel: {
+            ...view,
+            status: 'inactive',
+            connectionStatus: 'disconnected',
+          },
+        };
+      }
       if (operation === 'pause') {
         if (
           channel.connectionStatus === 'disconnected' ||
@@ -77,7 +114,7 @@ export class InboxChannelLifecycleService {
         channel.status = 'inactive';
         channel.aiEnabled = false;
         channel.suspendedAt = now;
-      } else if (operation === 'resume') {
+      } else {
         if (
           channel.connectionStatus === 'disconnected' ||
           channel.connectionStatus === 'disconnecting'
@@ -95,74 +132,6 @@ export class InboxChannelLifecycleService {
         channel.status = 'active';
         channel.aiEnabled = false;
         channel.suspendedAt = null;
-      } else {
-        if (channel.connectionStatus === 'disconnected') {
-          await this.recordRequest(manager, {
-            ctx,
-            workspaceId,
-            channel,
-            operation,
-            key,
-            reason: sanitizedReason,
-          });
-          return {
-            ok: true,
-            idempotent: true,
-            operation,
-            channel: mapInboxChannel(channel),
-          };
-        }
-        channel.connectionStatus = 'disconnecting';
-        channel.status = 'inactive';
-        channel.aiEnabled = false;
-        await manager.getRepository(InboxChannelEntity).save(channel);
-
-        await manager
-          .createQueryBuilder()
-          .update(LeadFlowAgentChannelBindingEntity)
-          .set({ status: 'disabled' as never })
-          .where('tenant_id = :tenantId AND workspace_id = :workspaceId', {
-            tenantId: ctx.tenantId,
-            workspaceId,
-          })
-          .andWhere(
-            "(external_ref = :channelId OR config->>'channelId' = :channelId)",
-            { channelId },
-          )
-          .execute();
-        await manager.query(
-          `UPDATE inbox_processing_batches SET status = 'cancelled', error_code = 'channel_disconnected', completed_at = now()
-           WHERE tenant_id = $1 AND workspace_id = $2 AND channel_id = $3 AND status IN ('pending','processing')`,
-          [ctx.tenantId, workspaceId, channelId],
-        );
-        await manager.query(
-          `UPDATE inbox_agent_decisions d SET status = 'invalidated', error_code = 'channel_disconnected', updated_at = now()
-           FROM inbox_processing_batches b
-           WHERE d.batch_id = b.id AND b.tenant_id = $1 AND b.workspace_id = $2 AND b.channel_id = $3
-             AND d.status = 'proposed'`,
-          [ctx.tenantId, workspaceId, channelId],
-        );
-        await manager.query(
-          `UPDATE inbox_conversations
-           SET ai_enabled = false,
-               ownership_state = CASE WHEN ownership_state = 'ai_active' THEN 'paused' ELSE ownership_state END,
-               ownership_version = CASE WHEN ownership_state = 'ai_active' THEN ownership_version + 1 ELSE ownership_version END,
-               ownership_reason = CASE WHEN ownership_state = 'ai_active' THEN 'channel_disconnected' ELSE ownership_reason END,
-               ownership_changed_at = CASE WHEN ownership_state = 'ai_active' THEN now() ELSE ownership_changed_at END,
-               updated_at = now()
-           WHERE tenant_id = $1 AND workspace_id = $2 AND channel_id = $3 AND ai_enabled = true`,
-          [ctx.tenantId, workspaceId, channelId],
-        );
-
-        channel.accessTokenEncrypted = null;
-        channel.verifyToken = null;
-        channel.webhookSecret = null;
-        channel.defaultAgentId = null;
-        channel.connectionStatus = 'disconnected';
-        channel.disconnectedAt = now;
-        channel.disconnectedBy = ctx.userId ?? null;
-        channel.disconnectReason = sanitizedReason;
-        channel.credentialRemovedAt = now;
       }
 
       channel.lifecycleVersion = (channel.lifecycleVersion || 0) + 1;
@@ -175,38 +144,15 @@ export class InboxChannelLifecycleService {
         key,
         reason: sanitizedReason,
       });
-      const eventNames =
-        operation === 'disconnect'
-          ? [
-              'inbox.channel.disconnect_requested',
-              'inbox.channel.pending_work_cancelled',
-              'inbox.channel.credential_removed',
-              'inbox.channel.disconnected',
-            ]
-          : [`inbox.channel.${operation === 'resume' ? 'resumed' : 'paused'}`];
-      const outbox = manager.getRepository(InboxDomainOutboxEntity);
-      for (const eventName of eventNames) {
-        await outbox.save(
-          outbox.create({
-            tenantId: ctx.tenantId,
-            workspaceId,
-            aggregateType: 'inbox_channel',
-            aggregateId: channel.id,
-            eventName,
-            eventVersion: 1,
-            idempotencyKey: `channel:${channel.id}:${operation}:${key}:${eventName}`,
-            payload: {
-              channelId: channel.id,
-              lifecycleVersion: channel.lifecycleVersion,
-              credentialRemoved: operation === 'disconnect',
-              pendingWorkCancelled: operation === 'disconnect',
-            },
-            status: 'pending',
-            attempts: 0,
-            availableAt: now,
-          }),
-        );
-      }
+      await this.publish(manager, {
+        ctx,
+        workspaceId,
+        channel,
+        operation,
+        key,
+        now,
+        eventName: `inbox.channel.${operation === 'resume' ? 'resumed' : 'paused'}`,
+      });
 
       return {
         ok: true,
@@ -221,7 +167,61 @@ export class InboxChannelLifecycleService {
         trigger: 'channel_resumed',
       });
     }
+    await this.removeStoredObjects(channelId, storedObjects);
     return result;
+  }
+
+  private async publish(
+    manager: EntityManager,
+    input: {
+      ctx: RequestContext;
+      workspaceId: string;
+      channel: InboxChannelEntity;
+      operation: Operation;
+      key: string;
+      now: Date;
+      eventName: string;
+    },
+  ) {
+    const { ctx, channel, operation, key, eventName } = input;
+    const outbox = manager.getRepository(InboxDomainOutboxEntity);
+    await outbox.save(
+      outbox.create({
+        tenantId: ctx.tenantId,
+        workspaceId: input.workspaceId,
+        aggregateType: 'inbox_channel',
+        aggregateId: channel.id,
+        eventName,
+        eventVersion: 1,
+        idempotencyKey: `channel:${channel.id}:${operation}:${key}:${eventName}`,
+        payload: {
+          channelId: channel.id,
+          lifecycleVersion: channel.lifecycleVersion,
+          credentialRemoved: operation === 'disconnect',
+          pendingWorkCancelled: operation === 'disconnect',
+        },
+        status: 'pending',
+        attempts: 0,
+        availableAt: input.now,
+      }),
+    );
+  }
+
+  /** Storage is outside the transaction: a failure only leaves an orphan. */
+  private async removeStoredObjects(channelId: string, paths: string[]) {
+    let failures = 0;
+    for (const path of paths) {
+      try {
+        await this.filesService?.deleteObject({ bucket: 'private', path });
+      } catch {
+        failures += 1;
+      }
+    }
+    if (failures) {
+      this.logger.warn(
+        `Channel ${channelId}: ${failures} media object(s) could not be removed from storage.`,
+      );
+    }
   }
 
   private async recordRequest(
