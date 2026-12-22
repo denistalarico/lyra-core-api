@@ -8,6 +8,7 @@ export const SOCIAL_ORGANIC_CONNECTION_MODES = [
   'tiktok_business',
   'linkedin',
   'threads',
+  'x',
 ] as const;
 
 export type SocialOrganicConnectionMode =

@@ -68,6 +68,8 @@ export const CONNECTION_MODES: Record<
   },
   // Threads use case of the Meta app: its own app ID/secret and host.
   threads: { provider: 'threads', allowedAssetTypes: ['threads_account'] },
+  // X: OAuth 2.0 with PKCE; dormant until its app credentials are configured.
+  x: { provider: 'x', allowedAssetTypes: ['x_account'] },
 };
 
 @Controller('social/organic')

@@ -80,6 +80,8 @@ export interface SocialOrganicOAuthProviderHooks {
     loginConfig: unknown;
     callbackUrl: URL;
     code: string;
+    /** The raw callback state, for providers that derive a PKCE verifier from it. */
+    state?: string;
   }): Promise<SocialOrganicOAuthTokenGrant>;
 
   discoverAssets(input: {

@@ -19,6 +19,7 @@ export const SOCIAL_TOGGLEABLE_CHANNELS = [
   'tiktok',
   'tiktok-ads',
   'threads',
+  'x',
 ] as const;
 export type SocialToggleableChannel =
   (typeof SOCIAL_TOGGLEABLE_CHANNELS)[number];

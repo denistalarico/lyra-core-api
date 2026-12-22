@@ -130,6 +130,10 @@ import {
   ThreadsOAuthProvider,
   ThreadsPublisherAdapter,
   ThreadsPublisherRegistration,
+  XApiClient,
+  XOAuthProvider,
+  XPublisherAdapter,
+  XPublisherRegistration,
   YoutubeApiClient,
   YoutubePublisherAdapter,
   YoutubePublisherRegistration,
@@ -154,8 +158,9 @@ export function createMetaOrganicOAuthProviders(
   linkedin: LinkedInOrganicOAuthProvider,
   tiktokBusiness: TiktokBusinessOAuthProvider,
   threads: ThreadsOAuthProvider,
+  x: XOAuthProvider,
 ) {
-  return [meta, instagram, tiktok, linkedin, tiktokBusiness, threads];
+  return [meta, instagram, tiktok, linkedin, tiktokBusiness, threads, x];
 }
 
 /** D-I4 (b): one analytics implementation per provider; YT/TT/LI plug here. */
@@ -265,6 +270,7 @@ export function createOrganicHealthProviders(
         LinkedInOrganicOAuthProvider,
         TiktokBusinessOAuthProvider,
         ThreadsOAuthProvider,
+        XOAuthProvider,
       ],
     },
     SocialOrganicCredentialResolver,
@@ -316,6 +322,12 @@ export function createOrganicHealthProviders(
     ThreadsPublisherAdapter,
     ThreadsPublisherRegistration,
     ThreadsDeauthorizationService,
+    // X: OAuth 2.0 + PKCE, text and images. Dormant without SOCIAL_X_* and
+    // publishing stays behind `SOCIAL_PUBLICATION_X_ENABLED`.
+    XApiClient,
+    XOAuthProvider,
+    XPublisherAdapter,
+    XPublisherRegistration,
     // LI-ORG-BE: LinkedIn Pages (`oauth_user`, 500 calls/day while Development).
     LinkedInCallBudget,
     LinkedInOrganicApiClient,

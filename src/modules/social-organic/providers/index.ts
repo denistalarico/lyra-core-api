@@ -8,3 +8,4 @@ export * from './threads';
 export * from './social-publisher-adapter.conformance';
 export * from './social-publisher.adapter';
 export * from './social-publisher.registry';
+export * from './x';

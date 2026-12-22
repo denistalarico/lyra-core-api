@@ -506,6 +506,7 @@ export class SocialOrganicOAuthService {
           loginConfig: hooks.configuration.loginConfig,
           callbackUrl: hooks.configuration.callbackUrl,
           code: input.code,
+          state: input.state,
         });
 
         if (!grant.accessToken?.trim()) throw new Error('empty_grant');
