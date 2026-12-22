@@ -229,9 +229,17 @@ export class ThreadsApiClient {
   }
 
   async profile(accessToken: string): Promise<ThreadsProfile> {
-    const data = await this.get('/me', accessToken, {
-      fields: 'id,username,name,threads_profile_picture_url',
-    });
+    let data: Record<string, unknown>;
+    try {
+      data = await this.get('/me', accessToken, {
+        fields: 'id,username,name,threads_profile_picture_url',
+      });
+    } catch (error) {
+      // 100 = a requested field is not available: the id is all we need.
+      if (!(error instanceof ThreadsApiError) || error.code !== 100)
+        throw error;
+      data = await this.get('/me', accessToken, { fields: 'id,username' });
+    }
     const id = identifier(data.id);
     if (!id) throw new ThreadsApiError(200, null);
     return {

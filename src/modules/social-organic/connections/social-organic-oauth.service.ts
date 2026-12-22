@@ -509,7 +509,12 @@ export class SocialOrganicOAuthService {
         });
 
         if (!grant.accessToken?.trim()) throw new Error('empty_grant');
-      } catch {
+      } catch (error) {
+        this.logFailureCause(
+          hooks.configuration.provider,
+          'token_exchange',
+          error,
+        );
         await this.failConnection(
           connections,
           connection,
@@ -524,7 +529,12 @@ export class SocialOrganicOAuthService {
         discovered = await hooks.discoverAssets({
           accessToken: grant.accessToken,
         });
-      } catch {
+      } catch (error) {
+        this.logFailureCause(
+          hooks.configuration.provider,
+          'asset_discovery',
+          error,
+        );
         await this.failConnection(
           connections,
           connection,
@@ -698,6 +708,18 @@ export class SocialOrganicOAuthService {
     return raw.filter(
       (assetType): assetType is string =>
         typeof assetType === 'string' && assetType.trim().length > 0,
+    );
+  }
+
+  /** Cause of a provider failure: error class plus numeric status/code only, never a message. */
+  private logFailureCause(provider: string, step: string, error: unknown) {
+    const detail = error as { status?: unknown; code?: unknown } | null;
+    const number = (value: unknown) =>
+      typeof value === 'number' ? String(value) : 'n/a';
+    this.logger.warn(
+      `social_organic_oauth_${step}_failed provider=${provider} error=${
+        error instanceof Error ? error.name : 'unknown'
+      } status=${number(detail?.status)} code=${number(detail?.code)}`,
     );
   }
 
