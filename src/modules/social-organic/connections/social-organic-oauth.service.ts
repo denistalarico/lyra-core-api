@@ -711,15 +711,21 @@ export class SocialOrganicOAuthService {
     );
   }
 
-  /** Cause of a provider failure: error class plus numeric status/code only, never a message. */
+  /** Cause of a provider failure: error class, numeric status/code and the provider's sanitized detail when it offers one. */
   private logFailureCause(provider: string, step: string, error: unknown) {
-    const detail = error as { status?: unknown; code?: unknown } | null;
+    const detail = error as {
+      status?: unknown;
+      code?: unknown;
+      detail?: unknown;
+    } | null;
     const number = (value: unknown) =>
       typeof value === 'number' ? String(value) : 'n/a';
     this.logger.warn(
       `social_organic_oauth_${step}_failed provider=${provider} error=${
         error instanceof Error ? error.name : 'unknown'
-      } status=${number(detail?.status)} code=${number(detail?.code)}`,
+      } status=${number(detail?.status)} code=${number(detail?.code)}${
+        typeof detail?.detail === 'string' ? ` detail=${detail.detail}` : ''
+      }`,
     );
   }
 

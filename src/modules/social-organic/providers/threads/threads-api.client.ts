@@ -15,6 +15,8 @@ export class ThreadsApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: number | null,
+    /** Meta's error text, truncated and stripped of token-like strings. For diagnostics logs only. */
+    readonly detail: string | null = null,
   ) {
     super(`threads_${status}_${code ?? 'unknown'}`);
     this.name = 'ThreadsApiError';
@@ -466,6 +468,11 @@ export class ThreadsApiClient {
       throw new ThreadsApiError(
         response.status,
         typeof error.code === 'number' ? error.code : null,
+        typeof error.message === 'string'
+          ? error.message
+              .replace(/[A-Za-z0-9_-]{24,}/g, '[redacted]')
+              .slice(0, 200)
+          : null,
       );
     }
     return payload;
