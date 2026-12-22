@@ -1003,6 +1003,7 @@ export function normalizeDestinationOptions(
     options.madeForKids = input.madeForKids;
   }
   if (input.categoryId) options.categoryId = input.categoryId;
+  if (input.textOnly === true) options.textOnly = true;
   const cover: SocialContentDestinationCover = {};
   if (input.cover?.mediaAssetId) cover.mediaAssetId = input.cover.mediaAssetId;
   if (

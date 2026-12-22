@@ -57,6 +57,10 @@ export class SocialContentDestinationOptionsDto {
   categoryId?: string;
 
   @IsOptional()
+  @IsBoolean()
+  textOnly?: boolean;
+
+  @IsOptional()
   @ValidateNested()
   @Type(() => SocialContentDestinationCoverDto)
   cover?: SocialContentDestinationCoverDto;

@@ -127,6 +127,9 @@ export class SocialPublicationService {
       : dto.mediaAssetId
         ? [dto.mediaAssetId]
         : [];
+    if (destination.options?.textOnly && mediaAssetIds.length) {
+      throw new BadRequestException('text_only_destination_takes_no_media');
+    }
     if (mediaAssetIds.length > 10) {
       throw new BadRequestException(
         'A publication supports at most 10 media assets.',

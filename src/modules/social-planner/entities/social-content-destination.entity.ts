@@ -20,6 +20,8 @@ export interface SocialContentDestinationOptions {
   madeForKids?: boolean;
   /** YouTube category id. */
   categoryId?: string;
+  /** Threads/X: publish the caption alone, never the item's media. */
+  textOnly?: boolean;
   /**
    * Video cover (2026-11-18): an uploaded image (`video_cover` media) and/or
    * the moment of the video to use. Never blocks a publication: a network
