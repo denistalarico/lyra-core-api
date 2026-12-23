@@ -31,7 +31,10 @@ import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity'
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
 import { InboxMessageEntity } from '../../inbox/entities/inbox-message.entity';
 import { InboxSettingsEntity } from '../../inbox/entities/inbox-settings.entity';
-import { LeadFlowBusinessModeTemplateEntity } from '../../leadflow-settings/entities';
+import {
+  LeadFlowBusinessModeTemplateEntity,
+  LeadFlowClientSettingsEntity,
+} from '../../leadflow-settings/entities';
 import { describePostgresIntegration } from '../../../testing/postgres-integration';
 import { deleteFixtureTenant } from '../../../testing/fixture-tenant';
 
@@ -71,6 +74,7 @@ run('LeadFlow Automations shadow runtime PostgreSQL', () => {
     );
     const fieldCatalog = new CrmOpportunityFieldCatalogService(
       AgencyDataSource.getRepository(LeadFlowBusinessModeTemplateEntity),
+      AgencyDataSource.getRepository(LeadFlowClientSettingsEntity),
     );
     const loader = new LeadFlowAutomationContextLoaderService(
       AgencyDataSource.getRepository(InboxConversationEntity),

@@ -230,8 +230,11 @@ export class CrmController {
   listOpportunityFields(
     @RequestContextData() ctx: RequestContext,
     @Query('businessMode') businessMode?: string,
+    @Query('forPolicies') forPolicies?: string,
   ) {
-    return this.fieldCatalog.listFields(ctx, businessMode ?? null);
+    return this.fieldCatalog.listFields(ctx, businessMode ?? null, {
+      forPolicies: forPolicies === 'true',
+    });
   }
 
   /**

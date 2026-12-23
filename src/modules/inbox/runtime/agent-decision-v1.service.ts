@@ -9,6 +9,7 @@ import {
   AGENT_CLOSE_REASONS,
   AgentDecisionV1,
 } from './inbox-runtime.contracts';
+import { registeredOffers } from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import type { ConversationPlaybook } from '../../leadflow-settings/types/conversation-playbook.types';
 import type { CrmAiStageTransitionCatalog } from '../../crm/services/crm-stage-transition-policy.service';
 import {
@@ -443,6 +444,11 @@ export class AgentDecisionPromptBuilder {
       'Com handoff=false ninguém da equipe é avisado: nunca diga que vai confirmar, verificar ou consultar a equipe. Se a informação não existir no contexto, diga que não a tem por aqui e ofereça chamar uma pessoa, ou siga com a próxima pergunta.',
       'Quando companyContext listar as cidades, os bairros ou os convênios que a empresa atende, trate a lista como completa: se o que o contato pediu não estiver nela, diga com clareza que hoje a empresa não atende e cite o que atende, sem encerrar a conversa (disposition continue). Sem a lista, ou se ela for só uma descrição geral (um raio, uma região, "entre outros"), não conclua que não atende.',
       'Nunca invente preço, desconto, horário, disponibilidade, política, garantia, serviço ou link.',
+      ...(registeredOffers(input.companyContext).length > 0
+        ? [
+            'Quando o contato demonstrar interesse claro em UM produto ou serviço cadastrado em companyContext.offers, preencha service com o nome exato dessa oferta, copiado como está no cadastro. Se ele ainda não escolheu, falou de mais de uma oferta ou de algo que não está no cadastro, deixe service null. Nunca invente nem abrevie o nome.',
+          ]
+        : []),
       'Se companyContext.truncatedSections existir, essas seções foram omitidas por limite de espaço: não conclua que a informação não existe; diga que não a tem por aqui e ofereça chamar uma pessoa.',
       'operationalRules é a fonte canônica de disponibilidade e fechamentos: respeite seus períodos, nunca prometa um recurso marcado como unavailable/closed e só informe liberação quando houver regra available compatível.',
       'Proponha sempre dois rascunhos de follow-up para o caso de o lead não responder: follow_text para ainda hoje e follow_text_next_day para o dia seguinte. São rascunhos; você não os envia nem afirma que serão enviados.',

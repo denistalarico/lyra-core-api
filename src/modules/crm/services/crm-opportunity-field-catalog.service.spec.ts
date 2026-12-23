@@ -1,6 +1,9 @@
 import type { Repository } from 'typeorm';
 import type { RequestContext } from '../../../common/context/request-context.interface';
-import type { LeadFlowBusinessModeTemplateEntity } from '../../leadflow-settings/entities';
+import type {
+  LeadFlowBusinessModeTemplateEntity,
+  LeadFlowClientSettingsEntity,
+} from '../../leadflow-settings/entities';
 import { CrmOpportunityFieldCatalogService } from './crm-opportunity-field-catalog.service';
 
 const ctx = {
@@ -8,14 +11,25 @@ const ctx = {
   workspaceId: 'workspace-1',
 } as RequestContext;
 
-function build(template: Partial<LeadFlowBusinessModeTemplateEntity> | null) {
+function build(
+  template: Partial<LeadFlowBusinessModeTemplateEntity> | null,
+  settings: Partial<LeadFlowClientSettingsEntity> | null = null,
+) {
   const findOne = jest.fn().mockResolvedValue(template);
   const repository = {
     findOne,
   } as unknown as Repository<LeadFlowBusinessModeTemplateEntity>;
+  const settingsFindOne = jest.fn().mockResolvedValue(settings);
+  const settingsRepository = {
+    findOne: settingsFindOne,
+  } as unknown as Repository<LeadFlowClientSettingsEntity>;
   return {
-    service: new CrmOpportunityFieldCatalogService(repository),
+    service: new CrmOpportunityFieldCatalogService(
+      repository,
+      settingsRepository,
+    ),
     findOne,
+    settingsFindOne,
   };
 }
 
@@ -28,9 +42,9 @@ describe('CrmOpportunityFieldCatalogService', () => {
     expect(catalog.businessModeResolved).toBe(false);
     // No mode means no business-mode qualification fields, but core and the
     // always-available Lead Score projection fields are still offered.
-    expect(catalog.fields.every((spec) => spec.origin !== 'business_mode')).toBe(
-      true,
-    );
+    expect(
+      catalog.fields.every((spec) => spec.origin !== 'business_mode'),
+    ).toBe(true);
     expect(catalog.fields.some((spec) => spec.key === 'leadScore.band')).toBe(
       true,
     );
@@ -105,6 +119,50 @@ describe('CrmOpportunityFieldCatalogService', () => {
       expect(result.resolved).toBe(true);
       expect(result.fields.map((spec) => spec.key)).toEqual([
         'businessContext.a',
+      ]);
+    });
+  });
+
+  describe('policy catalog', () => {
+    it('keeps contact and product fields out of the default catalog', async () => {
+      const { service, settingsFindOne } = build(null);
+
+      const catalog = await service.listFields(ctx, null);
+
+      expect(
+        catalog.fields.some((spec) => spec.key.startsWith('contact.')),
+      ).toBe(false);
+      expect(catalog.productOffers).toBeUndefined();
+      expect(settingsFindOne).not.toHaveBeenCalled();
+    });
+
+    it('offers the contact fields and the registered products to policies', async () => {
+      const { service } = build(null, {
+        companyContextPublished: {
+          offers: [
+            { name: 'Gestão de tráfego', price: 'R$ 1.000' },
+            'Site institucional',
+            { name: 'Gestão de tráfego' },
+          ],
+        },
+      } as unknown as Partial<LeadFlowClientSettingsEntity>);
+
+      const catalog = await service.listFields(ctx, null, {
+        forPolicies: true,
+      });
+
+      const keys = catalog.fields.map((spec) => spec.key);
+      expect(keys).toEqual(
+        expect.arrayContaining([
+          'contact.type',
+          'contact.documentNumber',
+          'contact.address.city',
+          'businessContext.service',
+        ]),
+      );
+      expect(catalog.productOffers).toEqual([
+        'Gestão de tráfego',
+        'Site institucional',
       ]);
     });
   });

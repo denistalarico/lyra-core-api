@@ -745,7 +745,7 @@ export class InboxAgentRuntimeService {
         publishedContext,
         agentProfile.attendance,
       );
-      const allowedServices = canonicalStringList(agentContext.offers);
+      const allowedServices = registeredOffers(agentContext);
       const operationalRules = settings
         ? projectLeadFlowOperationalRules(
             await this.dataSource

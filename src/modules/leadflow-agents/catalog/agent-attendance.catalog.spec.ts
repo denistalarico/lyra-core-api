@@ -3,6 +3,7 @@ import {
   attendanceFieldKey,
   normalizeAgentAttendance,
   readAgentAttendance,
+  registeredOffers,
   resolveHandoffWhen,
 } from './agent-attendance.catalog';
 
@@ -227,5 +228,27 @@ describe('normalizeAgentAttendance', () => {
       'forma_de_pagamento_troco',
     );
     expect(attendanceFieldKey('!!!')).toBe('info');
+  });
+});
+
+describe('registeredOffers', () => {
+  it('reads names from structured offers and plain strings alike', () => {
+    expect(
+      registeredOffers({
+        offers: [
+          { name: ' Corte ', price: 'R$ 50' },
+          'Barba',
+          { title: 'Hidratação' },
+          { name: '   ' },
+          { description: 'sem nome' },
+          42,
+        ],
+      }),
+    ).toEqual(['Corte', 'Barba', 'Hidratação']);
+  });
+
+  it('is empty without a list of offers', () => {
+    expect(registeredOffers(null)).toEqual([]);
+    expect(registeredOffers({ offers: 'Corte' })).toEqual([]);
   });
 });

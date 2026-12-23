@@ -10,8 +10,11 @@ import { DataSource, EntityManager, IsNull, Raw } from 'typeorm';
 import { RequestContext } from '../../../common/context/request-context.interface';
 import { InboxMessageEntity } from '../../inbox/entities/inbox-message.entity';
 import { hasBasicContactData } from '../../contacts/contact-basic-data';
+import { ContactAddressEntity } from '../../contacts/entities/contact-address.entity';
+import { ContactEntity } from '../../contacts/entities/contact.entity';
 import {
   isAddressableOpportunityField,
+  isContactField,
   isFollowUpField,
   isLeadScoreField,
 } from '../catalog/crm-opportunity-field.catalog';
@@ -39,6 +42,19 @@ import { readOpportunityFollowUp } from './crm-opportunity-follow-up';
  * unscored lead rather than treating "we could not tell" as "the answer is no".
  */
 type LeadScoreProjection = { score: number; band: string } | null;
+
+/**
+ * Facts read from outside the opportunity row, loaded only when a policy under
+ * evaluation references them: the Lead Score and the linked contact (with its
+ * main address). `contact` is `null` when the opportunity has no contact, which
+ * every operator treats as "no value".
+ */
+type PolicyProjection = {
+  leadScore: LeadScoreProjection;
+  contact: Record<string, unknown> | null;
+};
+
+const EMPTY_PROJECTION: PolicyProjection = { leadScore: null, contact: null };
 
 export type CrmAiStageTransitionCatalog = {
   opportunityId: string;
@@ -369,21 +385,11 @@ export class CrmStageTransitionPolicyService {
       order: { sortOrder: 'ASC' },
     });
     const targetById = new Map(targets.map((stage) => [stage.id, stage]));
-    const leadScore = configured.some((policy) =>
-      this.contractReferencesLeadScore(
-        policy.requiredFields,
-        policy.conditionContract,
-      ),
-    )
-      ? await this.loadLeadScore(
-          this.dataSource,
-          {
-            tenantId: opportunity.tenantId,
-            workspaceId: opportunity.workspaceId,
-          },
-          opportunity.id,
-        )
-      : null;
+    const projection = await this.loadProjection(
+      this.dataSource,
+      opportunity,
+      configured,
+    );
 
     const eligible = configured
       .map((policy) => ({ policy, target: targetById.get(policy.toStageId) }))
@@ -401,10 +407,10 @@ export class CrmStageTransitionPolicyService {
       .sort((left, right) => left.target.sortOrder - right.target.sortOrder)
       .find(({ policy }) => {
         const fieldsPresent = policy.requiredFields.every((field) =>
-          this.isPresent(this.readField(opportunity, field, leadScore)),
+          this.isPresent(this.readField(opportunity, field, projection)),
         );
         const conditionsMet = (policy.conditionContract.all ?? []).every(
-          (condition) => this.matches(opportunity, condition, leadScore),
+          (condition) => this.matches(opportunity, condition, projection),
         );
         return fieldsPresent && conditionsMet;
       });
@@ -534,21 +540,11 @@ export class CrmStageTransitionPolicyService {
     const targets = new Map(targetStages.map((stage) => [stage.id, stage]));
     // One read per opportunity, and only when some destination gates on the
     // score — the catalog must not query a table no policy here consults.
-    const leadScore = aiPolicies.some((policy) =>
-      this.contractReferencesLeadScore(
-        policy.requiredFields,
-        policy.conditionContract,
-      ),
-    )
-      ? await this.loadLeadScore(
-          this.dataSource,
-          {
-            tenantId: opportunity.tenantId,
-            workspaceId: opportunity.workspaceId,
-          },
-          opportunity.id,
-        )
-      : null;
+    const projection = await this.loadProjection(
+      this.dataSource,
+      opportunity,
+      aiPolicies,
+    );
     const destinations = aiPolicies.flatMap((policy) => {
       const target = targets.get(policy.toStageId);
       if (
@@ -559,13 +555,13 @@ export class CrmStageTransitionPolicyService {
         return [];
       }
       const presentFields = policy.requiredFields.filter((field) =>
-        this.isPresent(this.readField(opportunity, field, leadScore)),
+        this.isPresent(this.readField(opportunity, field, projection)),
       );
       const missingFields = policy.requiredFields.filter(
         (field) => !presentFields.includes(field),
       );
       const failedConditions = (policy.conditionContract.all ?? []).filter(
-        (condition) => !this.matches(opportunity, condition, leadScore),
+        (condition) => !this.matches(opportunity, condition, projection),
       );
       return [
         {
@@ -897,18 +893,12 @@ export class CrmStageTransitionPolicyService {
       targetStage,
       effectiveActor,
     );
-    const leadScore = this.contractReferencesLeadScore(
-      policy.requiredFields,
-      policy.conditionContract,
-    )
-      ? await this.loadLeadScore(
-          manager,
-          { tenantId: this.tenantId(ctx), workspaceId: this.workspaceId(ctx) },
-          opportunity.id,
-        )
-      : null;
+    const projection = await this.loadProjection(manager, opportunity, [
+      policy,
+    ]);
     const missingFields = policy.requiredFields.filter(
-      (field) => !this.isPresent(this.readField(opportunity, field, leadScore)),
+      (field) =>
+        !this.isPresent(this.readField(opportunity, field, projection)),
     );
     if (missingFields.length > 0) {
       throw new ConflictException({
@@ -921,7 +911,7 @@ export class CrmStageTransitionPolicyService {
       });
     }
     const failedConditions = (policy.conditionContract.all ?? []).filter(
-      (condition) => !this.matches(opportunity, condition, leadScore),
+      (condition) => !this.matches(opportunity, condition, projection),
     );
     if (failedConditions.length > 0) {
       throw new ConflictException({
@@ -1112,9 +1102,9 @@ export class CrmStageTransitionPolicyService {
   private matches(
     opportunity: CrmOpportunityEntity,
     condition: CrmStageTransitionCondition,
-    leadScore: LeadScoreProjection,
+    projection: PolicyProjection,
   ): boolean {
-    const actual = this.readField(opportunity, condition.field, leadScore);
+    const actual = this.readField(opportunity, condition.field, projection);
     if (condition.operator === 'present') return this.isPresent(actual);
     if (condition.operator === 'equals') return actual === condition.value;
     if (condition.operator === 'not_equals') return actual !== condition.value;
@@ -1150,13 +1140,16 @@ export class CrmStageTransitionPolicyService {
   private readField(
     opportunity: CrmOpportunityEntity,
     field: string,
-    leadScore: LeadScoreProjection,
+    projection: PolicyProjection,
   ): unknown {
     // The score is not on the opportunity by design; read it from the
     // projection loaded for this evaluation. Absent when unscored, which every
     // operator treats as "no value" rather than a silent zero.
-    if (field === 'leadScore.band') return leadScore?.band ?? undefined;
-    if (field === 'leadScore.score') return leadScore?.score ?? undefined;
+    if (field === 'leadScore.band')
+      return projection.leadScore?.band ?? undefined;
+    if (field === 'leadScore.score')
+      return projection.leadScore?.score ?? undefined;
+    if (isContactField(field)) return projection.contact?.[field] ?? undefined;
     if (isFollowUpField(field)) {
       const stepKey = field.slice('followUp.'.length);
       return readOpportunityFollowUp(opportunity).attempts.find(
@@ -1191,6 +1184,88 @@ export class CrmStageTransitionPolicyService {
       (policy.requiredFields.length > 0 ||
         (policy.conditionContract.all?.length ?? 0) > 0)
     );
+  }
+
+  /**
+   * Loads what the policies under evaluation read from outside the opportunity.
+   * Each source is queried only when some policy actually references it, so a
+   * policy that never mentions the score or the contact pays for neither.
+   */
+  private async loadProjection(
+    reader: DataSource | EntityManager,
+    opportunity: CrmOpportunityEntity,
+    policies: CrmStageTransitionPolicyEntity[],
+  ): Promise<PolicyProjection> {
+    const scope = {
+      tenantId: opportunity.tenantId,
+      workspaceId: opportunity.workspaceId,
+    };
+    const readsScore = policies.some((policy) =>
+      this.contractReferencesLeadScore(
+        policy.requiredFields,
+        policy.conditionContract,
+      ),
+    );
+    const readsContact = policies.some((policy) =>
+      this.contractReferencesContact(
+        policy.requiredFields,
+        policy.conditionContract,
+      ),
+    );
+    if (!readsScore && !readsContact) return EMPTY_PROJECTION;
+
+    return {
+      leadScore: readsScore
+        ? await this.loadLeadScore(reader, scope, opportunity.id)
+        : null,
+      contact: readsContact
+        ? await this.loadContactFacts(reader, scope, opportunity.contactId)
+        : null,
+    };
+  }
+
+  private contractReferencesContact(
+    requiredFields: string[],
+    contract: CrmStageTransitionConditionContract,
+  ): boolean {
+    if (requiredFields.some((field) => isContactField(field))) return true;
+    return (contract.all ?? []).some((condition) =>
+      isContactField(condition.field),
+    );
+  }
+
+  /**
+   * The linked contact's facts keyed by the catalog's `contact.*` paths. The
+   * address is the contact's main one, or the oldest when none is marked main.
+   */
+  private async loadContactFacts(
+    reader: DataSource | EntityManager,
+    scope: { tenantId: string; workspaceId: string },
+    contactId: string | null,
+  ): Promise<Record<string, unknown> | null> {
+    if (!contactId) return null;
+    const contact = await reader.getRepository(ContactEntity).findOne({
+      where: { id: contactId, ...scope },
+    });
+    if (!contact) return null;
+
+    const addresses = await reader.getRepository(ContactAddressEntity).find({
+      where: { contactId, ...scope },
+      order: { createdAt: 'ASC' },
+    });
+    const address =
+      addresses.find((item) => item.type === 'main') ?? addresses[0] ?? null;
+
+    return {
+      'contact.type': contact.type,
+      'contact.documentNumber': contact.documentNumber,
+      'contact.legalName': contact.legalName,
+      'contact.jobTitle': contact.jobTitle,
+      'contact.address.street': address?.street ?? null,
+      'contact.address.city': address?.city ?? null,
+      'contact.address.state': address?.state ?? null,
+      'contact.address.postalCode': address?.postalCode ?? null,
+    };
   }
 
   /**

@@ -47,7 +47,8 @@ export type CrmOpportunityFieldGroup =
   | 'deal'
   | 'schedule'
   | 'outcome'
-  | 'system';
+  | 'system'
+  | 'product';
 
 /** One value a field is known to take, named for an operator. */
 export interface CrmOpportunityFieldOption {
@@ -179,6 +180,59 @@ export const CRM_CORE_OPPORTUNITY_FIELDS: readonly CrmOpportunityFieldSpec[] = [
 
 const CORE_KEYS = new Set(CRM_CORE_OPPORTUNITY_FIELDS.map((spec) => spec.key));
 
+/** Prefix of the fields read from the contact linked to the opportunity. */
+export const CRM_CONTACT_FIELD_PREFIX = 'contact.';
+
+const CONTACT_TYPE_OPTIONS: readonly CrmOpportunityFieldOption[] = [
+  { value: 'person', label: 'Pessoa física' },
+  { value: 'organization', label: 'Empresa' },
+];
+
+/**
+ * Facts about the contact record (not the opportunity's denormalised copy of
+ * name, e-mail and phone). They are read from the linked contact when a policy
+ * evaluates, so an opportunity without a contact simply has no value for them.
+ */
+export const CRM_CONTACT_FIELDS: readonly CrmOpportunityFieldSpec[] = [
+  contactField(
+    'contact.type',
+    'Tipo de contato (pessoa ou empresa)',
+    'enum',
+    CONTACT_TYPE_OPTIONS,
+  ),
+  contactField('contact.documentNumber', 'CPF ou CNPJ', 'text'),
+  contactField('contact.legalName', 'Razão social', 'text'),
+  contactField('contact.jobTitle', 'Cargo', 'text'),
+  contactField('contact.address.street', 'Endereço (rua)', 'text'),
+  contactField('contact.address.city', 'Cidade', 'text'),
+  contactField('contact.address.state', 'Estado', 'text'),
+  contactField('contact.address.postalCode', 'CEP', 'text'),
+];
+
+const CONTACT_KEYS = new Set(CRM_CONTACT_FIELDS.map((spec) => spec.key));
+
+/** Whether a key addresses the linked contact rather than an opportunity column. */
+export function isContactField(key: string): boolean {
+  return CONTACT_KEYS.has(key);
+}
+
+/**
+ * The service the agent identified, always one of the company's registered
+ * offers (the runtime refuses any other name). It is the field a "product →
+ * stage" rule compares against.
+ */
+export const CRM_PRODUCT_INTEREST_KEY = 'businessContext.service';
+
+export const CRM_PRODUCT_INTEREST_FIELD: CrmOpportunityFieldSpec = {
+  key: CRM_PRODUCT_INTEREST_KEY,
+  label: 'Produto ou serviço de interesse',
+  type: 'text',
+  origin: 'core',
+  group: 'product',
+  developerOnly: false,
+  essential: false,
+};
+
 export const CRM_FOLLOW_UP_FIELDS: readonly CrmOpportunityFieldSpec[] = [
   followUpField('d0', 'Follow D+0'),
   followUpField('d1', 'Follow D+1'),
@@ -263,6 +317,7 @@ export function isAddressableOpportunityField(key: string): boolean {
   if (CORE_KEYS.has(key)) return true;
   if (FOLLOW_UP_KEYS.has(key)) return true;
   if (LEAD_SCORE_KEYS.has(key)) return true;
+  if (CONTACT_KEYS.has(key)) return true;
   if (!key.startsWith(CRM_BUSINESS_CONTEXT_PREFIX)) return false;
   return CRM_BUSINESS_CONTEXT_KEY_PATTERN.test(
     key.slice(CRM_BUSINESS_CONTEXT_PREFIX.length),
@@ -370,6 +425,24 @@ function field(
     origin: 'core',
     group,
     developerOnly,
+    essential: false,
+    ...(options ? { options } : {}),
+  };
+}
+
+function contactField(
+  key: string,
+  label: string,
+  type: CrmOpportunityFieldType,
+  options?: readonly CrmOpportunityFieldOption[],
+): CrmOpportunityFieldSpec {
+  return {
+    key,
+    label,
+    type,
+    origin: 'core',
+    group: 'contact',
+    developerOnly: false,
     essential: false,
     ...(options ? { options } : {}),
   };

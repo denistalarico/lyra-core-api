@@ -503,10 +503,29 @@ export function registeredOffers(context: unknown): string[] {
       : undefined;
   if (!Array.isArray(offers)) return [];
   return offers
-    .filter((item): item is string => typeof item === 'string')
-    .map((item) => item.trim())
-    .filter(Boolean)
+    .map(offerName)
+    .filter((item): item is string => item !== null)
     .slice(0, 100);
+}
+
+/**
+ * The name of one registered offer. The agent form stores each offer as an
+ * object (`{ name, description, category, price }`); older contexts keep plain
+ * strings. Reading only strings left the model with no registered service to
+ * pick, so `set_service` was always refused.
+ */
+export function offerName(item: unknown): string | null {
+  const raw =
+    typeof item === 'string'
+      ? item
+      : item && typeof item === 'object' && !Array.isArray(item)
+        ? ((item as Record<string, unknown>).name ??
+          (item as Record<string, unknown>).label ??
+          (item as Record<string, unknown>).title)
+        : null;
+  if (typeof raw !== 'string') return null;
+  const name = raw.trim();
+  return name || null;
 }
 
 /**

@@ -28,7 +28,10 @@ import { LeadScoreEventIngressService } from './lead-score/services/lead-score-e
 import { LeadScoreFeatureLoaderService } from './lead-score/services/lead-score-feature-loader.service';
 import { LeadScoreQueryService } from './lead-score/services/lead-score-query.service';
 import { InboxMessageEntity } from '../inbox/entities/inbox-message.entity';
-import { LeadFlowBusinessModeTemplateEntity } from '../leadflow-settings/entities';
+import {
+  LeadFlowBusinessModeTemplateEntity,
+  LeadFlowClientSettingsEntity,
+} from '../leadflow-settings/entities';
 import { LeadFlowEventDeliveryEntity } from '../leadflow-events/entities';
 
 @Module({
@@ -48,6 +51,7 @@ import { LeadFlowEventDeliveryEntity } from '../leadflow-events/entities';
         InboxConversationEntity,
         ContactEntity,
         LeadFlowBusinessModeTemplateEntity,
+        LeadFlowClientSettingsEntity,
         InboxMessageEntity,
         CrmLeadScoreStateEntity,
         CrmLeadScoreSnapshotEntity,

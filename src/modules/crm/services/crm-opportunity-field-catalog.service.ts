@@ -2,13 +2,21 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
 import type { RequestContext } from '../../../common/context/request-context.interface';
-import { LeadFlowBusinessModeTemplateEntity } from '../../leadflow-settings/entities';
+import { resolveInboxCompanyScope } from '../../inbox/inbox-company-scope';
+import { registeredOffers } from '../../leadflow-agents/catalog/agent-attendance.catalog';
+import {
+  LeadFlowBusinessModeTemplateEntity,
+  LeadFlowClientSettingsEntity,
+} from '../../leadflow-settings/entities';
+import { LeadFlowSettingsContextType } from '../../leadflow-settings/enums/leadflow-settings-context-type.enum';
 import { LeadFlowSettingsStatus } from '../../leadflow-settings/enums/leadflow-settings-status.enum';
 import {
   businessModeFieldSpecs,
+  CRM_CONTACT_FIELDS,
   CRM_CORE_OPPORTUNITY_FIELDS,
   CRM_FOLLOW_UP_FIELDS,
   CRM_LEAD_SCORE_FIELDS,
+  CRM_PRODUCT_INTEREST_FIELD,
   isAddressableOpportunityField,
   type CrmOpportunityFieldSpec,
 } from '../catalog/crm-opportunity-field.catalog';
@@ -24,6 +32,21 @@ export interface CrmOpportunityFieldCatalog {
    */
   businessModeResolved: boolean;
   fields: CrmOpportunityFieldSpec[];
+  /**
+   * Names of the company's registered products and services, exactly as the
+   * agent must write them in `businessContext.service`. Only present when the
+   * caller asked for the policy catalog.
+   */
+  productOffers?: string[];
+}
+
+export interface CrmOpportunityFieldCatalogOptions {
+  /**
+   * Adds the fields only stage policies can evaluate (the linked contact and
+   * the product of interest). Left out for Automations, whose "missing fields"
+   * check reads the opportunity alone and would report them as always missing.
+   */
+  forPolicies?: boolean;
 }
 
 /**
@@ -40,6 +63,8 @@ export class CrmOpportunityFieldCatalogService {
   constructor(
     @InjectRepository(LeadFlowBusinessModeTemplateEntity, AGENCY_CONNECTION)
     private readonly templatesRepository: Repository<LeadFlowBusinessModeTemplateEntity>,
+    @InjectRepository(LeadFlowClientSettingsEntity, AGENCY_CONNECTION)
+    private readonly settingsRepository: Repository<LeadFlowClientSettingsEntity>,
   ) {}
 
   /**
@@ -50,6 +75,50 @@ export class CrmOpportunityFieldCatalogService {
    * unusable for a client whose mode was never configured.
    */
   async listFields(
+    ctx: RequestContext,
+    businessModeKey?: string | null,
+    options: CrmOpportunityFieldCatalogOptions = {},
+  ): Promise<CrmOpportunityFieldCatalog> {
+    const catalog = await this.listBaseFields(ctx, businessModeKey);
+    if (!options.forPolicies) return catalog;
+
+    return {
+      ...catalog,
+      fields: [
+        ...catalog.fields,
+        ...CRM_CONTACT_FIELDS,
+        CRM_PRODUCT_INTEREST_FIELD,
+      ],
+      productOffers: await this.registeredProductOffers(ctx),
+    };
+  }
+
+  private async registeredProductOffers(
+    ctx: RequestContext,
+  ): Promise<string[]> {
+    const scope = resolveInboxCompanyScope(ctx);
+    const settings = await this.settingsRepository.findOne({
+      where:
+        scope.scopeKind === 'company'
+          ? {
+              tenantId: scope.tenantId,
+              workspaceId: scope.workspaceId,
+              contextType: LeadFlowSettingsContextType.Client,
+              agencyClientId: scope.agencyClientId,
+              companyContextId: scope.companyContextId,
+            }
+          : {
+              tenantId: scope.tenantId,
+              workspaceId: scope.workspaceId,
+              contextType: LeadFlowSettingsContextType.Agency,
+              agencyClientId: IsNull(),
+            },
+      order: { updatedAt: 'DESC' },
+    });
+    return [...new Set(registeredOffers(settings?.companyContextPublished))];
+  }
+
+  private async listBaseFields(
     ctx: RequestContext,
     businessModeKey?: string | null,
   ): Promise<CrmOpportunityFieldCatalog> {

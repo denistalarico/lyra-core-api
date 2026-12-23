@@ -88,7 +88,6 @@ import {
 } from '../runtime/inbox-runtime.contracts';
 import {
   canonicalConversationFacts,
-  canonicalStringList,
   decisionRepairInstruction,
   isAppointmentHandoffMode,
 } from './inbox-agent-runtime.service';
@@ -697,7 +696,7 @@ export class InboxAgentSimulationService {
             playbook,
             transitionCatalog: null,
             opportunityWillBeEnsured: !inboundHoldsBack(inboundOutcome),
-            allowedServices: canonicalStringList(agentContext.offers),
+            allowedServices: registeredOffers(agentContext),
             allowedDecisionActions: roleAllows,
             appointmentRequestAvailable:
               appointmentRequest &&

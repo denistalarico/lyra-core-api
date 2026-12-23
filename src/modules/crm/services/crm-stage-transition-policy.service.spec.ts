@@ -1,4 +1,6 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
+import { ContactAddressEntity } from '../../contacts/entities/contact-address.entity';
+import { ContactEntity } from '../../contacts/entities/contact.entity';
 import { InboxMessageEntity } from '../../inbox/entities/inbox-message.entity';
 import { CrmOpportunityEntity } from '../entities/crm-opportunity.entity';
 import { CrmStageEntity } from '../entities/crm-stage.entity';
@@ -117,10 +119,14 @@ describe('CrmStageTransitionPolicyService', () => {
     await expect(check(false)).rejects.toMatchObject({
       response: { reasonCode: 'automatic_terminal_transition' },
     });
-    await expect(check(true, stage({ type: 'won', isWonStage: true }))).rejects.toMatchObject({
+    await expect(
+      check(true, stage({ type: 'won', isWonStage: true })),
+    ).rejects.toMatchObject({
       response: { reasonCode: 'automatic_terminal_transition' },
     });
-    await expect(check(true, stage({ type: 'lost', operationMode: 'human_managed' }))).rejects.toMatchObject({
+    await expect(
+      check(true, stage({ type: 'lost', operationMode: 'human_managed' })),
+    ).rejects.toMatchObject({
       response: { reasonCode: 'human_managed_destination' },
     });
     published.reasonCodes = ['manual_stage_move'];
@@ -641,6 +647,136 @@ describe('CrmStageTransitionPolicyService', () => {
         ],
       });
       expect(leadScoreRepository.findOne).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('contact and product conditions', () => {
+    function contactHarness(
+      resolvedPolicy: CrmStageTransitionPolicyEntity,
+      contact: Record<string, unknown> | null,
+      addresses: Array<Record<string, unknown>> = [],
+    ) {
+      const contactFindOne = jest.fn().mockResolvedValue(contact);
+      const addressFind = jest.fn().mockResolvedValue(addresses);
+      const manager = {
+        getRepository: jest.fn((entity) => {
+          if (entity === CrmStageTransitionPolicyEntity) {
+            return { findOne: jest.fn().mockResolvedValue(resolvedPolicy) };
+          }
+          if (entity === ContactEntity) return { findOne: contactFindOne };
+          if (entity === ContactAddressEntity) return { find: addressFind };
+          throw new Error('Unexpected repository');
+        }),
+      };
+      return {
+        service: new CrmStageTransitionPolicyService({} as never),
+        manager,
+        contactFindOne,
+      };
+    }
+
+    const run = (
+      h: ReturnType<typeof contactHarness>,
+      opp = opportunity({ contactId: 'contact-1' }),
+    ) =>
+      h.service.assertTransitionAllowedWithinTransaction(
+        h.manager as never,
+        ctx,
+        opp,
+        stage(),
+        { type: 'user' },
+        'manual_stage_move',
+      );
+
+    it('requires contact facts read from the linked contact and its main address', async () => {
+      const expected = policy({
+        requiredFields: ['contact.documentNumber', 'contact.address.city'],
+        conditionContract: {},
+      });
+      const h = contactHarness(
+        expected,
+        { type: 'person', documentNumber: '123.456.789-09' },
+        [
+          { type: 'other', city: 'Outra' },
+          { type: 'main', city: 'Curitiba' },
+        ],
+      );
+
+      await expect(run(h)).resolves.toBe(expected);
+    });
+
+    it('blocks when a required contact fact is missing', async () => {
+      const h = contactHarness(
+        policy({
+          requiredFields: ['contact.documentNumber', 'contact.address.city'],
+          conditionContract: {},
+        }),
+        { type: 'organization', documentNumber: null },
+        [],
+      );
+
+      await expect(run(h)).rejects.toMatchObject({
+        response: {
+          reasonCode: 'required_fields_missing',
+          missingFields: ['contact.documentNumber', 'contact.address.city'],
+        },
+      });
+    });
+
+    it('treats an opportunity without a contact as having no contact facts', async () => {
+      const h = contactHarness(
+        policy({ requiredFields: ['contact.type'], conditionContract: {} }),
+        null,
+      );
+
+      await expect(
+        run(h, opportunity({ contactId: null })),
+      ).rejects.toMatchObject({
+        response: { reasonCode: 'required_fields_missing' },
+      });
+      expect(h.contactFindOne).not.toHaveBeenCalled();
+    });
+
+    it('never queries the contact when no policy field references it', async () => {
+      const h = contactHarness(policy(), { type: 'person' });
+
+      await run(h);
+
+      expect(h.contactFindOne).not.toHaveBeenCalled();
+    });
+
+    it('routes by the registered product the agent identified', async () => {
+      const productRule = {
+        all: [
+          {
+            field: 'businessContext.service',
+            operator: 'in' as const,
+            value: ['Gestão de tráfego', 'Site institucional'],
+          },
+        ],
+      };
+      const matching = policy({
+        requiredFields: [],
+        conditionContract: productRule,
+      });
+
+      await expect(
+        run(
+          contactHarness(matching, null),
+          opportunity({ businessContext: { service: 'Site institucional' } }),
+        ),
+      ).resolves.toBe(matching);
+      await expect(
+        run(
+          contactHarness(matching, null),
+          opportunity({ businessContext: { service: 'Consultoria' } }),
+        ),
+      ).rejects.toMatchObject({
+        response: {
+          reasonCode: 'conditions_not_met',
+          failedFields: ['businessContext.service'],
+        },
+      });
     });
   });
 
