@@ -164,6 +164,20 @@ export class SocialPublicationRunService {
    * than moving to `failed`, so the hold is naturally reversible the moment
    * a later health check reports `healthy`/`degraded` again. `NULL` (never
    * checked yet) does not block; only an observed `unhealthy` does.
+   *
+   * The same hold applies when the asset is no longer `active` (revoked,
+   * permission lost, archived — e.g. a voluntary disconnect that preserved
+   * its schedules) or has publishing disabled. This is the same eligibility
+   * `releaseScheduled` uses, re-checked at claim time because the asset can
+   * change between release and claim. A held row is left untouched (no
+   * attempt, no `failed`) and is claimed once the asset is eligible again.
+   *
+   * `FOR SHARE OF asset SKIP LOCKED` closes the race with a disconnect: the
+   * disconnect locks the asset row before revoking it, so a row whose asset
+   * is being changed right now is skipped for this tick (never waited on, so
+   * the queue cannot stall), and an asset cannot be revoked between this
+   * check and the lease. Shared locks do not conflict with each other, so
+   * workers and other assets are unaffected.
    */
   async claim(input: {
     workerId: string;
@@ -182,10 +196,13 @@ export class SocialPublicationRunService {
           WHERE (publication.status = 'queued'
                  OR (publication.status = 'processing' AND publication.locked_by IS NULL))
             AND publication.available_at <= $1
+            AND asset.status = 'active'
+            AND asset.is_publish_enabled = true
             AND (asset.last_health_status IS NULL
                  OR asset.last_health_status <> 'unhealthy')
           ORDER BY publication.available_at, publication.created_at
           FOR UPDATE OF publication SKIP LOCKED
+          FOR SHARE OF asset SKIP LOCKED
           LIMIT $2`,
         [now, limit],
       );

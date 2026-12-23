@@ -216,8 +216,9 @@ run('SocialPublicationRunService against PostgreSQL', () => {
     await AgencyDataSource.query(
       `INSERT INTO social_organic_assets
          (id, tenant_id, workspace_id, connection_id, provider, asset_type,
-          external_asset_id, last_health_status)
-       VALUES ($1, $2, $3, $4, 'meta', 'facebook_page', $5, 'healthy')`,
+          external_asset_id, status, is_publish_enabled, last_health_status)
+       VALUES ($1, $2, $3, $4, 'meta', 'facebook_page', $5, 'active', true,
+               'healthy')`,
       [
         otherAssetId,
         tenantId,
@@ -492,6 +493,232 @@ run('SocialPublicationRunService against PostgreSQL', () => {
       await expect(service.releaseScheduled()).resolves.toBe(1);
       expect((await rowOf(held)).status).toBe('scheduled');
       expect((await rowOf(released)).status).toBe('queued');
+    });
+  });
+
+  describe('claim eligibility of the asset (SOC-FIX-02.1)', () => {
+    const extraAssetIds: string[] = [];
+
+    async function insertAsset(
+      overrides: {
+        status?: string;
+        isPublishEnabled?: boolean;
+        health?: string | null;
+      } = {},
+    ) {
+      const id = randomUUID();
+      extraAssetIds.push(id);
+      await AgencyDataSource.query(
+        `INSERT INTO social_organic_assets
+           (id, tenant_id, workspace_id, connection_id, provider, asset_type,
+            external_asset_id, status, is_publish_enabled, last_health_status)
+         VALUES ($1, $2, $3, $4, 'meta', 'facebook_page', $5, $6, $7, $8)`,
+        [
+          id,
+          tenantId,
+          workspaceId,
+          connectionId,
+          `external-${id}`,
+          overrides.status ?? 'active',
+          overrides.isPublishEnabled ?? true,
+          overrides.health ?? null,
+        ],
+      );
+      return id;
+    }
+
+    afterEach(async () => {
+      await clearPublications();
+      if (extraAssetIds.length > 0) {
+        await AgencyDataSource.query(
+          `DELETE FROM social_organic_assets WHERE id = ANY($1::uuid[])`,
+          [extraAssetIds.splice(0)],
+        );
+      }
+    });
+
+    it.each([
+      ['revoked', { status: 'revoked', isPublishEnabled: false }],
+      ['permission_lost', { status: 'permission_lost' }],
+      ['archived', { status: 'archived' }],
+      ['publishing disabled', { isPublishEnabled: false }],
+      ['unhealthy', { health: 'unhealthy' }],
+    ])(
+      'does not lease a queued publication of a %s asset and leaves it untouched',
+      async (_label, overrides) => {
+        const asset = await insertAsset(overrides);
+        const id = await insertPublication({ assetId: asset });
+
+        await expect(
+          service.claim({ workerId: 'worker-a', limit: 5 }),
+        ).resolves.toEqual([]);
+        expect(await rowOf(id)).toMatchObject({
+          status: 'queued',
+          attempts: 0,
+          locked_by: null,
+          last_error_code: null,
+          failure_reason: null,
+        });
+      },
+    );
+
+    it('does not lease a retry-pending (processing, unlocked) row of an offline asset', async () => {
+      const asset = await insertAsset({ status: 'revoked' });
+      const id = await insertPublication({
+        assetId: asset,
+        status: 'processing',
+        attempts: 1,
+      });
+
+      await expect(
+        service.claim({ workerId: 'worker-a', limit: 5 }),
+      ).resolves.toEqual([]);
+      expect(await rowOf(id)).toMatchObject({
+        status: 'processing',
+        attempts: 1,
+      });
+    });
+
+    it('holds a post whose asset goes offline between scheduling and claim, and leases it once the same asset is reconnected', async () => {
+      const asset = await insertAsset({ health: 'healthy' });
+      const id = await insertPublication({
+        assetId: asset,
+        status: 'scheduled',
+        scheduledAt: new Date(Date.now() - 60_000),
+      });
+
+      // The scheduler released it while the channel was fine…
+      await expect(service.releaseScheduled()).resolves.toBe(1);
+      // …then the user disconnected preserving the schedules.
+      await AgencyDataSource.query(
+        `UPDATE social_organic_assets
+            SET status = 'revoked', is_publish_enabled = false
+          WHERE id = $1`,
+        [asset],
+      );
+
+      await expect(
+        service.claim({ workerId: 'worker-a', limit: 5 }),
+      ).resolves.toEqual([]);
+      expect(await rowOf(id)).toMatchObject({ status: 'queued', attempts: 0 });
+
+      await AgencyDataSource.query(
+        `UPDATE social_organic_assets
+            SET status = 'active', is_publish_enabled = true,
+                last_health_status = NULL
+          WHERE id = $1`,
+        [asset],
+      );
+
+      const claimed = await service.claim({ workerId: 'worker-a', limit: 5 });
+      expect(claimed.map((row) => row.id)).toEqual([id]);
+      expect((await rowOf(id)).attempts).toBe(1);
+    });
+
+    it('does not let offline assets starve eligible ones within the batch limit', async () => {
+      const offline = await insertAsset({ status: 'revoked' });
+      const online = await insertAsset({ health: 'healthy' });
+      for (let i = 0; i < 3; i += 1) {
+        await insertPublication({
+          assetId: offline,
+          availableAt: new Date(Date.now() - 60_000 - i),
+        });
+      }
+      const eligible = await insertPublication({ assetId: online });
+
+      const claimed = await service.claim({ workerId: 'worker-a', limit: 1 });
+
+      expect(claimed.map((row) => row.id)).toEqual([eligible]);
+    });
+
+    it('skips (without waiting) a post whose asset is being disconnected in an open transaction', async () => {
+      const asset = await insertAsset({ health: 'healthy' });
+      const otherAsset = await insertAsset({ health: 'healthy' });
+      const held = await insertPublication({ assetId: asset });
+      const free = await insertPublication({ assetId: otherAsset });
+
+      const disconnect = AgencyDataSource.createQueryRunner();
+      await disconnect.connect();
+      await disconnect.startTransaction();
+      try {
+        // Same lock the disconnect takes before it revokes the asset.
+        await disconnect.query(
+          `SELECT id FROM social_organic_assets WHERE id = $1 FOR UPDATE`,
+          [asset],
+        );
+        await disconnect.query(
+          `UPDATE social_organic_assets
+              SET status = 'revoked', is_publish_enabled = false
+            WHERE id = $1`,
+          [asset],
+        );
+
+        const timeout = new Promise<'blocked'>((resolve) =>
+          setTimeout(() => resolve('blocked'), 3000),
+        );
+        const outcome = await Promise.race([
+          service.claim({ workerId: 'worker-a', limit: 5 }),
+          timeout,
+        ]);
+
+        expect(outcome).not.toBe('blocked');
+        expect((outcome as Array<{ id: string }>).map((row) => row.id)).toEqual(
+          [free],
+        );
+        expect((await rowOf(held)).status).toBe('queued');
+        await disconnect.commitTransaction();
+      } catch (error) {
+        await disconnect.rollbackTransaction();
+        throw error;
+      } finally {
+        await disconnect.release();
+      }
+
+      await expect(
+        service.claim({ workerId: 'worker-a', limit: 5 }),
+      ).resolves.toEqual([]);
+      expect(await rowOf(held)).toMatchObject({
+        status: 'queued',
+        attempts: 0,
+      });
+    });
+
+    it('leases the post after a disconnect transaction that rolled back', async () => {
+      const asset = await insertAsset({ health: 'healthy' });
+      const id = await insertPublication({ assetId: asset });
+
+      const disconnect = AgencyDataSource.createQueryRunner();
+      await disconnect.connect();
+      await disconnect.startTransaction();
+      try {
+        await disconnect.query(
+          `SELECT id FROM social_organic_assets WHERE id = $1 FOR UPDATE`,
+          [asset],
+        );
+        await expect(
+          service.claim({ workerId: 'worker-a', limit: 5 }),
+        ).resolves.toEqual([]);
+      } finally {
+        await disconnect.rollbackTransaction();
+        await disconnect.release();
+      }
+
+      const claimed = await service.claim({ workerId: 'worker-a', limit: 5 });
+      expect(claimed.map((row) => row.id)).toEqual([id]);
+    });
+
+    it('still lets two workers claim disjoint rows of the same eligible asset', async () => {
+      const asset = await insertAsset({ health: 'healthy' });
+      const a = await insertPublication({ assetId: asset });
+      const b = await insertPublication({ assetId: asset });
+
+      const [mine, theirs] = await Promise.all([
+        service.claim({ workerId: 'worker-a', limit: 1 }),
+        other.claim({ workerId: 'worker-b', limit: 1 }),
+      ]);
+      const ids = [...mine, ...theirs].map((row) => row.id).sort();
+
+      expect(ids).toEqual([a, b].sort());
     });
   });
 });
