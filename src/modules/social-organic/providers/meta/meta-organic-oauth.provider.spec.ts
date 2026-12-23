@@ -210,14 +210,21 @@ describe('MetaOrganicOAuthProvider', () => {
       accessToken: 'user-token',
       asset: { externalAssetId: 'page-1', assetType: 'facebook_page' },
     });
-    await provider.revokeAuthorization({
+    expect(discovery.discover).toHaveBeenCalledWith('user-token');
+    expect(discovery.prepare).toHaveBeenCalled();
+    expect(graph.revokePermissions).not.toHaveBeenCalled();
+  });
+
+  it('exposes no per-connection revocation: DELETE /me/permissions is global and only runs explicitly', async () => {
+    const { provider, graph } = harness();
+
+    expect('revokeAuthorization' in provider).toBe(false);
+    await provider.revokeGlobalAuthorization({
       connectionAccessToken: 'user-token',
       refreshToken: null,
       assets: [],
     });
 
-    expect(discovery.discover).toHaveBeenCalledWith('user-token');
-    expect(discovery.prepare).toHaveBeenCalled();
     expect(graph.revokePermissions).toHaveBeenCalledWith('user-token');
   });
 });

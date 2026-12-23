@@ -101,7 +101,13 @@ export class MetaOrganicOAuthProvider implements SocialOrganicOAuthProviderHooks
     });
   }
 
-  async revokeAuthorization(
+  /**
+   * Deliberately NOT `revokeAuthorization`: `DELETE /me/permissions` revokes
+   * the Facebook user's whole app grant, so every Page/Instagram connection
+   * authorized by the same user loses its token. Disconnecting one channel
+   * must not do that; this runs only on an explicit global revocation.
+   */
+  async revokeGlobalAuthorization(
     input: SocialOrganicRevocationInput,
   ): Promise<void> {
     if (input.connectionAccessToken) {

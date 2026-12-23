@@ -45,6 +45,13 @@ export type SocialOrganicConnectionScope = {
 export type DisconnectSocialOrganicConnectionInput =
   SocialOrganicConnectionScope & {
     connectionId: string;
+    /**
+     * Explicit, separate opt-in: also revokes the provider's account-wide
+     * grant (Meta: every token issued to the same Facebook user for the app).
+     * Never set by the regular disconnect route, which only removes this
+     * connection locally.
+     */
+    revokeGlobalAuthorization?: boolean;
   };
 
 export type UpdateSocialOrganicAssetTimezoneInput =
@@ -200,13 +207,20 @@ export class SocialOrganicConnectionService {
 
       const hooks = this.providers.find(connection.provider);
 
-      if (hooks?.revokeAuthorization) {
+      // `revokeAuthorization` is scoped to this connection. The account-wide
+      // hook can kill the credentials of other connections of the same user,
+      // so it only runs on the explicit opt-in.
+      const revokeGlobally =
+        input.revokeGlobalAuthorization === true &&
+        hooks?.revokeGlobalAuthorization !== undefined;
+
+      if (hooks?.revokeAuthorization || revokeGlobally) {
         try {
           const connectionCredential =
             this.credentialResolver.resolveLifecycleConnectionCredential(
               connection,
             );
-          await hooks.revokeAuthorization({
+          const revocation = {
             connectionAccessToken: connectionCredential.accessToken,
             refreshToken: connectionCredential.refreshToken,
             assets: boundAssets.map((asset) => ({
@@ -214,7 +228,10 @@ export class SocialOrganicConnectionService {
               accessToken:
                 this.credentialResolver.resolveLifecycleAssetToken(asset),
             })),
-          });
+          };
+          await hooks.revokeAuthorization?.(revocation);
+          if (revokeGlobally)
+            await hooks.revokeGlobalAuthorization?.(revocation);
         } catch (error) {
           this.logger.warn(
             `Organic authorization revocation failed: ${

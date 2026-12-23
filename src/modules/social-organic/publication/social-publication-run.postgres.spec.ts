@@ -113,8 +113,8 @@ run('SocialPublicationRunService against PostgreSQL', () => {
     await AgencyDataSource.query(
       `INSERT INTO social_organic_assets
          (id, tenant_id, workspace_id, connection_id, provider, asset_type,
-          external_asset_id)
-       VALUES ($1, $2, $3, $4, 'meta', 'facebook_page', $5)`,
+          external_asset_id, status, is_publish_enabled)
+       VALUES ($1, $2, $3, $4, 'meta', 'facebook_page', $5, 'active', true)`,
       [assetId, tenantId, workspaceId, connectionId, `external-${assetId}`],
     );
   });
@@ -338,5 +338,160 @@ run('SocialPublicationRunService against PostgreSQL', () => {
     await expect(service.releaseScheduled()).resolves.toBe(1);
     expect((await rowOf(due)).status).toBe('queued');
     expect((await rowOf(future)).status).toBe('scheduled');
+  });
+
+  describe('recovery protection when releasing schedules', () => {
+    const extraAssetIds: string[] = [];
+    const extraConnectionIds: string[] = [];
+
+    async function insertAsset(
+      overrides: {
+        status?: string;
+        isPublishEnabled?: boolean;
+        health?: string | null;
+      } = {},
+    ) {
+      const id = randomUUID();
+      extraAssetIds.push(id);
+      await AgencyDataSource.query(
+        `INSERT INTO social_organic_assets
+           (id, tenant_id, workspace_id, connection_id, provider, asset_type,
+            external_asset_id, status, is_publish_enabled, last_health_status)
+         VALUES ($1, $2, $3, $4, 'meta', 'facebook_page', $5, $6, $7, $8)`,
+        [
+          id,
+          tenantId,
+          workspaceId,
+          connectionId,
+          `external-${id}`,
+          overrides.status ?? 'active',
+          overrides.isPublishEnabled ?? true,
+          overrides.health ?? null,
+        ],
+      );
+      return id;
+    }
+
+    /** A schedule made 10 days ago for a time that has since passed by `lateMs`. */
+    async function insertDue(assetOverride: string, lateMs: number) {
+      const id = await insertPublication({
+        status: 'scheduled',
+        assetId: assetOverride,
+        scheduledAt: new Date(Date.now() - lateMs),
+      });
+      await AgencyDataSource.query(
+        `UPDATE social_publications SET created_at = now() - interval '10 days' WHERE id = $1`,
+        [id],
+      );
+      return id;
+    }
+
+    afterEach(async () => {
+      await clearPublications();
+      if (extraAssetIds.length > 0) {
+        await AgencyDataSource.query(
+          `DELETE FROM social_organic_assets WHERE id = ANY($1::uuid[])`,
+          [extraAssetIds.splice(0)],
+        );
+      }
+      if (extraConnectionIds.length > 0) {
+        await AgencyDataSource.query(
+          `DELETE FROM social_organic_connections WHERE id = ANY($1::uuid[])`,
+          [extraConnectionIds.splice(0)],
+        );
+      }
+    });
+
+    it('holds a schedule that missed its time by more than the limit, and lets an explicit publish-now release it exactly once', async () => {
+      const healthy = await insertAsset();
+      const onTime = await insertDue(healthy, 5 * 60_000);
+      const late = await insertDue(healthy, 3 * 60 * 60_000);
+
+      await expect(service.releaseScheduled()).resolves.toBe(1);
+      expect((await rowOf(onTime)).status).toBe('queued');
+      expect((await rowOf(late)).status).toBe('scheduled');
+      await expect(service.releaseScheduled()).resolves.toBe(0);
+
+      // What `publishNow` persists: the due time moves to now.
+      await AgencyDataSource.query(
+        `UPDATE social_publications SET scheduled_at = now() WHERE id = $1`,
+        [late],
+      );
+      await expect(service.releaseScheduled()).resolves.toBe(1);
+      await expect(service.releaseScheduled()).resolves.toBe(0);
+      expect((await rowOf(late)).status).toBe('queued');
+    });
+
+    it('still releases a schedule created with a time already in the past', async () => {
+      const healthy = await insertAsset();
+      const id = await insertPublication({
+        status: 'scheduled',
+        assetId: healthy,
+        scheduledAt: new Date(Date.now() - 3 * 60 * 60_000),
+      });
+
+      await expect(service.releaseScheduled()).resolves.toBe(1);
+      expect((await rowOf(id)).status).toBe('queued');
+    });
+
+    it('keeps schedules of offline channels untouched, then releases them after the reconnect reuses the same asset', async () => {
+      const unhealthy = await insertAsset({ health: 'unhealthy' });
+      const revoked = await insertAsset({
+        status: 'revoked',
+        isPublishEnabled: false,
+      });
+      const disabled = await insertAsset({ isPublishEnabled: false });
+      const ids = [
+        await insertDue(unhealthy, 5 * 60_000),
+        await insertDue(revoked, 5 * 60_000),
+        await insertDue(disabled, 5 * 60_000),
+      ];
+
+      await expect(service.releaseScheduled()).resolves.toBe(0);
+      for (const id of ids) {
+        expect(await rowOf(id)).toMatchObject({
+          status: 'scheduled',
+          attempts: 0,
+          last_error_code: null,
+        });
+      }
+
+      // Reconnect re-points the SAME asset row to a new connection.
+      const newConnectionId = randomUUID();
+      extraConnectionIds.push(newConnectionId);
+      await AgencyDataSource.query(
+        `INSERT INTO social_organic_connections
+           (id, tenant_id, workspace_id, provider, authorization_method)
+         VALUES ($1, $2, $3, 'meta', 'oauth_user')`,
+        [newConnectionId, tenantId, workspaceId],
+      );
+      await AgencyDataSource.query(
+        `UPDATE social_organic_assets
+            SET connection_id = $2, status = 'active', is_publish_enabled = true,
+                last_health_status = NULL
+          WHERE id = ANY($1::uuid[])`,
+        [[unhealthy, revoked, disabled], newConnectionId],
+      );
+
+      await expect(service.releaseScheduled()).resolves.toBe(3);
+      await expect(service.releaseScheduled()).resolves.toBe(0);
+      const queued = await Promise.all(ids.map((id) => rowOf(id)));
+      expect(queued.map((row) => row.status)).toEqual([
+        'queued',
+        'queued',
+        'queued',
+      ]);
+    });
+
+    it('does not let one tenant channel being offline hold another tenant channel', async () => {
+      const offline = await insertAsset({ health: 'unhealthy' });
+      const online = await insertAsset({ health: 'healthy' });
+      const held = await insertDue(offline, 5 * 60_000);
+      const released = await insertDue(online, 5 * 60_000);
+
+      await expect(service.releaseScheduled()).resolves.toBe(1);
+      expect((await rowOf(held)).status).toBe('scheduled');
+      expect((await rowOf(released)).status).toBe('queued');
+    });
   });
 });

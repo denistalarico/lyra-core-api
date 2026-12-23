@@ -93,7 +93,17 @@ export interface SocialOrganicOAuthProviderHooks {
     asset: SocialOrganicDiscoveredAsset;
   }): Promise<SocialOrganicPreparedAsset>;
 
+  /** Revokes only what this connection owns. Runs on every disconnect. */
   revokeAuthorization?(input: SocialOrganicRevocationInput): Promise<void>;
+
+  /**
+   * Revokes the provider's account-wide grant for the authorizing user, which
+   * also invalidates sibling connections of that user. Runs only when the
+   * disconnect explicitly asks for it.
+   */
+  revokeGlobalAuthorization?(
+    input: SocialOrganicRevocationInput,
+  ): Promise<void>;
 
   /**
    * D-I5: renews an `oauth_user` connection token. Called only by the

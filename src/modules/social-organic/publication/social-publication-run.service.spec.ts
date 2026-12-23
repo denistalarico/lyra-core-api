@@ -62,6 +62,25 @@ describe('SocialPublicationRunService', () => {
     );
   });
 
+  it('holds schedules of offline channels and of posts that missed their time', async () => {
+    const { service, dataSource } = harness({
+      queryResults: [
+        [[], 0],
+        [[], 0],
+      ],
+    });
+
+    await service.releaseScheduled({ now: NOW, maxLatenessMs: 30 * 60_000 });
+
+    const [sql, params] = dataSource.query.mock.calls[1];
+    expect(sql).toContain("asset.status = 'active'");
+    expect(sql).toContain('asset.is_publish_enabled = true');
+    expect(sql).toContain("asset.last_health_status <> 'unhealthy'");
+    expect(sql).toContain('publication.scheduled_at >= $3');
+    expect(sql).toContain('publication.scheduled_at < publication.created_at');
+    expect(params?.[2]).toEqual(new Date('2026-09-06T11:30:00.000Z'));
+  });
+
   it('marks the Planner item posted in the same statement that publishes', async () => {
     const { service, dataSource } = harness({
       queryResults: [[{ id: 'publication-a' }]],

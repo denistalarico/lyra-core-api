@@ -61,6 +61,9 @@ const MARK_CONTENT_POSTED = `posted AS (
             AND planning_status <> 'posted'
        )`;
 
+/** A schedule later than this is held for an explicit operator decision. */
+export const MAX_RELEASE_LATENESS_MS = 60 * 60_000;
+
 function returnedRows<T>(result: unknown): T[] {
   if (!Array.isArray(result)) return [];
 
@@ -81,14 +84,29 @@ export class SocialPublicationRunService {
     private readonly notificationPublisher?: SocialPublicationNotificationPublisher,
   ) {}
 
-  /** Moves due Lyra-owned schedules into the worker queue. */
+  /**
+   * Moves due Lyra-owned schedules into the worker queue.
+   *
+   * Recovery protection: a schedule is NOT released while its channel is
+   * offline (asset not active/publishable, or observed `unhealthy`), and a
+   * schedule that missed its time by more than `MAX_RELEASE_LATENESS_MS` is
+   * never released on its own. Both stay `scheduled`, visible in the Planner,
+   * and need an explicit `publishNow` or `reschedule`. Without this, a
+   * reconnect would fire every held post at once, hours late.
+   * A schedule created with a time already in the past (`scheduled_at <
+   * created_at`) keeps the documented "publish at the next tick" behavior.
+   */
   async releaseScheduled(
     input: {
       now?: Date;
       limit?: number;
+      maxLatenessMs?: number;
     } = {},
   ): Promise<number> {
     const now = input.now ?? new Date();
+    const lateCutoff = new Date(
+      now.getTime() - (input.maxLatenessMs ?? MAX_RELEASE_LATENESS_MS),
+    );
     const limit = Math.max(1, Math.trunc(input.limit ?? 100));
     /**
      * An item the operator marked `cancelled` in the Planner must not go out:
@@ -108,12 +126,20 @@ export class SocialPublicationRunService {
     );
     const result: unknown = await this.dataSource.query(
       `WITH due AS (
-         SELECT id
-           FROM social_publications
-          WHERE status = 'scheduled'
-            AND scheduled_at <= $1
-          ORDER BY scheduled_at, created_at
-          FOR UPDATE SKIP LOCKED
+         SELECT publication.id
+           FROM social_publications AS publication
+           JOIN social_organic_assets AS asset
+             ON asset.id = publication.asset_id
+          WHERE publication.status = 'scheduled'
+            AND publication.scheduled_at <= $1
+            AND (publication.scheduled_at >= $3
+                 OR publication.scheduled_at < publication.created_at)
+            AND asset.status = 'active'
+            AND asset.is_publish_enabled = true
+            AND (asset.last_health_status IS NULL
+                 OR asset.last_health_status <> 'unhealthy')
+          ORDER BY publication.scheduled_at, publication.created_at
+          FOR UPDATE OF publication SKIP LOCKED
           LIMIT $2
        )
        UPDATE social_publications AS publication
@@ -124,7 +150,7 @@ export class SocialPublicationRunService {
         WHERE publication.id = due.id
           AND publication.status = 'scheduled'
        RETURNING publication.id`,
-      [now, limit],
+      [now, limit, lateCutoff],
     );
 
     return returnedRows(result).length;

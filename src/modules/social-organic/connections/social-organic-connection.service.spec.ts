@@ -228,6 +228,200 @@ describe('SocialOrganicConnectionService', () => {
     );
   });
 
+  describe('disconnect revocation scope', () => {
+    function setup(
+      hooks: Partial<SocialOrganicOAuthProviderHooks>,
+      assetCount = 1,
+    ) {
+      const crypto = new SettingsCryptoService();
+      const connection = {
+        id: 'connection-id',
+        tenantId: 'tenant-a',
+        workspaceId: 'workspace-a',
+        agencyClientId: null,
+        provider: 'network_alpha',
+        connectionStatus: 'connected',
+        authorizationMethod: 'oauth_user',
+        credentialVersion: 1,
+        accessTokenEncrypted: crypto.encrypt('user-token'),
+        refreshTokenEncrypted: null,
+        tokenExpiresAt: new Date(Date.now() + 60_000),
+        scopes: ['publish'],
+        oauthStateHash: null,
+        oauthExpiresAt: null,
+        lastError: null,
+        metadata: {},
+        credentialRemovedAt: null,
+        assets: [],
+        createdAt: new Date('2026-09-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-09-01T00:00:00.000Z'),
+      } as unknown as SocialOrganicConnectionEntity;
+      const assetRows = Array.from(
+        { length: assetCount },
+        (_, index) =>
+          ({
+            id: `asset-${index}`,
+            tenantId: 'tenant-a',
+            workspaceId: 'workspace-a',
+            agencyClientId: null,
+            connectionId: connection.id,
+            connection,
+            provider: connection.provider,
+            externalAssetId: `external-${index}`,
+            assetTokenEncrypted: crypto.encrypt(`asset-token-${index}`),
+            assetTokenExpiresAt: null,
+            isPublishEnabled: true,
+            status: 'active',
+            lastHealthStatus: 'healthy',
+            metadata: {},
+          }) as unknown as SocialOrganicAssetEntity,
+      );
+      const connectionQuery = builder(connection);
+      const assetQuery = builder(null, assetRows);
+      const connectionRepository = {
+        createQueryBuilder: jest.fn(() => connectionQuery),
+        save: jest.fn(async (row: SocialOrganicConnectionEntity) => row),
+      };
+      const assetRepository = {
+        createQueryBuilder: jest.fn(() => assetQuery),
+        save: jest.fn(async (rows: SocialOrganicAssetEntity[]) => rows),
+      };
+      const manager = {
+        getRepository: (entity: unknown) =>
+          entity === SocialOrganicConnectionEntity
+            ? connectionRepository
+            : assetRepository,
+      };
+      const providerHooks = {
+        configuration: {
+          provider: connection.provider,
+          authorizationMethod: 'oauth_user',
+          scopes: [],
+          loginConfig: {},
+          callbackUrl: new URL('https://api.example.test/callback'),
+          frontendRedirectUrl: new URL('https://app.example.test/settings'),
+        },
+        buildAuthorizationUrl: jest.fn(() => ''),
+        exchangeCode: jest.fn(),
+        discoverAssets: jest.fn(),
+        prepareAsset: jest.fn(),
+        ...hooks,
+      } as SocialOrganicOAuthProviderHooks;
+      const cancelForAssets = jest.fn(async () => undefined);
+      const service = new SocialOrganicConnectionService(
+        {} as Repository<SocialOrganicConnectionEntity>,
+        {} as Repository<SocialOrganicAssetEntity>,
+        {
+          transaction: jest.fn(async (cb: (m: unknown) => unknown) =>
+            cb(manager),
+          ),
+        } as unknown as DataSource,
+        new SocialOrganicCredentialResolver(
+          {} as Repository<SocialOrganicAssetEntity>,
+          {} as Repository<SocialOrganicConnectionEntity>,
+          crypto,
+        ),
+        new SocialOrganicOAuthProviderRegistry([providerHooks]),
+        { cancelForAssets } as SocialOrganicPublicationCancellationHook,
+      );
+      const scope = {
+        tenantId: 'tenant-a',
+        workspaceId: 'workspace-a',
+        agencyClientId: null,
+        connectionId: connection.id,
+      };
+
+      return {
+        service,
+        scope,
+        connection,
+        assetRows,
+        connectionQuery,
+        assetQuery,
+        cancelForAssets,
+      };
+    }
+
+    it('never revokes the account-wide grant on a regular disconnect, yet still stops using every bound asset', async () => {
+      const revokeGlobalAuthorization = jest.fn(async () => undefined);
+      const { service, scope, connection, assetRows, cancelForAssets } = setup(
+        { revokeGlobalAuthorization },
+        3,
+      );
+
+      await service.disconnect(scope);
+
+      expect(revokeGlobalAuthorization).not.toHaveBeenCalled();
+      expect(connection.connectionStatus).toBe('disconnected');
+      expect(connection.accessTokenEncrypted).toBeNull();
+      for (const asset of assetRows) {
+        expect(asset.status).toBe('revoked');
+        expect(asset.isPublishEnabled).toBe(false);
+        expect(asset.assetTokenEncrypted).toBeNull();
+      }
+      // The cancellation hook is intentionally not provided in production yet;
+      // when present it keeps receiving the full asset list unchanged.
+      expect(cancelForAssets).toHaveBeenCalledWith(
+        expect.objectContaining({
+          assetIds: ['asset-0', 'asset-1', 'asset-2'],
+        }),
+      );
+    });
+
+    it('revokes the account-wide grant only on the explicit opt-in, with the same payload', async () => {
+      const revokeGlobalAuthorization = jest.fn(async () => undefined);
+      const revokeAuthorization = jest.fn(async () => undefined);
+      const { service, scope } = setup(
+        { revokeGlobalAuthorization, revokeAuthorization },
+        2,
+      );
+
+      await service.disconnect({ ...scope, revokeGlobalAuthorization: true });
+
+      const expected = {
+        connectionAccessToken: 'user-token',
+        refreshToken: null,
+        assets: [
+          { externalAssetId: 'external-0', accessToken: 'asset-token-0' },
+          { externalAssetId: 'external-1', accessToken: 'asset-token-1' },
+        ],
+      };
+      expect(revokeAuthorization).toHaveBeenCalledWith(expected);
+      expect(revokeGlobalAuthorization).toHaveBeenCalledWith(expected);
+    });
+
+    it('still disconnects locally when the explicit global revocation fails', async () => {
+      const { service, scope, connection } = setup({
+        revokeGlobalAuthorization: jest.fn(async () => {
+          throw new Error('graph down');
+        }),
+      });
+
+      await service.disconnect({ ...scope, revokeGlobalAuthorization: true });
+
+      expect(connection.connectionStatus).toBe('disconnected');
+    });
+
+    it('keeps the lookup scoped to the caller tenant, workspace and client', async () => {
+      const { service, scope, connectionQuery, assetQuery } = setup({});
+
+      await service.disconnect({ ...scope, agencyClientId: 'client-a' });
+
+      expect(connectionQuery.andWhere).toHaveBeenCalledWith(
+        'connection.agencyClientId = :agencyClientId',
+        { agencyClientId: 'client-a' },
+      );
+      expect(connectionQuery.andWhere).toHaveBeenCalledWith(
+        'connection.tenantId = :tenantId',
+        { tenantId: 'tenant-a' },
+      );
+      expect(assetQuery.andWhere).toHaveBeenCalledWith(
+        'asset.tenantId = :tenantId',
+        { tenantId: 'tenant-a' },
+      );
+    });
+  });
+
   describe('updateAssetTimezone', () => {
     function assetFixture(
       overrides: Partial<SocialOrganicAssetEntity> = {},
