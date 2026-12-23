@@ -27,6 +27,11 @@ import { readTiktokOptions } from '../providers/tiktok/tiktok-publisher.adapter'
 import { readTiktokBusinessOptions } from '../providers/tiktok-business/tiktok-business-publisher.adapter';
 import { TIKTOK_BUSINESS_PROVIDER } from '../providers/tiktok-business/tiktok-business-capabilities';
 import { canTransition } from './social-publication.state';
+import {
+  isChannelConditionRelevant,
+  resolveChannelCondition,
+  type SocialPublicationChannelCondition,
+} from './social-publication-channel-condition';
 
 export interface SocialPublicationScope {
   tenantId: string;
@@ -76,6 +81,60 @@ export class SocialPublicationService {
 
   async get(scope: SocialPublicationScope, publicationId: string) {
     return this.requirePublication(scope, publicationId);
+  }
+
+  /**
+   * Operational condition of the channel behind each pending publication
+   * (`null` for finished ones). Reads only state columns of the asset and its
+   * connection — never a token — and is keyed by publication id.
+   */
+  async channelConditions(
+    publications: readonly SocialPublicationEntity[],
+  ): Promise<Map<string, SocialPublicationChannelCondition | null>> {
+    const result = new Map<string, SocialPublicationChannelCondition | null>();
+    const pending = publications.filter((entry) =>
+      isChannelConditionRelevant(entry.status),
+    );
+    for (const entry of publications) result.set(entry.id, null);
+    if (pending.length === 0) return result;
+
+    const assetIds = [...new Set(pending.map((entry) => entry.assetId))];
+    const assets = await this.assetsRepository
+      .createQueryBuilder('asset')
+      .innerJoin('asset.connection', 'connection')
+      .select([
+        'asset.id',
+        'asset.status',
+        'asset.isPublishEnabled',
+        'asset.lastHealthStatus',
+        'connection.id',
+        'connection.connectionStatus',
+        'connection.credentialRemovedAt',
+      ])
+      .where('asset.id IN (:...assetIds)', { assetIds })
+      .andWhere('asset.tenantId = :tenantId', {
+        tenantId: pending[0].tenantId,
+      })
+      .getMany();
+    const byAsset = new Map(assets.map((asset) => [asset.id, asset]));
+
+    for (const entry of pending) {
+      const asset = byAsset.get(entry.assetId);
+      // Unknown asset: say nothing rather than invent a diagnosis.
+      result.set(
+        entry.id,
+        asset
+          ? resolveChannelCondition({
+              assetStatus: asset.status,
+              isPublishEnabled: asset.isPublishEnabled,
+              lastHealthStatus: asset.lastHealthStatus,
+              connectionStatus: asset.connection.connectionStatus,
+              credentialRemoved: asset.connection.credentialRemovedAt !== null,
+            })
+          : null,
+      );
+    }
+    return result;
   }
 
   /**

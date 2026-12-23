@@ -21,6 +21,7 @@ describe('SocialPublicationController', () => {
     retry: jest.fn(),
     deleteFailed: jest.fn(),
     listPublishTargets: jest.fn(),
+    channelConditions: jest.fn(),
   };
 
   const agencyCtx: RequestContext = {
@@ -64,6 +65,7 @@ describe('SocialPublicationController', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    service.channelConditions.mockImplementation(async () => new Map());
     registry.registeredPairs = [];
     controller = new SocialPublicationController(
       service as unknown as SocialPublicationService,
@@ -141,6 +143,41 @@ describe('SocialPublicationController', () => {
         SocialPublicationController.prototype.deleteFailed,
       ),
     ).toBe('social.publishing.publication.delete_external.admin_or_explicit');
+  });
+
+  it('lists with the channel condition of each pending publication', async () => {
+    const pending = {
+      id: 'p1',
+      status: 'scheduled',
+      scheduledAt: new Date('2026-12-30T12:00:00.000Z'),
+    };
+    const done = { id: 'p2', status: 'published' };
+    service.list.mockResolvedValue({ items: [pending, done], total: 2 });
+    service.channelConditions.mockResolvedValue(
+      new Map([
+        ['p1', 'channel_unhealthy'],
+        ['p2', null],
+      ]),
+    );
+
+    const result = await controller.list(agencyCtx, {});
+
+    expect(service.channelConditions).toHaveBeenCalledWith([pending, done]);
+    expect(result.items.map((item) => item.channelCondition)).toEqual([
+      'channel_unhealthy',
+      null,
+    ]);
+  });
+
+  it('exposes the channel condition on a single publication too', async () => {
+    service.get.mockResolvedValue({ id: 'p1', status: 'scheduled' });
+    service.channelConditions.mockResolvedValue(
+      new Map([['p1', 'connection_required']]),
+    );
+
+    const result = await controller.get(agencyCtx, 'p1');
+
+    expect(result).toMatchObject({ channelCondition: 'connection_required' });
   });
 
   it('lists using only server-resolved scope', async () => {

@@ -28,6 +28,7 @@ import {
   type SocialOrganicConnectionMode,
 } from './dto/start-social-organic-connection.dto';
 import { UpdateSocialOrganicAssetTimezoneDto } from './dto/update-social-organic-asset-timezone.dto';
+import { DisconnectSocialOrganicConnectionQueryDto } from './dto/disconnect-social-organic-connection.query.dto';
 import { SocialOrganicConnectionService } from './social-organic-connection.service';
 import { SocialOrganicYoutubeService } from './social-organic-youtube.service';
 import { SelectYoutubeChannelDto } from './dto/select-youtube-channel.dto';
@@ -203,8 +204,27 @@ export class SocialOrganicController {
   disconnect(
     @RequestContextData() ctx: RequestContext,
     @Param('connectionId', ParseUUIDPipe) connectionId: string,
+    @Query() query: DisconnectSocialOrganicConnectionQueryDto,
   ) {
     return this.connections.disconnect({
+      ...this.requireScope(ctx),
+      connectionId,
+      // Absent = preserve. `cancel` is the explicit choice made in the dialog.
+      scheduledPublications: query.scheduledPublications ?? 'preserve',
+      actorUserId: ctx.userId ?? null,
+    });
+  }
+
+  /** Confirmation preview: affected assets and their future publications. */
+  @Get('connections/:connectionId/disconnect-impact')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequireProductEntitlement('social')
+  @RequirePermission(SOCIAL_INTEGRATIONS_PERMISSION)
+  disconnectImpact(
+    @RequestContextData() ctx: RequestContext,
+    @Param('connectionId', ParseUUIDPipe) connectionId: string,
+  ) {
+    return this.connections.disconnectImpact({
       ...this.requireScope(ctx),
       connectionId,
     });

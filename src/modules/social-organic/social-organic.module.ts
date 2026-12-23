@@ -1,5 +1,6 @@
 import { CompanyProductsModule } from '../../common/company-products/company-products.module';
 import { SocialPublicationCompanyProductParticipant } from './publication/social-publication-company-product.participant';
+import { SocialPublicationDisconnectCancellation } from './publication/social-publication-disconnect-cancellation';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { SettingsCryptoService } from '../../common/crypto/settings-crypto.service';
@@ -69,6 +70,7 @@ import { SocialPlannerModule } from '../social-planner/social-planner.module';
 import {
   SOCIAL_ORGANIC_HEALTH_PROVIDERS,
   SOCIAL_ORGANIC_OAUTH_PROVIDERS,
+  SOCIAL_ORGANIC_PUBLICATION_CANCELLATION_HOOK,
   SocialOrganicController,
   SocialOrganicConnectionService,
   SocialOrganicHealthScheduler,
@@ -255,6 +257,12 @@ export function createOrganicHealthProviders(
   ],
   providers: [
     SocialPublicationCompanyProductParticipant,
+    SocialPublicationDisconnectCancellation,
+    {
+      // Used only when a disconnect explicitly asks to cancel (see the service).
+      provide: SOCIAL_ORGANIC_PUBLICATION_CANCELLATION_HOOK,
+      useExisting: SocialPublicationDisconnectCancellation,
+    },
     MetaOrganicGraphService,
     MetaOrganicAssetDiscoveryService,
     MetaOrganicOAuthProvider,

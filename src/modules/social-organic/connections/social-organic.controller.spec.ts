@@ -1,6 +1,9 @@
 /* eslint-disable @typescript-eslint/require-await, @typescript-eslint/unbound-method -- controller doubles and metadata inspection intentionally reference methods directly. */
 import type { TiktokCreatorInfoService } from '../providers/tiktok/tiktok-creator-info.service';
 import 'reflect-metadata';
+import { plainToInstance } from 'class-transformer';
+import { validate as validateOrReject } from 'class-validator';
+import { DisconnectSocialOrganicConnectionQueryDto } from './dto/disconnect-social-organic-connection.query.dto';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PATH_METADATA } from '@nestjs/common/constants';
 import type { Response } from 'express';
@@ -27,6 +30,7 @@ function harness() {
   const connections = {
     list: jest.fn(async () => [{ id: 'connection-1' }]),
     disconnect: jest.fn(async () => ({ id: 'connection-1' })),
+    disconnectImpact: jest.fn(async () => ({ pendingPublications: 2 })),
     updateAssetTimezone: jest.fn(async () => ({
       id: 'asset-1',
       assetTimezone: 'America/Sao_Paulo',
@@ -109,6 +113,7 @@ describe('SocialOrganicController', () => {
     'connect',
     'select',
     'disconnect',
+    'disconnectImpact',
     'checkAssetHealth',
     'updateAssetTimezone',
     'listYoutubeChannels',
@@ -358,5 +363,89 @@ describe('SocialOrganicController', () => {
         'meta',
       ),
     ).toThrow(BadRequestException);
+  });
+
+  describe('disconnect: future publications', () => {
+    const managedClient = {
+      productKey: 'social',
+      operatingMode: 'client',
+      clientId: 'client-1',
+      managedTenantId: 'managed-tenant',
+    } as const;
+
+    it('preserves the publications when the caller sends no choice', async () => {
+      const { controller, connections } = harness();
+
+      await controller.disconnect(context(), 'connection-1', {});
+
+      expect(connections.disconnect).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectionId: 'connection-1',
+          scheduledPublications: 'preserve',
+          actorUserId: 'user-1',
+        }),
+      );
+    });
+
+    it('forwards the explicit cancel choice with server-resolved scope', async () => {
+      const { controller, connections } = harness();
+
+      await controller.disconnect(
+        context({ managedContext: managedClient }),
+        'connection-1',
+        { scheduledPublications: 'cancel' },
+      );
+
+      expect(connections.disconnect).toHaveBeenCalledWith({
+        tenantId: 'tenant-1',
+        workspaceId: 'workspace-1',
+        agencyClientId: 'client-1',
+        companyContextId: 'company-1',
+        connectionId: 'connection-1',
+        scheduledPublications: 'cancel',
+        actorUserId: 'user-1',
+      });
+    });
+
+    it('previews the impact from the server-resolved scope only', async () => {
+      const { controller, connections } = harness();
+
+      await controller.disconnectImpact(
+        context({ managedContext: managedClient }),
+        'connection-1',
+      );
+
+      expect(connections.disconnectImpact).toHaveBeenCalledWith({
+        tenantId: 'tenant-1',
+        workspaceId: 'workspace-1',
+        agencyClientId: 'client-1',
+        companyContextId: 'company-1',
+        connectionId: 'connection-1',
+      });
+    });
+
+    it('maps the impact route and validates the choice as preserve | cancel', async () => {
+      expect(
+        Reflect.getMetadata(
+          PATH_METADATA,
+          SocialOrganicController.prototype.disconnectImpact,
+        ),
+      ).toBe('connections/:connectionId/disconnect-impact');
+
+      const validate = async (value: unknown) =>
+        (
+          await validateOrReject(
+            plainToInstance(DisconnectSocialOrganicConnectionQueryDto, {
+              scheduledPublications: value,
+            }),
+          )
+        ).length;
+
+      expect(await validate(undefined)).toBe(0);
+      expect(await validate('preserve')).toBe(0);
+      expect(await validate('cancel')).toBe(0);
+      expect(await validate('delete')).toBe(1);
+      expect(await validate('')).toBe(1);
+    });
   });
 });

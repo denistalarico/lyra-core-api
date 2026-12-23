@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import type { EntityManager } from 'typeorm';
@@ -42,9 +43,26 @@ export type SocialOrganicConnectionScope = {
   companyContextId?: string | null;
 };
 
+/**
+ * What happens to the future publications of the disconnected assets.
+ * `preserve` is the safe default: they stay `scheduled` and the scheduler
+ * holds them while the channel cannot publish. `cancel` is only ever the
+ * explicit choice of the person disconnecting in Lyra.
+ */
+export const SOCIAL_ORGANIC_DISCONNECT_PUBLICATION_MODES = [
+  'preserve',
+  'cancel',
+] as const;
+export type SocialOrganicDisconnectPublicationMode =
+  (typeof SOCIAL_ORGANIC_DISCONNECT_PUBLICATION_MODES)[number];
+
 export type DisconnectSocialOrganicConnectionInput =
   SocialOrganicConnectionScope & {
     connectionId: string;
+    /** Defaults to `preserve`. Only a voluntary disconnect may send `cancel`. */
+    scheduledPublications?: SocialOrganicDisconnectPublicationMode;
+    /** Recorded as `cancelled_by_id` on the publications that are cancelled. */
+    actorUserId?: string | null;
     /**
      * Explicit, separate opt-in: also revokes the provider's account-wide
      * grant (Meta: every token issued to the same Facebook user for the app).
@@ -60,14 +78,40 @@ export type UpdateSocialOrganicAssetTimezoneInput =
     timezone: string | null;
   };
 
+export type DisconnectSocialOrganicConnectionResult =
+  SocialOrganicConnectionView & {
+    /** How many future publications this call cancelled (0 when preserved). */
+    cancelledPublications: number;
+  };
+
+export type SocialOrganicDisconnectImpact = {
+  connectionId: string;
+  assets: Array<{
+    id: string;
+    assetType: string;
+    displayName: string | null;
+    username: string | null;
+    pendingPublications: number;
+  }>;
+  pendingPublications: number;
+};
+
 /** P1 implements this contract without making F6 depend on publication code. */
 export interface SocialOrganicPublicationCancellationHook {
+  /** Cancels the not-yet-running publications of the assets; returns how many. */
   cancelForAssets(input: {
     manager: EntityManager;
     scope: SocialOrganicConnectionScope;
     assetIds: readonly string[];
     reason: 'connection_disconnected';
-  }): Promise<void>;
+    actorUserId?: string | null;
+  }): Promise<number>;
+  /** Not-yet-running (`scheduled`/`queued`) publications per asset id. */
+  countPendingByAsset(input: {
+    manager?: EntityManager;
+    scope: SocialOrganicConnectionScope;
+    assetIds: readonly string[];
+  }): Promise<Map<string, number>>;
 }
 
 @Injectable()
@@ -146,8 +190,20 @@ export class SocialOrganicConnectionService {
    */
   async disconnect(
     input: DisconnectSocialOrganicConnectionInput,
-  ): Promise<SocialOrganicConnectionView> {
+  ): Promise<DisconnectSocialOrganicConnectionResult> {
     const companyContextId = input.companyContextId ?? null;
+    const cancelPublications = input.scheduledPublications === 'cancel';
+    let cancelledPublications = 0;
+    // Checked before anything leaves the building: a refused cancel must not
+    // have already revoked the provider authorization.
+    const cancellation = cancelPublications
+      ? this.publicationCancellation
+      : undefined;
+    if (cancelPublications && !cancellation) {
+      throw new ServiceUnavailableException(
+        'publication_cancellation_unavailable',
+      );
+    }
     let googleProduct: ReturnType<typeof googleProductForOrganicProvider> =
       null;
     let youtubeAssetIds: string[] = [];
@@ -268,8 +324,10 @@ export class SocialOrganicConnectionService {
       await assets.save(boundAssets);
       await connections.save(connection);
 
-      if (this.publicationCancellation && boundAssets.length > 0) {
-        await this.publicationCancellation.cancelForAssets({
+      // Only the explicit choice cancels. Every other path (default, Threads
+      // deauthorization, Client Area) keeps the publications `scheduled`.
+      if (cancellation && boundAssets.length > 0) {
+        cancelledPublications = await cancellation.cancelForAssets({
           manager,
           scope: {
             tenantId: connection.tenantId,
@@ -279,6 +337,7 @@ export class SocialOrganicConnectionService {
           },
           assetIds: boundAssets.map((asset) => asset.id),
           reason: 'connection_disconnected',
+          actorUserId: input.actorUserId ?? null,
         });
       }
 
@@ -326,7 +385,77 @@ export class SocialOrganicConnectionService {
         }
       }
     }
-    return view;
+    return { ...view, cancelledPublications };
+  }
+
+  /**
+   * Read-only preview for the confirmation dialog: which assets the
+   * disconnect affects and how many future publications each one holds.
+   */
+  async disconnectImpact(
+    input: SocialOrganicConnectionScope & { connectionId: string },
+  ): Promise<SocialOrganicDisconnectImpact> {
+    const companyContextId = input.companyContextId ?? null;
+    const connection = await this.connectionsRepository.findOne({
+      where: {
+        id: input.connectionId,
+        tenantId: input.tenantId,
+        workspaceId: input.workspaceId,
+        agencyClientId: input.agencyClientId ?? IsNull(),
+      },
+    });
+    if (!connection) throw new NotFoundException('Connection not found.');
+
+    const assets = await this.assetsRepository.find({
+      where: {
+        connectionId: connection.id,
+        tenantId: input.tenantId,
+        workspaceId: input.workspaceId,
+        agencyClientId: input.agencyClientId ?? IsNull(),
+      },
+      order: { createdAt: 'ASC' },
+    });
+    const intentCompanyContextId =
+      typeof connection.metadata?.companyContextId === 'string'
+        ? connection.metadata.companyContextId
+        : null;
+    if (
+      assets.some(
+        (asset) => (asset.companyContextId ?? null) !== companyContextId,
+      ) ||
+      (assets.length === 0 && intentCompanyContextId !== companyContextId)
+    ) {
+      throw new NotFoundException('Connection not found.');
+    }
+
+    const counts =
+      this.publicationCancellation && assets.length > 0
+        ? await this.publicationCancellation.countPendingByAsset({
+            scope: {
+              tenantId: connection.tenantId,
+              workspaceId: connection.workspaceId,
+              agencyClientId: connection.agencyClientId,
+              companyContextId,
+            },
+            assetIds: assets.map((asset) => asset.id),
+          })
+        : new Map<string, number>();
+
+    const items = assets.map((asset) => ({
+      id: asset.id,
+      assetType: asset.assetType,
+      displayName: asset.displayName,
+      username: asset.username,
+      pendingPublications: counts.get(asset.id) ?? 0,
+    }));
+    return {
+      connectionId: connection.id,
+      assets: items,
+      pendingPublications: items.reduce(
+        (total, asset) => total + asset.pendingPublications,
+        0,
+      ),
+    };
   }
 
   /**

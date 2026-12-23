@@ -1,11 +1,19 @@
 import type { SocialPublicationEntity } from '../entities/social-publication.entity';
+import type { SocialPublicationChannelCondition } from '../social-publication-channel-condition';
 
 /**
  * `provider_metadata` never reaches this view — it is raw provider payload
  * (blueprint §7.2 rule 2) and the column is `select: false` at the entity
  * level besides.
  */
-export function toSocialPublicationView(publication: SocialPublicationEntity) {
+export function toSocialPublicationView(
+  publication: SocialPublicationEntity,
+  /**
+   * Only list/get compute it. `null` = not applicable (finished publication);
+   * absent = the response was not asked to evaluate the channel.
+   */
+  channelCondition?: SocialPublicationChannelCondition | null,
+) {
   return {
     id: publication.id,
     contentItemId: publication.contentItemId,
@@ -29,5 +37,6 @@ export function toSocialPublicationView(publication: SocialPublicationEntity) {
     cancelledAt: publication.cancelledAt,
     createdAt: publication.createdAt,
     updatedAt: publication.updatedAt,
+    ...(channelCondition === undefined ? {} : { channelCondition }),
   };
 }

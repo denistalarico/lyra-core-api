@@ -27,6 +27,11 @@ export type SocialOrganicAssetView = {
   status: string;
   isPublishEnabled: boolean;
   assetTimezone: string | null;
+  /**
+   * Last health verdict (`healthy` | `degraded` | `unhealthy`), `null` when
+   * never checked (e.g. right after a reconnect). `null` is not a failure.
+   */
+  healthStatus: string | null;
 };
 
 export type SocialOrganicAvailableAssetView = {
@@ -127,6 +132,7 @@ export function toSocialOrganicAssetView(
     status: asset.status,
     isPublishEnabled: asset.isPublishEnabled,
     assetTimezone: asset.assetTimezone,
+    healthStatus: asset.lastHealthStatus ?? null,
   };
 }
 

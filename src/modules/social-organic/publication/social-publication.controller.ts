@@ -136,7 +136,14 @@ export class SocialPublicationController {
       query,
     );
 
-    return { items: items.map(toSocialPublicationView), total };
+    const conditions = await this.publicationService.channelConditions(items);
+
+    return {
+      items: items.map((entry) =>
+        toSocialPublicationView(entry, conditions.get(entry.id) ?? null),
+      ),
+      total,
+    };
   }
 
   @ClientAreaExposed('social_planner')
@@ -151,7 +158,14 @@ export class SocialPublicationController {
       publicationId,
     );
 
-    return toSocialPublicationView(publication);
+    const conditions = await this.publicationService.channelConditions([
+      publication,
+    ]);
+
+    return toSocialPublicationView(
+      publication,
+      conditions.get(publication.id) ?? null,
+    );
   }
 
   @ClientAreaExposed('social_planner')

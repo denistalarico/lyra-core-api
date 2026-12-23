@@ -67,9 +67,10 @@ export function readThreadsSignedRequest(
 /**
  * The uninstall and data deletion callbacks of the Threads use case. Both
  * disconnect every Lyra connection of that Threads profile through the
- * ordinary disconnect (credentials removed, assets revoked, queued
- * publications cancelled). Metrics already collected stay, as after a
- * manual disconnect.
+ * ordinary disconnect (credentials removed, assets revoked). The future
+ * publications are preserved: the removal happened outside Lyra, so only an
+ * explicit choice inside Lyra may cancel them. Metrics already collected stay,
+ * as after a manual disconnect.
  */
 @Injectable()
 export class ThreadsDeauthorizationService {

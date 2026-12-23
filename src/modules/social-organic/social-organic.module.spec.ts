@@ -74,6 +74,7 @@ import { SocialContentItemEntity } from '../social-planner/entities/social-conte
 import {
   SOCIAL_ORGANIC_HEALTH_PROVIDERS,
   SOCIAL_ORGANIC_OAUTH_PROVIDERS,
+  SOCIAL_ORGANIC_PUBLICATION_CANCELLATION_HOOK,
   SocialOrganicController,
   SocialOrganicConnectionService,
   SocialOrganicYoutubeService,
@@ -104,6 +105,7 @@ import {
 } from './publication';
 import { SocialPublicationExecutorService } from './publication/social-publication.executor';
 import { SocialPublicationCompanyProductParticipant } from './publication/social-publication-company-product.participant';
+import { SocialPublicationDisconnectCancellation } from './publication/social-publication-disconnect-cancellation';
 import { SOCIAL_PUBLICATION_EXECUTOR } from './publication/social-publication.worker';
 import {
   FacebookPublisherAdapter,
@@ -236,6 +238,11 @@ describe('SocialOrganicModule', () => {
       Reflect.getMetadata(MODULE_METADATA.PROVIDERS, SocialOrganicModule),
     ).toEqual([
       SocialPublicationCompanyProductParticipant,
+      SocialPublicationDisconnectCancellation,
+      {
+        provide: SOCIAL_ORGANIC_PUBLICATION_CANCELLATION_HOOK,
+        useExisting: SocialPublicationDisconnectCancellation,
+      },
       MetaOrganicGraphService,
       MetaOrganicAssetDiscoveryService,
       MetaOrganicOAuthProvider,
