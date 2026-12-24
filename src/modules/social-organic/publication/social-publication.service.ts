@@ -464,40 +464,42 @@ export class SocialPublicationService {
       }
     }
 
+    // The failed row is reopened in place, so the operator keeps one line per
+    // publication. The status guard makes a double click a single attempt.
     const scheduledAt = new Date();
-    const retryPublication = this.publicationsRepository.create({
-      tenantId: original.tenantId,
-      workspaceId: original.workspaceId,
-      agencyClientId: original.agencyClientId,
-      contentItemId: original.contentItemId,
-      destinationId: original.destinationId,
-      provider: original.provider,
-      connectionId: asset.connectionId,
-      assetId: original.assetId,
-      externalAssetId: original.externalAssetId,
-      mediaAssetId: original.mediaAssetId,
-      status: 'scheduled',
-      scheduledAt,
-      publishedAt: null,
-      externalPublicationId: null,
-      externalPermalink: null,
-      payloadSnapshot: original.payloadSnapshot,
-      payloadHash: original.payloadHash,
-      idempotencyKey: randomUUID(),
-      attempts: 0,
-      maxAttempts: original.maxAttempts,
-      availableAt: scheduledAt,
-      lockedAt: null,
-      lockedBy: null,
-      lastErrorCode: null,
-      failureReason: null,
-      providerMetadata: {},
-      createdById: actorUserId,
-      cancelledById: null,
-      cancelledAt: null,
-    });
+    const repository = manager
+      ? manager.getRepository(SocialPublicationEntity)
+      : this.publicationsRepository;
+    const result = await repository.update(
+      {
+        id: original.id,
+        tenantId: original.tenantId,
+        workspaceId: original.workspaceId,
+        status: 'failed',
+      },
+      {
+        connectionId: asset.connectionId,
+        status: 'scheduled',
+        scheduledAt,
+        publishedAt: null,
+        externalPublicationId: null,
+        externalPermalink: null,
+        idempotencyKey: randomUUID(),
+        attempts: 0,
+        availableAt: scheduledAt,
+        lockedAt: null,
+        lockedBy: null,
+        lastErrorCode: null,
+        failureReason: null,
+        providerMetadata: {},
+        createdById: actorUserId,
+      },
+    );
+    if (!result.affected) {
+      throw new ConflictException('This publication was already retried.');
+    }
 
-    return this.saveWithMedia(retryPublication, originalMediaAssetIds, manager);
+    return repository.findOneByOrFail({ id: original.id });
   }
 
   /**

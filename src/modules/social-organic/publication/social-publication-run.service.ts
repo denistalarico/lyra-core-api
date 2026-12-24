@@ -531,7 +531,8 @@ export class SocialPublicationRunService {
                   workspace_id AS "workspaceId",
                   agency_client_id AS "agencyClientId",
                   content_item_id AS "contentItemId",
-                  failure_reason AS "failureReason"`,
+                  failure_reason AS "failureReason",
+                  idempotency_key AS "idempotencyKey"`,
       [
         input.publicationId,
         input.lockedBy,
@@ -551,6 +552,7 @@ export class SocialPublicationRunService {
           | 'agencyClientId'
           | 'contentItemId'
           | 'failureReason'
+          | 'idempotencyKey'
         >
       >(result)[0] ?? null;
     if (failed) {

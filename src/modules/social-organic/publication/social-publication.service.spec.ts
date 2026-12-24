@@ -29,6 +29,7 @@ type RepositoryMock = {
   save: jest.Mock;
   update: jest.Mock;
   delete: jest.Mock;
+  findOneByOrFail?: jest.Mock;
   manager: { transaction: jest.Mock };
 };
 
@@ -944,16 +945,21 @@ describe('SocialPublicationService', () => {
       maxAttempts: 5,
     };
 
-    it('creates a new attempt row for a failed publication instead of reopening it (text-only)', async () => {
+    beforeEach(() => {
+      publicationsRepository.update.mockResolvedValue({ affected: 1 });
+      publicationsRepository.findOneByOrFail = jest.fn().mockResolvedValue({});
+    });
+
+    it('reopens the same row of a failed publication (text-only)', async () => {
       publicationsRepository.findOne.mockResolvedValue({ ...original });
 
-      const result = await service.retry(agencyScope, actorUserId, 'pub-1');
+      await service.retry(agencyScope, actorUserId, 'pub-1');
 
-      expect(result.status).toBe('scheduled');
-      expect(result.attempts).toBe(0);
-      expect(result.idempotencyKey).not.toBe('original-key');
-      expect(result.payloadSnapshot).toEqual(original.payloadSnapshot);
-      expect(result.mediaAssetId).toBe(null);
+      expect(publicationsRepository.update).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'pub-1', status: 'failed' }),
+        expect.objectContaining({ status: 'scheduled', attempts: 0 }),
+      );
+      expect(publicationsRepository.save).not.toHaveBeenCalled();
       expect(mediaAssetResolver.resolve).not.toHaveBeenCalled();
     });
 
@@ -963,19 +969,22 @@ describe('SocialPublicationService', () => {
         connectionId: 'connection-before-reconnect',
       });
 
-      const result = await service.retry(agencyScope, actorUserId, 'pub-1');
+      await service.retry(agencyScope, actorUserId, 'pub-1');
 
-      expect(result.connectionId).toBe(asset.connectionId);
+      expect(publicationsRepository.update).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ connectionId: asset.connectionId }),
+      );
     });
 
-    it('re-validates a still-compatible mediaAssetId and creates the new attempt row', async () => {
+    it('re-validates a still-compatible mediaAssetId and reopens the row', async () => {
       publicationsRepository.findOne.mockResolvedValue({
         ...original,
         mediaAssetId,
         payloadSnapshot: { placement: 'feed', mediaAssetId },
       });
 
-      const result = await service.retry(agencyScope, actorUserId, 'pub-1');
+      await service.retry(agencyScope, actorUserId, 'pub-1');
 
       expect(mediaAssetResolver.resolve).toHaveBeenCalledWith({
         tenantId: agencyScope.tenantId,
@@ -984,8 +993,7 @@ describe('SocialPublicationService', () => {
         companyContextId: null,
         mediaAssetId,
       });
-      expect(result.status).toBe('scheduled');
-      expect(result.mediaAssetId).toBe(mediaAssetId);
+      expect(publicationsRepository.update).toHaveBeenCalled();
     });
 
     it('rejects retry when the media is now incompatible with declared capabilities', async () => {
@@ -1002,7 +1010,16 @@ describe('SocialPublicationService', () => {
       await expect(
         service.retry(agencyScope, actorUserId, 'pub-1'),
       ).rejects.toThrow(BadRequestException);
-      expect(publicationsRepository.save).not.toHaveBeenCalled();
+      expect(publicationsRepository.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects a second retry that lost the race for the same row', async () => {
+      publicationsRepository.findOne.mockResolvedValue({ ...original });
+      publicationsRepository.update.mockResolvedValue({ affected: 0 });
+
+      await expect(
+        service.retry(agencyScope, actorUserId, 'pub-1'),
+      ).rejects.toThrow(ConflictException);
     });
 
     it('refuses to retry a publication that has not failed', async () => {

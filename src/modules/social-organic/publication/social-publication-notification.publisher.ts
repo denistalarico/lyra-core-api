@@ -23,6 +23,7 @@ type FailedSocialPublication = Pick<
   | 'agencyClientId'
   | 'contentItemId'
   | 'failureReason'
+  | 'idempotencyKey'
 >;
 
 /**
@@ -49,7 +50,8 @@ export class SocialPublicationNotificationPublisher {
       if (recipients.length === 0) return;
 
       await this.notificationEvents.process({
-        eventId: `social.publishing.publication_failed:${publication.id}`,
+        // A retry reuses the row; its new key lets a second failure notify.
+        eventId: `social.publishing.publication_failed:${publication.id}:${publication.idempotencyKey}`,
         eventType: 'social.publishing.publication_failed',
         tenantId: publication.tenantId,
         workspaceId: publication.workspaceId,

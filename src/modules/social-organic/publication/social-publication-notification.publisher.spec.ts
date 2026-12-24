@@ -13,6 +13,7 @@ function publication() {
     agencyClientId: 'client-a',
     contentItemId: 'content-a',
     failureReason: 'payload_invalid' as const,
+    idempotencyKey: 'key-1',
   };
 }
 
