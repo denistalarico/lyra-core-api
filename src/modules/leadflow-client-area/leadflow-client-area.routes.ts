@@ -11,6 +11,7 @@ export type LeadFlowClientKind =
   | 'comment'
   | 'contact'
   | 'contact-list'
+  | 'contact-source'
   | 'pipeline'
   | 'stage'
   | 'tag'
@@ -186,6 +187,22 @@ add(
   'contact-list',
   'DELETE',
   `${contacts}/company-lists/:listId/members/:contactId`,
+);
+// 2026-12-23: custom lead origins of the client. Writes are Manager-only; the Bridge
+// proves `:sourceId` is a custom origin of the authenticated client (system ones never).
+add('leadflow_crm', 'contact-source', 'GET', `${contacts}/company-sources`);
+add('leadflow_crm', 'contact-source', 'POST', `${contacts}/company-sources`);
+add(
+  'leadflow_crm',
+  'contact-source',
+  'PATCH',
+  `${contacts}/company-sources/:sourceId`,
+);
+add(
+  'leadflow_crm',
+  'contact-source',
+  'DELETE',
+  `${contacts}/company-sources/:sourceId`,
 );
 const agenda = (kind: LeadFlowClientKind, method: string, path: string) =>
   add('leadflow_appointments', kind, method, `/leadflow/agenda/v1${path}`);

@@ -141,6 +141,7 @@ const OPERATIONAL_DOMAINS: VisibilityDomainPolicy[] = [
       'agency/contacts/leadflow/company-contacts',
       'agency/contacts/leadflow/company-list',
       'agency/contacts/leadflow/company-lists',
+      'agency/contacts/leadflow/company-sources',
     ],
     authority:
       'contacts (canonical) + leadflow_contact_companies, one company per contact',

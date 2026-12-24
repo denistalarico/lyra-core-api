@@ -48,6 +48,9 @@ export const LEADFLOW_CLIENT_SCOPE_SQL: Partial<
   contact: `SELECT c.id,l.agency_client_id AS client,l.company_context_id AS company,c.created_by_user_id AS creator FROM contacts c JOIN leadflow_contact_companies l ON l.contact_id=c.id AND l.tenant_id=c.tenant_id AND l.workspace_id=c.workspace_id WHERE c.tenant_id=$1 AND c.workspace_id=$2 AND l.agency_client_id=$3 AND l.company_context_id=$4 AND c.id=$5 AND l.scope_kind='company'`,
   // 2026-12-18: a folder belongs to the company when its source_context is in the company tree.
   'contact-list': `SELECT l.id,$3::uuid AS client,$4::uuid AS company,l.created_by_user_id AS creator FROM contact_lists l WHERE l.tenant_id=$1 AND l.workspace_id=$2 AND l.source_product='leadflow' AND (l.source_context='company:'||$4::uuid::text OR l.source_context LIKE 'company:'||$4::uuid::text||':%') AND l.id=$5`,
+  // 2026-12-23: a custom origin belongs to the client (no company column); system and
+  // Agency origins have agency_client_id NULL and never match.
+  'contact-source': `SELECT id,agency_client_id AS client,$4::uuid AS company,NULL AS creator FROM agency_contact_sources WHERE tenant_id=$1 AND workspace_id=$2 AND agency_client_id=$3 AND id=$5`,
   pipeline:
     direct('crm_pipelines') +
     " AND scope_kind='company' AND deleted_at IS NULL",
@@ -306,6 +309,7 @@ export class LeadFlowClientAreaScopeService implements OnModuleInit {
     let kind = route.kind;
     let primaryId: unknown =
       params.listId ??
+      params.sourceId ??
       params.contactId ??
       params.mediaId ??
       params.commentId ??
