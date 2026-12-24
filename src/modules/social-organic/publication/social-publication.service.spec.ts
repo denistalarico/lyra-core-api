@@ -957,6 +957,17 @@ describe('SocialPublicationService', () => {
       expect(mediaAssetResolver.resolve).not.toHaveBeenCalled();
     });
 
+    it('retries on the current connection of an asset that was reconnected', async () => {
+      publicationsRepository.findOne.mockResolvedValue({
+        ...original,
+        connectionId: 'connection-before-reconnect',
+      });
+
+      const result = await service.retry(agencyScope, actorUserId, 'pub-1');
+
+      expect(result.connectionId).toBe(asset.connectionId);
+    });
+
     it('re-validates a still-compatible mediaAssetId and creates the new attempt row', async () => {
       publicationsRepository.findOne.mockResolvedValue({
         ...original,

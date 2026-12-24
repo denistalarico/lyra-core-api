@@ -446,11 +446,13 @@ export class SocialPublicationService {
       original.payloadSnapshot,
       original.mediaAssetId,
     );
+    // The new row points at the asset's *current* connection: a reconnect moves
+    // the asset to a new one, and the DB scope trigger refuses the old id.
+    const asset = await this.requirePublishableAsset(scope, original.assetId);
     if (originalMediaAssetIds.length) {
       // A new attempt row re-validates media at schedule time too (P3.1):
       // the asset or the provider's declared capabilities may have changed
       // since the original attempt was created or since it failed.
-      const asset = await this.requirePublishableAsset(scope, original.assetId);
       for (const mediaAssetId of originalMediaAssetIds) {
         await this.validateMediaAssetOrThrow({
           scope,
@@ -470,7 +472,7 @@ export class SocialPublicationService {
       contentItemId: original.contentItemId,
       destinationId: original.destinationId,
       provider: original.provider,
-      connectionId: original.connectionId,
+      connectionId: asset.connectionId,
       assetId: original.assetId,
       externalAssetId: original.externalAssetId,
       mediaAssetId: original.mediaAssetId,
