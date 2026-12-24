@@ -14,6 +14,7 @@ import {
   QueryFailedError,
   Repository,
 } from 'typeorm';
+import { resolveCompanyAwareScope } from '../../common/context/company-aware-scope';
 import { FilesService } from '../../common/files/files.service';
 import { ContactEntity } from '../contacts/entities/contact.entity';
 import { LeadFlowContactCompanyEntity } from '../contacts/entities/leadflow-contact-company.entity';
@@ -259,6 +260,7 @@ export class AgencyContactsService {
         where: {
           tenantId: ctx.tenantId,
           workspaceId,
+          agencyClientId: IsNull(),
           code: item.code,
         },
       });
@@ -307,15 +309,48 @@ export class AgencyContactsService {
     }
   }
 
+  /**
+   * Client the custom origins belong to: the selected client in a LeadFlow
+   * client context, otherwise null (Agency scope). Fails closed on an
+   * incomplete client context.
+   */
+  private contactSourceClientId(ctx: RequestContext): string | null {
+    if (
+      ctx.managedContext?.productKey !== 'leadflow' ||
+      ctx.managedContext.operatingMode !== 'client'
+    ) {
+      // The client surface never falls back to the Agency's origins.
+      if (ctx.role === CLIENT_AREA_ACTOR_ROLE)
+        throw new NotFoundException('Contact source not found.');
+      return null;
+    }
+    return resolveCompanyAwareScope(ctx).agencyClientId;
+  }
+
+  /** System origins are shared; custom ones only by their owner (client or Agency). */
+  private visibleContactSourcesWhere(ctx: RequestContext) {
+    const workspaceId = this.requireWorkspaceId(ctx);
+    const clientId = this.contactSourceClientId(ctx);
+    const base = { tenantId: ctx.tenantId, workspaceId };
+    return clientId
+      ? [
+          { ...base, isSystem: true, agencyClientId: IsNull() },
+          { ...base, agencyClientId: clientId },
+        ]
+      : [{ ...base, agencyClientId: IsNull() }];
+  }
+
+  private findVisibleContactSources(ctx: RequestContext) {
+    return this.contactSourcesRepo.find({
+      where: this.visibleContactSourcesWhere(ctx),
+      order: { position: 'ASC', name: 'ASC' },
+    });
+  }
+
   async listContactSources(ctx: RequestContext) {
     await this.ensureDefaultContactSources(ctx);
 
-    const workspaceId = this.requireWorkspaceId(ctx);
-
-    return this.contactSourcesRepo.find({
-      where: { tenantId: ctx.tenantId, workspaceId },
-      order: { position: 'ASC', name: 'ASC' },
-    });
+    return this.findVisibleContactSources(ctx);
   }
 
   async createContactSource(
@@ -323,20 +358,57 @@ export class AgencyContactsService {
     dto: CreateAgencyContactSourceDto,
   ) {
     const workspaceId = this.requireWorkspaceId(ctx);
+    const clientId = this.contactSourceClientId(ctx);
 
     const code = this.normalizeCode(dto.code);
 
-    return this.contactSourcesRepo.save(
-      this.contactSourcesRepo.create({
+    // A client cannot shadow a system origin (nor repeat its own). The check is
+    // case-insensitive because system codes are lowercase and custom ones uppercase.
+    await this.ensureDefaultContactSources(ctx);
+    const visible = await this.findVisibleContactSources(ctx);
+    if (visible.some((item) => item.code.toLowerCase() === code.toLowerCase()))
+      throw new ConflictException('Contact source already exists.');
+
+    try {
+      return await this.contactSourcesRepo.save(
+        this.contactSourcesRepo.create({
+          tenantId: ctx.tenantId,
+          workspaceId,
+          agencyClientId: clientId,
+          name: dto.name.trim(),
+          code,
+          isSystem: false,
+          isProtected: false,
+          position: 1000,
+        }),
+      );
+    } catch (error) {
+      if (isUniqueViolation(error))
+        throw new ConflictException('Contact source already exists.');
+      throw error;
+    }
+  }
+
+  private async findOwnContactSource(ctx: RequestContext, id: string) {
+    const workspaceId = this.requireWorkspaceId(ctx);
+    const clientId = this.contactSourceClientId(ctx);
+
+    // Only the owner scope reaches a row: a client never touches system or
+    // Agency origins, and the Agency never touches a client's.
+    const item = await this.contactSourcesRepo.findOne({
+      where: {
+        id,
         tenantId: ctx.tenantId,
         workspaceId,
-        name: dto.name.trim(),
-        code,
-        isSystem: false,
-        isProtected: false,
-        position: 1000,
-      }),
-    );
+        agencyClientId: clientId ?? IsNull(),
+      },
+    });
+
+    if (!item) {
+      throw new NotFoundException('Contact source not found.');
+    }
+
+    return item;
   }
 
   async updateContactSource(
@@ -344,15 +416,7 @@ export class AgencyContactsService {
     id: string,
     dto: UpdateAgencyContactSourceDto,
   ) {
-    const workspaceId = this.requireWorkspaceId(ctx);
-
-    const item = await this.contactSourcesRepo.findOne({
-      where: { id, tenantId: ctx.tenantId, workspaceId },
-    });
-
-    if (!item) {
-      throw new NotFoundException('Contact source not found.');
-    }
+    const item = await this.findOwnContactSource(ctx, id);
 
     if (item.isProtected) {
       throw new BadRequestException(
@@ -361,21 +425,33 @@ export class AgencyContactsService {
     }
 
     if (dto.name !== undefined) item.name = dto.name.trim();
-    if (dto.code !== undefined) item.code = this.normalizeCode(dto.code);
+    if (dto.code !== undefined) {
+      const code = this.normalizeCode(dto.code);
+      if (code !== item.code) {
+        const visible = await this.findVisibleContactSources(ctx);
+        if (
+          visible.some(
+            (other) =>
+              other.id !== item.id &&
+              other.code.toLowerCase() === code.toLowerCase(),
+          )
+        )
+          throw new ConflictException('Contact source already exists.');
+      }
+      item.code = code;
+    }
 
-    return this.contactSourcesRepo.save(item);
+    try {
+      return await this.contactSourcesRepo.save(item);
+    } catch (error) {
+      if (isUniqueViolation(error))
+        throw new ConflictException('Contact source already exists.');
+      throw error;
+    }
   }
 
   async deleteContactSource(ctx: RequestContext, id: string) {
-    const workspaceId = this.requireWorkspaceId(ctx);
-
-    const item = await this.contactSourcesRepo.findOne({
-      where: { id, tenantId: ctx.tenantId, workspaceId },
-    });
-
-    if (!item) {
-      throw new NotFoundException('Contact source not found.');
-    }
+    const item = await this.findOwnContactSource(ctx, id);
 
     if (item.isProtected) {
       throw new BadRequestException(
@@ -383,11 +459,7 @@ export class AgencyContactsService {
       );
     }
 
-    await this.contactSourcesRepo.delete({
-      id,
-      tenantId: ctx.tenantId,
-      workspaceId,
-    });
+    await this.contactSourcesRepo.delete({ id: item.id });
 
     return { deleted: true };
   }
@@ -395,10 +467,11 @@ export class AgencyContactsService {
   private async ensureValidContactSource(ctx: RequestContext, code: string) {
     await this.ensureDefaultContactSources(ctx);
 
-    const workspaceId = this.requireWorkspaceId(ctx);
-
     const exists = await this.contactSourcesRepo.findOne({
-      where: { tenantId: ctx.tenantId, workspaceId, code },
+      where: this.visibleContactSourcesWhere(ctx).map((where) => ({
+        ...where,
+        code,
+      })),
     });
 
     if (!exists) {
@@ -418,10 +491,7 @@ export class AgencyContactsService {
           where: { tenantId: ctx.tenantId, workspaceId },
           order: { position: 'ASC', name: 'ASC' },
         }),
-        this.contactSourcesRepo.find({
-          where: { tenantId: ctx.tenantId, workspaceId },
-          order: { position: 'ASC', name: 'ASC' },
-        }),
+        this.findVisibleContactSources(ctx),
         this.listTags(ctx),
         this.segmentsRepo.find({
           where: { tenantId: ctx.tenantId, workspaceId },
@@ -1430,7 +1500,9 @@ export class AgencyContactsService {
       contact.jobTitle = this.nullableString(dto.jobTitle);
     }
     if (dto.source !== undefined) {
-      await this.ensureValidContactSource(ctx, dto.source);
+      // An unchanged origin stays valid even when it belongs to another scope.
+      if (dto.source !== contact.source)
+        await this.ensureValidContactSource(ctx, dto.source);
       contact.source = dto.source;
     }
     if (dto.businessMode !== undefined) contact.businessMode = dto.businessMode;

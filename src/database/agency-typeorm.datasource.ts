@@ -334,6 +334,7 @@ import { CreateAgencyTaskFollowers1806900000000 } from './migrations/18069000000
 import { FiscalHardeningF05a1807000000000 } from './migrations/1807000000000-fiscal-hardening-f05a';
 import { AddClientAttendanceLock1807100000000 } from './migrations/1807100000000-add-client-attendance-lock';
 import { RelaxContactListNameUniqueness1807200000000 } from './migrations/1807200000000-relax-contact-list-name-uniqueness';
+import { ScopeContactSourcesByClient1807300000000 } from './migrations/1807300000000-scope-contact-sources-by-client';
 import { CreateSocialTrendSnapshots1803600000000 } from './migrations/1803600000000-create-social-trend-snapshots';
 import { AddSocialApprovalCardCustomization1803300000000 } from './migrations/1803300000000-add-social-approval-card-customization';
 import { CreateSocialAnalyticsDashboards1794600000000 } from './migrations/1794600000000-create-social-analytics-dashboards';
@@ -698,5 +699,6 @@ export const AgencyDataSource = new DataSource({
     FiscalHardeningF05a1807000000000,
     AddClientAttendanceLock1807100000000,
     RelaxContactListNameUniqueness1807200000000,
+    ScopeContactSourcesByClient1807300000000,
   ],
 });

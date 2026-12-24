@@ -265,6 +265,51 @@ export class AgencyContactsController {
     return this.agencyContactsService.patchContact(ctx, contactId, dto);
   }
 
+  // 2026-12-23: custom origins of the selected client, or of the Agency itself
+  // without a client (system origins come along, read-only). Writes follow the
+  // folders policy: Manager and up.
+  @Get('leadflow/company-sources')
+  @ClientAreaExposed('leadflow_crm')
+  @RequireProductEntitlement('leadflow')
+  @RequireAnyPermission(...CONTACT_VIEW_PERMISSIONS)
+  listLeadFlowCompanySources(@RequestContextData() ctx: RequestContext) {
+    return this.agencyContactsService.listContactSources(ctx);
+  }
+
+  @Post('leadflow/company-sources')
+  @ClientAreaExposed('leadflow_crm')
+  @RequireProductEntitlement('leadflow')
+  @RequirePermission('shared.contacts.lists.manage.manager')
+  createLeadFlowCompanySource(
+    @RequestContextData() ctx: RequestContext,
+    @Body() dto: CreateAgencyContactSourceDto,
+  ) {
+    return this.agencyContactsService.createContactSource(ctx, dto);
+  }
+
+  @Patch('leadflow/company-sources/:sourceId')
+  @ClientAreaExposed('leadflow_crm')
+  @RequireProductEntitlement('leadflow')
+  @RequirePermission('shared.contacts.lists.manage.manager')
+  patchLeadFlowCompanySource(
+    @RequestContextData() ctx: RequestContext,
+    @Param('sourceId') sourceId: string,
+    @Body() dto: UpdateAgencyContactSourceDto,
+  ) {
+    return this.agencyContactsService.updateContactSource(ctx, sourceId, dto);
+  }
+
+  @Delete('leadflow/company-sources/:sourceId')
+  @ClientAreaExposed('leadflow_crm')
+  @RequireProductEntitlement('leadflow')
+  @RequirePermission('shared.contacts.lists.manage.manager')
+  deleteLeadFlowCompanySource(
+    @RequestContextData() ctx: RequestContext,
+    @Param('sourceId') sourceId: string,
+  ) {
+    return this.agencyContactsService.deleteContactSource(ctx, sourceId);
+  }
+
   @Get('leadflow/company-list')
   @ClientAreaExposed('leadflow_crm')
   @RequireProductEntitlement('leadflow')

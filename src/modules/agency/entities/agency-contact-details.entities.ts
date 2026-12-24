@@ -90,7 +90,17 @@ export class AgencyContactIdentificationTypeEntity {
 }
 
 @Entity('agency_contact_sources')
-@Unique('uq_agency_contact_sources_workspace_code', ['workspaceId', 'code'])
+// System and Agency-owned origins have no client; each client owns its custom
+// ones, so the same code may exist for two clients (see migration 1807300000000).
+@Index('uq_agency_contact_sources_agency_code', ['workspaceId', 'code'], {
+  unique: true,
+  where: '"agency_client_id" IS NULL',
+})
+@Index(
+  'uq_agency_contact_sources_client_code',
+  ['workspaceId', 'agencyClientId', 'code'],
+  { unique: true, where: '"agency_client_id" IS NOT NULL' },
+)
 @Index('idx_agency_contact_sources_tenant_workspace', [
   'tenantId',
   'workspaceId',
@@ -104,6 +114,10 @@ export class AgencyContactSourceEntity {
 
   @Column({ name: 'workspace_id', type: 'uuid' })
   workspaceId!: string;
+
+  /** NULL = system or Agency origin; set = custom origin exclusive to that client. */
+  @Column({ name: 'agency_client_id', type: 'uuid', nullable: true })
+  agencyClientId!: string | null;
 
   @Column({ type: 'varchar', length: 80 })
   name!: string;
