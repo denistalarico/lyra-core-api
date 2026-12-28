@@ -61,7 +61,10 @@ describe('CA10 real SocialClientAreaModule wiring', () => {
       });
     // Each module's adapter ran its own lookup; nothing matched, so all denied.
     expect(
-      query.mock.calls.map(([sql]: [string]) => /FROM (\w+)/.exec(sql)![1]),
+      // The outer FROM is the last one: select-list subqueries come first.
+      query.mock.calls.map(
+        ([sql]: [string]) => [...sql.matchAll(/FROM (\w+)/g)].at(-1)![1],
+      ),
     ).toEqual([
       'social_plans',
       'social_creative_assets',

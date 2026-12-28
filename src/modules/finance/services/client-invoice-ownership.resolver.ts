@@ -50,4 +50,48 @@ export class ClientInvoiceOwnershipResolver {
   resolve(scope: { tenantId: string; workspaceId: string }) {
     return resolveClientInvoiceOwnership(this.clients, this.companies, scope);
   }
+
+  /**
+   * Invoice customer ids readable from one company: the client itself and its
+   * contacts, minus those that are another company's (§4 F2: company A never
+   * reads anything of company B). `shared` keeps the CA9 behaviour for the
+   * client's Owner: Agency billing is one across the client's companies.
+   */
+  async companyCustomerIds(scope: {
+    tenantId: string;
+    workspaceId: string;
+    agencyClientId: string;
+    companyContextId: string;
+    sharedBilling?: boolean;
+  }) {
+    const [owners, contexts] = await Promise.all([
+      this.resolve(scope),
+      this.companies.find({
+        where: {
+          tenantId: scope.tenantId,
+          workspaceId: scope.workspaceId,
+          agencyClientId: scope.agencyClientId,
+        },
+      }),
+    ]);
+    const mine = new Set<string>();
+    const siblings = new Set<string>();
+    for (const context of contexts)
+      if (context.companyContactId)
+        (context.id === scope.companyContextId ? mine : siblings).add(
+          context.companyContactId,
+        );
+    return [
+      scope.agencyClientId,
+      ...[...owners]
+        .filter(
+          ([contactId, clientId]) =>
+            clientId === scope.agencyClientId &&
+            (scope.sharedBilling ||
+              mine.has(contactId) ||
+              !siblings.has(contactId)),
+        )
+        .map(([contactId]) => contactId),
+    ];
+  }
 }

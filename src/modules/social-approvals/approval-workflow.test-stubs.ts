@@ -32,6 +32,7 @@ export function approvalWorkflowStubs(): WorkflowCollaborators {
     assertClientDecider: () => Promise.resolve(undefined),
     canDecideClient: () => Promise.resolve(true),
     eligibleClientApprovers: () => Promise.resolve([]),
+    approversFor: () => Promise.resolve([]),
     roundApprovals: () => Promise.resolve(new Set<string>()),
   };
   const settings = {

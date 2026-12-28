@@ -28,11 +28,16 @@ import { ClientAreaMembershipService } from '../client-area/services/client-area
 import { EmailModule } from '../email/email.module';
 import { EmailService } from '../email/email.service';
 import {
+  NotificationDeliveryStatus,
+  NotificationDeliveryChannel,
   NotificationActorType,
   NotificationInterestReason,
   NotificationProductKey,
   NotificationRecipientSurface,
 } from '../notifications/enums';
+import { FilesService } from '../../common/files/files.service';
+import { NotificationRecipientEntity } from '../notifications/entities/notification-recipient.entity';
+import { NotificationDeliveryEntity } from '../notifications/entities/notification-delivery.entity';
 import { NotificationEventProcessorService } from '../notifications/services';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { NotificationsService } from '../notifications/services';
@@ -225,6 +230,8 @@ run('NTF-C1 client notification security matrix (PostgreSQL, real guards)', () =
     })
       .overrideModule(EmailModule)
       .useModule(FakeEmailModule)
+      .overrideProvider(FilesService)
+      .useValue({})
       .compile();
 
     app = moduleRef.createNestApplication();
@@ -671,6 +678,68 @@ run('NTF-C1 client notification security matrix (PostgreSQL, real guards)', () =
       expect(serialized).not.toContain('/social/approvals');
     });
   });
+
+    describe('F2 — billing notices follow the current permission', () => {
+      it('hides a delivered notice once Financeiro is removed', async () => {
+        await publishApproval(A, 'billing-after-revoke');
+        // Delivered row seeded directly: what is under test is the read.
+        await db.query(
+          `UPDATE notifications SET event_type='agency.invoice.issued',
+             metadata = COALESCE(metadata,'{}'::jsonb) || jsonb_build_object('companyContextId', $2::text)
+           WHERE source_event_id=$1`,
+          [eventIdFor('billing-after-revoke'), A],
+        );
+        const [{ id: notificationId }] = await db.query<{ id: string }[]>(
+          `SELECT id FROM notifications WHERE source_event_id=$1`,
+          [eventIdFor('billing-after-revoke')],
+        );
+        const recipients = db.getRepository(NotificationRecipientEntity);
+        const recipient = await recipients.save(
+          recipients.create({
+            notificationId,
+            userId: U1,
+            recipientSurface: NotificationRecipientSurface.CLIENT_AREA,
+            interestReason: NotificationInterestReason.APPROVER,
+          }),
+        );
+        const deliveries = db.getRepository(NotificationDeliveryEntity);
+        await deliveries.save(
+          deliveries.create({
+            notificationRecipientId: recipient.id,
+            channel: NotificationDeliveryChannel.IN_APP,
+            status: NotificationDeliveryStatus.SENT,
+          }),
+        );
+        const access = (role: string, financeiro: boolean) =>
+          db.query(
+            `UPDATE client_area_memberships SET role=$3, resp_financeiro=$4
+           WHERE tenant_id=$1 AND company_context_id=$2 AND status='active'`,
+            [T, A, role, financeiro],
+          );
+        const [{ role }] = await db.query<{ role: string }[]>(
+          `SELECT role FROM client_area_memberships
+         WHERE tenant_id=$1 AND company_context_id=$2 AND user_id=$3`,
+          [T, A, U1],
+        );
+        const token = await tokenFor(email('u1'));
+        const unread = async () =>
+          (
+            (
+              await authed(token)
+                .get('/client-area/notifications/unread-count')
+                .expect(200)
+            ).body as { count: number }
+          ).count;
+        try {
+          await access('client_member', true);
+          const withFinance = await unread();
+          await access('client_member', false);
+          expect(await unread()).toBe(withFinance - 1);
+        } finally {
+          await access(role, false);
+        }
+      });
+    });
 
   describe('idempotency (§11/§26)', () => {
     it('a replayed event creates no second notification, recipient or delivery', async () => {

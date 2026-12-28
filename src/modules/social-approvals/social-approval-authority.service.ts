@@ -57,6 +57,27 @@ export const isAgencyOwnerRole = (role?: string | null) =>
 const CLIENT_DECIDE_PERMISSION = 'client_area.approvals.decide' as const;
 
 /**
+ * Who made the piece under review: the content item or Library asset it shows,
+ * or, for a piece born inside Approvals, whoever wrote its first snapshot.
+ * Editing someone else's piece does not make it the editor's own.
+ */
+const PIECE_AUTHOR_SQL = `WITH piece AS (
+  SELECT p.id, p.source_id FROM social_approval_steps s
+  JOIN social_approval_pieces p ON p.id=s.piece_id AND p.tenant_id=s.tenant_id
+  WHERE s.tenant_id=$1 AND s.id=$2
+), subjects AS (
+  SELECT $2::uuid AS id UNION SELECT source_id FROM piece WHERE source_id IS NOT NULL
+)
+SELECT created_by_id AS "userId" FROM social_content_items
+WHERE tenant_id=$1 AND id IN (SELECT id FROM subjects)
+UNION SELECT created_by_id FROM social_creative_assets
+WHERE tenant_id=$1 AND id IN (SELECT id FROM subjects)
+UNION SELECT n.created_by_user_id FROM piece p
+JOIN social_approval_steps s ON s.piece_id=p.id AND s.tenant_id=$1
+JOIN social_approval_snapshots n ON n.step_id=s.id AND n.tenant_id=$1
+WHERE p.source_id IS NULL AND n.revision_number=1`;
+
+/**
  * D-17: who may decide. Decides nothing about permissions keys, which the
  * route guards already proved. Everything here is a live read, so a revoked
  * membership stops counting on the next evaluation (D-03).
@@ -145,6 +166,52 @@ export class SocialApprovalAuthorityService {
   }
 
   /**
+   * The approvers of one request. A Member never approves their own piece
+   * (F2, §1.1); Owner and Approvals Manager may. When that leaves nobody, the
+   * company Owner decides: it must not turn into "no client stage".
+   */
+  async approversFor(
+    manager: EntityManager,
+    scope: CompanyAwareScope,
+    settings: ApprovalSettingsForAuthority,
+    request: SocialApprovalRequestEntity,
+    membershipIds: readonly string[] | null,
+  ): Promise<ClientAreaMembershipEntity[]> {
+    const approvers = membershipIds
+      ? await this.eligibleClientApprovers(manager, scope, membershipIds)
+      : await this.designated(manager, scope, settings);
+    const members = approvers.filter((item) => item.role !== 'client_owner');
+    if (!members.length) return approvers;
+    const authors = new Set(
+      (
+        await manager.query<{ userId: string | null }[]>(PIECE_AUTHOR_SQL, [
+          scope.tenantId,
+          request.subjectId,
+        ])
+      ).map((row) => row.userId),
+    );
+    const authored = members.filter((item) => authors.has(item.userId));
+    if (!authored.length) return approvers;
+    const managers = new Set(
+      (
+        await manager.getRepository(ClientAreaMemberModuleAccessEntity).find({
+          where: {
+            membershipId: In(authored.map((item) => item.id)),
+            moduleKey: 'approvals',
+            level: 'manager',
+          },
+        })
+      ).map((row) => row.membershipId),
+    );
+    const others = approvers.filter(
+      (item) => !authored.includes(item) || managers.has(item.id),
+    );
+    return others.length
+      ? others
+      : this.eligibleClientApprovers(manager, scope);
+  }
+
+  /**
    * Runs at every entry into the client stage. Refuses a piece nobody could
    * decide, and returns the list frozen for the round: membership ids under
    * "Todos", null under "Primeira decisão vale".
@@ -153,8 +220,9 @@ export class SocialApprovalAuthorityService {
     manager: EntityManager,
     scope: CompanyAwareScope,
     settings: ApprovalSettingsForAuthority,
+    request?: SocialApprovalRequestEntity,
   ): Promise<string[] | null> {
-    const stage = await this.clientStage(manager, scope, settings);
+    const stage = await this.clientStage(manager, scope, settings, request);
     if (!stage) throw new ApprovalNoClientApproverException();
     return stage.requiredIds;
   }
@@ -168,8 +236,19 @@ export class SocialApprovalAuthorityService {
     manager: EntityManager,
     scope: CompanyAwareScope,
     settings: ApprovalSettingsForAuthority,
+    request?: SocialApprovalRequestEntity,
   ): Promise<{ requiredIds: string[] | null } | null> {
-    const approvers = await this.designated(manager, scope, settings);
+    const approvers = request
+      ? await this.approversFor(
+          manager,
+          scope,
+          settings,
+          request,
+          settings.clientApproverMembershipIds.length
+            ? settings.clientApproverMembershipIds
+            : null,
+        )
+      : await this.designated(manager, scope, settings);
     if (approvers.length === 0) return null;
     return {
       requiredIds:
@@ -210,13 +289,13 @@ export class SocialApprovalAuthorityService {
     settings: ApprovalSettingsForAuthority,
     userId: string,
   ): Promise<boolean> {
-    const approvers = request.requiredClientApproverIds
-      ? await this.eligibleClientApprovers(
-          manager,
-          scope,
-          request.requiredClientApproverIds,
-        )
-      : await this.designated(manager, scope, settings);
+    const approvers = await this.approversFor(
+      manager,
+      scope,
+      settings,
+      request,
+      request.requiredClientApproverIds,
+    );
     if (!approvers.some((approver) => approver.userId === userId)) return false;
     if (!request.requiredClientApproverIds) return true;
     return !(await this.roundApprovals(manager, request)).has(userId);
@@ -230,13 +309,13 @@ export class SocialApprovalAuthorityService {
     userId: string | null,
   ): Promise<void> {
     if (!userId) throw new ApprovalNotDesignatedException();
-    const approvers = request.requiredClientApproverIds
-      ? await this.eligibleClientApprovers(
-          manager,
-          scope,
-          request.requiredClientApproverIds,
-        )
-      : await this.designated(manager, scope, settings);
+    const approvers = await this.approversFor(
+      manager,
+      scope,
+      settings,
+      request,
+      request.requiredClientApproverIds,
+    );
     if (!approvers.some((approver) => approver.userId === userId))
       throw new ApprovalNotDesignatedException();
     if (

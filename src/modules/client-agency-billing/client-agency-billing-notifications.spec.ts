@@ -147,7 +147,7 @@ describe('CA9 billing notices', () => {
       );
     const service = new ClientAgencyBillingNotificationsService(
       db as never,
-      { resolve: () => Promise.resolve(new Map()) } as never,
+      { companyCustomerIds: () => Promise.resolve(['client']) } as never,
       { process } as never,
     );
     await service.scan(company);

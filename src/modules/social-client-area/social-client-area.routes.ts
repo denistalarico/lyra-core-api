@@ -82,6 +82,8 @@ export type SocialClientAreaRule = {
   operatorOwn?: boolean;
   /** F2: below the Owner, only rows the company's own people created. */
   deletes?: boolean;
+  /** F2 — attaches media to the piece its asset or generation is linked to. */
+  changesPiece?: boolean;
 };
 
 const P = '/social/planner';
@@ -396,7 +398,10 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
     query: { versionId: 'creativeVersion' },
   }),
   [`GET ${C}/assets/:id/versions`]: studio({ subject: asset }),
-  [`POST ${C}/assets/:id/versions`]: studio({ subject: asset }),
+  [`POST ${C}/assets/:id/versions`]: studio({
+    subject: asset,
+    changesPiece: true,
+  }),
   // F2 (2026-11-24): archive, trash/permanent delete and restore (the asset
   // scope has no `deleted_at` filter, so a trashed asset still resolves).
   // Archive and restore are the Owner's by the projection; DELETE is also the
@@ -443,11 +448,13 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
   [`POST ${G}/outputs/:outputId/promote`]: studio({
     subject: output,
     manager: true,
+    changesPiece: true,
     body: promote,
   }),
   [`POST ${G}/outputs/:outputId/promote-as-version`]: studio({
     subject: output,
     manager: true,
+    changesPiece: true,
     body: promoteAsVersion,
   }),
   [`POST ${C}/assets/:assetId/versions/:versionId/vary`]: studio({
@@ -467,11 +474,13 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
   [`POST ${V}/:generationId/promote`]: studio({
     subject: video,
     manager: true,
+    changesPiece: true,
     body: promote,
   }),
   [`POST ${V}/:generationId/promote-as-version`]: studio({
     subject: video,
     manager: true,
+    changesPiece: true,
     body: promoteAsVersion,
   }),
   [`GET ${C}/video-avatars`]: studio(),

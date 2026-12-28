@@ -200,7 +200,12 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
       ownerOnly: true,
       read: async (input) => ({
         invoices: (
-          await this.billing.invoicesInScope(companyScope(input))
+          await this.billing.invoicesInScope({
+            ...companyScope(input),
+            sharedBilling:
+              (input.context?.accountRole ?? input.context?.role) ===
+              'client_owner',
+          })
         ).invoices.filter((row) =>
           ['issued', 'partially_paid', 'overdue'].includes(row.status),
         ),
@@ -507,9 +512,11 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
         items: (
           await this.agenda.listOverviewAppointments(
             analyticsDomainContext(input, 'leadflow'),
-            (input.context?.accountRole ?? input.context?.role) === 'client_owner' ||
+            (input.context?.accountRole ?? input.context?.role) ===
+              'client_owner' ||
               input.context?.role === 'client_admin' ||
-              input.context?.memberAccess?.leadflow_appointments?.level === 'manager',
+              input.context?.memberAccess?.leadflow_appointments?.level ===
+                'manager',
           )
         )
           .filter(

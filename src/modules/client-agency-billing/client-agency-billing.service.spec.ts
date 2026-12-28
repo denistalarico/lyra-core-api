@@ -40,8 +40,8 @@ function setup(invoice: object | null = row) {
   return new ClientAgencyBillingService(
     db as never,
     {
-      resolve: () =>
-        Promise.resolve(new Map([[contact, context.agencyClientId]])),
+      companyCustomerIds: () =>
+        Promise.resolve([context.agencyClientId, contact]),
     } as never,
     {} as never,
     {} as never,
@@ -134,8 +134,8 @@ describe('CA9 Owner billing facade', () => {
     const service = new ClientAgencyBillingService(
       db as never,
       {
-        resolve: () =>
-          Promise.resolve(new Map([[contact, context.agencyClientId]])),
+        companyCustomerIds: () =>
+          Promise.resolve([context.agencyClientId, contact]),
       } as never,
       {} as never,
       {} as never,
@@ -177,8 +177,8 @@ describe('CA9 Owner billing facade', () => {
     const service = new ClientAgencyBillingService(
       db as never,
       {
-        resolve: () =>
-          Promise.resolve(new Map([[contact, context.agencyClientId]])),
+        companyCustomerIds: () =>
+          Promise.resolve([context.agencyClientId, contact]),
       } as never,
       {
         getDefaultLayout: () => Promise.resolve({ layoutType: 'standard' }),

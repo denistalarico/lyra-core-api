@@ -83,13 +83,11 @@ export class ClientAgencyBillingNotificationsService {
       tenantId: company.tenantId,
       workspaceId: company.workspaceId,
     };
-    const owners = await this.ownership.resolve(scope);
-    const customers = [
-      company.agencyClientId,
-      ...[...owners]
-        .filter(([, id]) => id === company.agencyClientId)
-        .map(([id]) => id),
-    ];
+    const customers = await this.ownership.companyCustomerIds({
+      ...scope,
+      agencyClientId: company.agencyClientId,
+      companyContextId: company.companyContextId,
+    });
     const invoices = await this.db
       .getRepository(FinanceInvoice)
       .find({ where: { ...scope, customerId: In(customers) } });

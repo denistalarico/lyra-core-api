@@ -36,6 +36,7 @@ import { PermissionScopeEvaluatorService } from '../permissions/services/permiss
 import { PlatformPermissionService } from '../permissions/services/platform-permission.service';
 import { SocialPlannerService } from '../social-planner/services/social-planner.service';
 import { CreativeProductionService } from '../social-creative-studio/creative-production.service';
+import { SocialContentLifecycleService } from '../social-planner/services/social-content-lifecycle.service';
 import { SocialClientAreaScopeService } from './social-client-area-scope.service';
 import { SocialClientAreaInterceptor } from './social-client-area.interceptor';
 import {
@@ -127,6 +128,8 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
   // whether content rows sit inside a plan.
   let clientAuthored = false;
   let inPlan = false;
+  let authorless = false;
+  let linkedPlanning = false;
   const fakeQuery = jest.fn(
     (sql: string, values: [string, string, string[]]) => {
       const [t, w, ids] = values;
@@ -153,10 +156,15 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
                     id === foreign || id === GA4_FOREIGN
                       ? randomUUID()
                       : company,
-                  creator: id === alien ? randomUUID() : user,
+                  creator: authorless
+                    ? null
+                    : id === alien
+                      ? randomUUID()
+                      : user,
                   parent: own,
                   owner: id === otherOwned ? randomUUID() : null,
                   planning: inPlan,
+                  linkedPlanning,
                 },
               ]
             : [],
@@ -293,6 +301,8 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     productStatus = 'active';
     clientAuthored = false;
     inPlan = false;
+    authorless = false;
+    linkedPlanning = false;
     context = {
       surface: 'client_area',
       tenantId: tenant,
@@ -410,7 +420,21 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
       ['put', '/social/creative-studio/retention'],
     ] as const;
     const passes = async (verbName: 'post' | 'delete' | 'put', path: string) =>
-      ![401, 403, 404].includes((await call(verbName, path, batchBody)).status);
+      (await call(verbName, path, batchBody)).status < 300;
+    const lifecycle = app.get<unknown, Record<string, jest.Mock>>(
+      SocialContentLifecycleService,
+    );
+    // Who the services are told to refuse agency pieces for.
+    const restriction = async () => {
+      lifecycle.removeMany.mockClear();
+      lifecycle.removePlan.mockClear();
+      await call(...batch, batchBody);
+      await call('delete', `/social/planner/plans/${own}`);
+      return [
+        lifecycle.removeMany.mock.calls[0]?.[3],
+        lifecycle.removePlan.mock.calls[0]?.[3],
+      ];
+    };
     levels('manager', { ai: true, media: true });
     context.accountRole = 'client_member';
     for (const [verbName, path] of deletes) {
@@ -424,9 +448,11 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     for (const [verbName, path] of ownerOnly)
       expect([path, await passes(verbName, path)]).toEqual([path, false]);
     // The batch is refused item by item, by the lifecycle service.
-    await call(...batch, batchBody);
-    expect(planner).toBeDefined();
     clientAuthored = true;
+    expect(await restriction()).toEqual([
+      { onlyClientAuthored: true },
+      { onlyClientAuthored: true },
+    ]);
     for (const [verbName, path] of [...deletes, batch])
       expect([path, await passes(verbName, path)]).toEqual([path, true]);
     levels('operator');
@@ -437,6 +463,10 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     context.accountRole = 'client_owner';
     for (const [verbName, path] of [...deletes, batch, ...ownerOnly])
       expect([path, await passes(verbName, path)]).toEqual([path, true]);
+    expect(await restriction()).toEqual([
+      { onlyClientAuthored: false },
+      { onlyClientAuthored: false },
+    ]);
   });
 
   it('F2: an Operator never writes to a plan or to a piece inside one', async () => {
@@ -477,6 +507,25 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
         path,
         true,
       ]);
+  });
+
+  it('F2: an authorless piece is not an Operator’s own, and a planned one takes no new media', async () => {
+    levels('operator');
+    authorless = true;
+    expect((await call('patch', `/social/planner/content/${own}`)).status).toBe(
+      404,
+    );
+    expect((await call('get', `/social/planner/content/${own}`)).status).toBe(
+      200,
+    );
+    authorless = false;
+    const version = () =>
+      call('post', `/social/creative-studio/assets/${own}/versions`);
+    expect((await version()).status).toBeLessThan(300);
+    linkedPlanning = true;
+    expect((await version()).status).toBe(403);
+    levels('manager');
+    expect((await version()).status).toBeLessThan(300);
   });
 
   it('keeps unexposed routes and a disabled bridge at 401', async () => {

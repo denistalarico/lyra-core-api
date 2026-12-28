@@ -802,7 +802,7 @@ export class SocialApprovalsService {
     const clientStage =
       approvalScopeKind(scope) === 'managed_client' &&
       !settings.internalApprovalEnabled
-        ? await this.authority.clientStage(manager, scope, settings)
+        ? await this.authority.clientStage(manager, scope, settings, item)
         : null;
     const skipInternal = Boolean(clientStage);
     if (clientStage) {
@@ -969,7 +969,7 @@ export class SocialApprovalsService {
       // the piece: the internal approval is the final one.
       const clientStage = internalApprovalIsFinal(request)
         ? null
-        : await this.authority.clientStage(manager, scope, settings);
+        : await this.authority.clientStage(manager, scope, settings, request);
       const final = !clientStage;
       const required = clientStage?.requiredIds ?? null;
       const note = notes
@@ -1244,11 +1244,17 @@ export class SocialApprovalsService {
   ): Promise<boolean> {
     if (!request.requiredClientApproverIds) return true;
     const [eligible, approved] = await Promise.all([
-      this.authority.eligibleClientApprovers(
-        manager,
-        scope,
-        request.requiredClientApproverIds,
-      ),
+      this.settings
+        .get(scope, manager)
+        .then((settings) =>
+          this.authority.approversFor(
+            manager,
+            scope,
+            settings,
+            request,
+            request.requiredClientApproverIds,
+          ),
+        ),
       this.authority.roundApprovals(manager, request),
     ]);
     if (justApprovedUserId) approved.add(justApprovedUserId);

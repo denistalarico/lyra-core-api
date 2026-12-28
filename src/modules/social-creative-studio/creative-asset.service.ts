@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -189,7 +190,7 @@ export class CreativeAssetService {
           scope.companyContextId === null ? IsNull() : scope.companyContextId,
         deletedAt: IsNull(),
       },
-      select: { id: true, title: true },
+      select: { id: true, title: true, calendarContainer: true },
     });
     if (!plan) throw new BadRequestException('Conteúdo não encontrado.');
     return { item, plan };
@@ -466,6 +467,8 @@ export class CreativeAssetService {
       name?: string;
       folderId?: string;
       contentItemId?: string;
+      /** F2 — the caller may not write to pieces inside a plan. */
+      standaloneOnly?: boolean;
       /** `generated` when a CS3 output is promoted; the column has no CHECK. */
       sourceType?: 'upload' | 'generated';
       onVersionCreated?: CreativeVersionCreatedHook;
@@ -487,6 +490,8 @@ export class CreativeAssetService {
         if (file) this.assertDomainLimit(file, assetType);
         await this.assertFolder(scope, input.folderId);
         const link = await this.assertContentItem(scope, input.contentItemId);
+        if (input.standaloneOnly && link && !link.plan.calendarContainer)
+          throw new ForbiddenException('Insufficient module level.');
         const folderId =
           input.folderId ??
           (link ? await this.plannerFolder(scope, actor, link) : null);

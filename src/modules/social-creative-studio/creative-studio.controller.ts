@@ -12,6 +12,7 @@ import {
   Post,
   Put,
   Query,
+  Req,
   Res,
   UploadedFile,
   UseGuards,
@@ -55,6 +56,7 @@ import {
   UpdateCreativeRetentionDto,
 } from './dto/creative-studio.dto';
 import { CreativeStudioSettingsService } from './creative-studio-settings.service';
+import type { ClientAreaRequest } from '../client-area/client-area.types';
 import { creativeStudioScope } from './creative-studio.scope';
 import { FilesService } from '../../common/files/files.service';
 
@@ -229,10 +231,14 @@ export class CreativeStudioController {
     @RequestContextData() ctx: RequestContext,
     @UploadedFile() file: Express.Multer.File,
     @Body() dto: CreateCreativeAssetDto,
+    @Req() request?: ClientAreaRequest,
   ) {
+    const client = request?.clientAreaContext;
     return this.assets.upload(creativeStudioScope(ctx), ctx.userId ?? null, {
       file,
       ...dto,
+      standaloneOnly:
+        !!client && client.memberAccess?.social_planner?.level !== 'manager',
     });
   }
   @ClientAreaExposed('social_creative_studio')

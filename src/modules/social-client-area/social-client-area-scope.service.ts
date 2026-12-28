@@ -48,7 +48,20 @@ type Row = {
   owner?: string | null;
   /** F2 — content (or its destination) inside a plan, not a standalone piece. */
   planning?: boolean | null;
+  /** F2 — the piece a Studio asset or generation feeds is inside a plan. */
+  linkedPlanning?: boolean | null;
 };
+
+const AUTHORLESS_REFS = new Set<SocialClientAreaRef>([
+  'proposal',
+  'organicAsset',
+  'connection',
+  'alert',
+  'ga4Property',
+]);
+
+const linkedPlanning = (column: string) =>
+  `EXISTS (SELECT 1 FROM social_content_items lc JOIN social_plans lp ON lp.id = lc.plan_id AND lp.tenant_id = lc.tenant_id WHERE lc.id = ${column} AND lc.tenant_id=$1 AND lc.deleted_at IS NULL AND NOT lp.calendar_container) AS "linkedPlanning"`;
 
 /** `alias` carries tenant/workspace; `idAlias` is the addressed row (a child without its own scope columns). */
 const scoped = (from: string, alias: string, select: string, idAlias = alias) =>
@@ -119,7 +132,11 @@ export const SOCIAL_CLIENT_AREA_SCOPE_SQL: Record<SocialClientAreaRef, string> =
       'o',
       'o.agency_client_id AS client, o.company_context_id AS company, NULL AS creator, NULL AS parent',
     ),
-    creativeAsset: scoped('social_creative_assets a', 'a', own('a')),
+    creativeAsset: scoped(
+      'social_creative_assets a',
+      'a',
+      `${own('a')}, ${linkedPlanning('a.content_item_id')}`,
+    ),
     creativeVersion: scoped(
       'social_creative_asset_versions v JOIN social_creative_assets a ON a.id = v.creative_asset_id',
       'a',
@@ -135,13 +152,14 @@ export const SOCIAL_CLIENT_AREA_SCOPE_SQL: Record<SocialClientAreaRef, string> =
     generationOutput: scoped(
       'social_creative_generation_outputs go JOIN social_creative_generations gn ON gn.id = go.generation_id',
       'gn',
-      'gn.agency_client_id AS client, gn.company_context_id AS company, gn.requested_by_id AS creator, go.generation_id AS parent',
+      'gn.agency_client_id AS client, gn.company_context_id AS company, gn.requested_by_id AS creator, go.generation_id AS parent, ' +
+        linkedPlanning('gn.content_item_id'),
       'go',
     ),
     videoGeneration: scoped(
       'social_creative_video_generations vg',
       'vg',
-      own('vg', 'requested_by_id'),
+      `${own('vg', 'requested_by_id')}, ${linkedPlanning('vg.content_item_id')}`,
     ),
     connection: `${scoped('social_ad_account_connections ac', 'ac', 'ac.agency_client_id AS client, ac.company_context_id AS company, NULL AS creator, NULL AS parent')} AND ac.credential_removed_at IS NULL`,
     adAction: scoped(
@@ -311,15 +329,19 @@ export class SocialClientAreaScopeService implements OnModuleInit {
         message: 'Cost actions are disabled.',
       });
 
-    // F2 — planning and its items are Manager territory: an Operator writes
-    // only to standalone calendar pieces.
+    // F2 — planning and its items are Manager territory, whichever module's
+    // route reaches them: below Planner Manager only standalone calendar
+    // pieces are writable.
     if (
-      level === 'operator' &&
+      context.memberAccess?.social_planner?.level !== 'manager' &&
       request.method !== 'GET' &&
       request.method !== 'HEAD' &&
-      (subject?.planning ||
-        (rule.batch?.ref === 'content' &&
-          batch.some((id) => row('content', id).planning)))
+      [...found].some(
+        ([key, hit]) =>
+          (hit.planning &&
+            (key.startsWith('content:') || key.startsWith('destination:'))) ||
+          (rule.changesPiece && hit.linkedPlanning),
+      )
     )
       throw new ForbiddenException('Insufficient module level.');
 
@@ -332,7 +354,12 @@ export class SocialClientAreaScopeService implements OnModuleInit {
 
     // Authorship: the addressed row's author; for a batch, the request is the
     // Operator's own only when every row is (one foreign row denies it all).
-    let createdById: string | null = subject?.creator ?? context.userId;
+    // An authored row without author is the agency's (§1.1), never the
+    // requester's own; tables with no authorship at all stay the requester's.
+    let createdById: string | null =
+      rule.subject && !AUTHORLESS_REFS.has(rule.subject.ref)
+        ? subject!.creator
+        : context.userId;
     if (rule.batch && !rule.subject) {
       const foreign = batch
         .map((id) => row(rule.batch!.ref, id).creator)

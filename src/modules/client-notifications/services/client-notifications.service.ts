@@ -41,6 +41,8 @@ export type ClientNotificationListResponse = {
   hasMore: boolean;
 };
 
+import { CLIENT_BILLING_EVENT_TYPES } from '../client-notification-catalog';
+
 /**
  * NTF-C1 §12/§13/§15 — the Client Area notification feed.
  *
@@ -282,26 +284,39 @@ export class ClientNotificationsService {
    * was not delivered is not in anybody's list.
    */
   private baseQuery(reader: ClientNotificationReader) {
-    return this.recipients
-      .createQueryBuilder('recipient')
-      .innerJoin(
-        'recipient.deliveries',
-        'inAppDelivery',
-        'inAppDelivery.channel = :inAppChannel AND inAppDelivery.status = :inAppStatus',
-        {
-          inAppChannel: NotificationDeliveryChannel.IN_APP,
-          inAppStatus: NotificationDeliveryStatus.SENT,
-        },
-      )
-      .innerJoin('recipient.notification', 'notificationScope')
-      .where('recipient.userId = :userId', { userId: reader.userId })
-      .andWhere('recipient.recipientSurface = :surface', {
-        surface: NotificationRecipientSurface.CLIENT_AREA,
-      })
-      .andWhere('notificationScope.tenantId = :tenantId', {
-        tenantId: reader.tenantId,
-      })
-      .andWhere('recipient.archivedAt IS NULL');
+    return (
+      this.recipients
+        .createQueryBuilder('recipient')
+        .innerJoin(
+          'recipient.deliveries',
+          'inAppDelivery',
+          'inAppDelivery.channel = :inAppChannel AND inAppDelivery.status = :inAppStatus',
+          {
+            inAppChannel: NotificationDeliveryChannel.IN_APP,
+            inAppStatus: NotificationDeliveryStatus.SENT,
+          },
+        )
+        .innerJoin('recipient.notification', 'notificationScope')
+        .where('recipient.userId = :userId', { userId: reader.userId })
+        .andWhere('recipient.recipientSurface = :surface', {
+          surface: NotificationRecipientSurface.CLIENT_AREA,
+        })
+        .andWhere('notificationScope.tenantId = :tenantId', {
+          tenantId: reader.tenantId,
+        })
+        .andWhere('recipient.archivedAt IS NULL')
+        // F2 — a billing notice already delivered disappears with the permission.
+        .andWhere(
+          `(notificationScope.eventType NOT IN (:...billingEvents) OR EXISTS (
+          SELECT 1 FROM client_area_memberships billing
+          WHERE billing.tenant_id = :tenantId AND billing.user_id = :userId
+            AND billing.status = 'active'
+            AND billing.company_context_id::text = notificationScope.metadata ->> 'companyContextId'
+            AND (billing.role = 'client_owner' OR billing.resp_financeiro)
+        ))`,
+          { billingEvents: CLIENT_BILLING_EVENT_TYPES },
+        )
+    );
   }
 
   private async findOrFail(
@@ -328,7 +343,9 @@ export class ClientNotificationsService {
     recipient: NotificationRecipientEntity,
   ): Array<ClientNotificationItem & { type: string }> {
     const companyContextId = companyContextIdOf(recipient.notification);
-    return companyContextId ? [this.projectItem(recipient, companyContextId)] : [];
+    return companyContextId
+      ? [this.projectItem(recipient, companyContextId)]
+      : [];
   }
 
   private projectOrFail(
@@ -348,9 +365,8 @@ export class ClientNotificationsService {
     return {
       ...toClientNotificationItem(recipient, companyContextId),
       type:
-        clientNotificationDefinitionForEvent(
-          recipient.notification.eventType,
-        )?.type ?? 'system',
+        clientNotificationDefinitionForEvent(recipient.notification.eventType)
+          ?.type ?? 'system',
     };
   }
 

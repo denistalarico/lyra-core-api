@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   Optional,
@@ -14,7 +15,10 @@ import {
   type FindOptionsWhere,
   Repository,
 } from 'typeorm';
-import { clientAuthorship } from '../../social-client-area/client-authorship';
+import {
+  CLIENT_AREA_AGENCY_CONTENT,
+  clientAuthorship,
+} from '../../social-client-area/client-authorship';
 import {
   SocialContentDestinationEntity,
   SocialContentItemEntity,
@@ -544,6 +548,7 @@ export class SocialContentLifecycleService {
     scope: SocialPlannerScope,
     planId: string,
     actorUserId: string | null,
+    options: { onlyClientAuthored?: boolean } = {},
   ): Promise<void> {
     const plan = await this.plansRepository.findOne({
       where: {
@@ -603,6 +608,31 @@ export class SocialContentLifecycleService {
     const deletedAt = new Date();
 
     await this.contentRepository.manager.transaction(async (manager) => {
+      if (options.onlyClientAuthored) {
+        // The row lock holds back pieces being added (FK) until we commit, so
+        // what is proven here is exactly what gets stamped below.
+        await manager.getRepository(SocialPlanEntity).findOne({
+          where: { id: plan.id, ...this.planScopeWhere(scope) },
+          lock: { mode: 'pessimistic_write' },
+        });
+        const authorship = await clientAuthorship(manager, scope, [plan.id]);
+        if (!authorship.get(plan.id)?.deletable)
+          throw new ForbiddenException(CLIENT_AREA_AGENCY_CONTENT);
+        const current = await manager
+          .getRepository(SocialContentItemEntity)
+          .find({
+            where: {
+              ...this.contentScopeWhere(scope),
+              deletedAt: IsNull(),
+              planId: plan.id,
+            },
+            select: { id: true },
+          });
+        if (current.some((item) => !contentIds.includes(item.id)))
+          throw new ConflictException(
+            'O planejamento mudou durante a exclusão. Tente novamente.',
+          );
+      }
       if (contentIds.length > 0) {
         await manager.getRepository(SocialContentItemEntity).update(
           {

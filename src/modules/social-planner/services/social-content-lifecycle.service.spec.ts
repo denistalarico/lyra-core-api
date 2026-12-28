@@ -698,6 +698,33 @@ describe('SocialContentLifecycleService', () => {
       expect(plansRepository.update).not.toHaveBeenCalled();
     });
 
+    it('F2: refuses when an agency piece entered the plan before the delete', async () => {
+      registerPermissiveSource();
+      plansRepository.findOne.mockResolvedValue(livePlan());
+      contentRepository.find.mockResolvedValue([{ id: CONTENT_ID }]);
+      const query = jest
+        .fn()
+        .mockResolvedValue([{ id: PLAN_ID, deletable: false }]);
+      contentRepository.manager.transaction.mockImplementation(
+        async (callback: (manager: unknown) => Promise<unknown>) =>
+          callback({
+            query,
+            getRepository: (entity: unknown) =>
+              entity === SocialPlanEntity ? plansRepository : contentRepository,
+          }),
+      );
+
+      await expect(
+        service.removePlan(clientScope, PLAN_ID, 'actor-1', {
+          onlyClientAuthored: true,
+        }),
+      ).rejects.toMatchObject({
+        response: { code: 'client_area_agency_content' },
+      });
+      expect(contentRepository.update).not.toHaveBeenCalled();
+      expect(plansRepository.update).not.toHaveBeenCalled();
+    });
+
     it('reads only live content, so an already deleted item is not restamped', async () => {
       registerPermissiveSource();
       plansRepository.findOne.mockResolvedValue(livePlan());
@@ -718,6 +745,33 @@ describe('SocialContentLifecycleService', () => {
   // ----------------------------------------------------------------- batch
 
   describe('batch actions', () => {
+    it('F2: deletes the company pieces and refuses the agency ones one by one', async () => {
+      registerPermissiveSource();
+      Object.assign(contentRepository.manager, {
+        query: jest.fn().mockResolvedValue([
+          { id: CONTENT_ID, deletable: true },
+          { id: OTHER_CONTENT_ID, deletable: false },
+        ]),
+      });
+      contentRepository.findOne.mockResolvedValue(buildContentItem());
+
+      const result = await service.removeMany(
+        clientScope,
+        [CONTENT_ID, OTHER_CONTENT_ID],
+        'actor-1',
+        { onlyClientAuthored: true },
+      );
+
+      expect(result.items).toEqual([
+        expect.objectContaining({ contentId: CONTENT_ID, status: 'ok' }),
+        {
+          contentId: OTHER_CONTENT_ID,
+          status: 'failed',
+          reason: 'agency_content',
+        },
+      ]);
+    });
+
     it('reports success and failure per item instead of failing the batch', async () => {
       registerBlockingSource(['queued']);
 

@@ -199,11 +199,14 @@ export class SocialPlannerController {
   async removePlan(
     @RequestContextData() ctx: RequestContext,
     @Param('planId', ParseUUIDPipe) planId: string,
+    @Req() request?: ClientAreaRequest,
   ): Promise<void> {
+    const client = request?.clientAreaContext;
     await this.socialContentLifecycleService.removePlan(
       this.requireScope(ctx),
       planId,
       ctx.userId ?? null,
+      { onlyClientAuthored: !!client && client.accountRole !== 'client_owner' },
     );
   }
 

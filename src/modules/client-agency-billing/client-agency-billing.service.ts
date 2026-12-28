@@ -32,12 +32,10 @@ import { ContractsService } from '../contracts/services/contracts.service';
 
 /** F2/D3 — the company's Owner, or a member with the Financeiro responsibility. */
 export function billingScope(context: ClientAreaContext) {
-  if (
-    (context.accountRole ?? context.role) !== 'client_owner' &&
-    !context.permissions.has('client_area.agency_billing.view')
-  )
+  const owner = (context.accountRole ?? context.role) === 'client_owner';
+  if (!owner && !context.permissions.has('client_area.agency_billing.view'))
     throw new ForbiddenException('Billing access required.');
-  return toCompanyAwareScope(context);
+  return { ...toCompanyAwareScope(context), sharedBilling: owner };
 }
 export const invoiceView = (row: FinanceInvoice) => ({
   id: row.id,
@@ -83,14 +81,10 @@ export class ClientAgencyBillingService {
   async invoices(context: ClientAreaContext) {
     return this.invoicesInScope(billingScope(context));
   }
-  async invoicesInScope(scope: ClientAreaCompanyScope) {
-    const owners = await this.ownership.resolve(scope);
-    const customers = [
-      scope.agencyClientId,
-      ...[...owners]
-        .filter(([, clientId]) => clientId === scope.agencyClientId)
-        .map(([id]) => id),
-    ];
+  async invoicesInScope(
+    scope: ClientAreaCompanyScope & { sharedBilling?: boolean },
+  ) {
+    const customers = await this.ownership.companyCustomerIds(scope);
     const rows = await this.db.getRepository(FinanceInvoice).find({
       where: {
         tenantId: scope.tenantId,
@@ -113,12 +107,8 @@ export class ClientAgencyBillingService {
         status: Not(FinanceInvoiceStatus.Draft),
       },
     });
-    const owners = await this.ownership.resolve(scope);
-    if (
-      !row ||
-      (owners.get(row.customerId ?? '') ?? row.customerId) !==
-        scope.agencyClientId
-    )
+    const customers = await this.ownership.companyCustomerIds(scope);
+    if (!row || !customers.includes(row.customerId ?? ''))
       throw new NotFoundException('Invoice not found.');
     return row;
   }

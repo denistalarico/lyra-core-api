@@ -95,6 +95,25 @@ const DEFINITION_BY_EVENT = new Map(
   ),
 );
 
+/**
+ * Everything gated by billing access: the catalogued events plus the notices
+ * `ClientAgencyBillingNotificationsService` publishes without a preference row.
+ */
+export const CLIENT_BILLING_EVENT_TYPES = [
+  ...new Set([
+    ...[...DEFINITION_BY_EVENT]
+      .filter(
+        ([, definition]) =>
+          definition.requiredPermission === 'client_area.agency_billing.view',
+      )
+      .map(([eventType]) => eventType),
+    'agency.invoice.issued',
+    'agency.contract.document_available',
+    'agency.contract.renewed',
+    'agency.contract.renewal_upcoming',
+  ]),
+];
+
 export function clientNotificationDefinitionForEvent(eventType: string) {
   return DEFINITION_BY_EVENT.get(eventType) ?? null;
 }
