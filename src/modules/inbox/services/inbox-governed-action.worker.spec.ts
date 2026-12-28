@@ -1,3 +1,4 @@
+import { LeadFlowClientSettingsEntity } from '../../leadflow-settings/entities/leadflow-client-settings.entity';
 import {
   governedBusinessContextWriteAllowed,
   InboxGovernedActionWorker,
@@ -1114,6 +1115,8 @@ describe('InboxGovernedActionWorker appointment request (AG6)', () => {
     const manager = {
       query: jest.fn().mockResolvedValue([]),
       getRepository: jest.fn((entity: unknown) => {
+        if (entity === LeadFlowClientSettingsEntity)
+          return { findOne: jest.fn().mockResolvedValue(null) };
         if (entity === InboxConversationEntity)
           return { findOne: jest.fn().mockResolvedValue(conversation) };
         if (entity === InboxMessageEntity)

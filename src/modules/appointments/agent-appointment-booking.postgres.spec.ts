@@ -277,14 +277,14 @@ run('Agent appointment booking PostgreSQL (AG7)', () => {
       }),
     );
     const first = await book(scoped, { slotId: slot, availability: wide });
-    expect(first).toMatchObject({ status: 'booked', itemId: request.itemId });
+    expect(first).toMatchObject({ status: 'booked', itemId: request!.itemId });
     const again = await book(scoped, {
       slotId: '2026-12-21T10:00',
       availability: wide,
     });
     expect(again).toMatchObject({
       status: 'already_scheduled',
-      itemId: request.itemId,
+      itemId: request!.itemId,
     });
     const rows = await AgencyDataSource.getRepository(ScheduledItemEntity).find(
       { where: { tenantId, sourceConversationId: scoped.id } },
@@ -321,7 +321,7 @@ run('Agent appointment booking PostgreSQL (AG7)', () => {
       await lockAgenda(manager, scopeOfConversation(scoped));
       const repository = manager.getRepository(ScheduledItemEntity);
       const item = await repository.findOneOrFail({
-        where: { id: request.itemId },
+        where: { id: request!.itemId },
         lock: { mode: 'pessimistic_write' },
       });
       locked();
@@ -346,7 +346,7 @@ run('Agent appointment booking PostgreSQL (AG7)', () => {
     const result = await agent;
     expect(result).toMatchObject({
       status: 'already_scheduled',
-      itemId: request.itemId,
+      itemId: request!.itemId,
     });
     const rows = await AgencyDataSource.getRepository(ScheduledItemEntity).find(
       { where: { tenantId, sourceConversationId: scoped.id } },

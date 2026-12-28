@@ -13,6 +13,8 @@ import type { LeadFlowEventDeliveryEntity } from '../../leadflow-events/entities
 import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
 import { ScheduledItemEntity } from '../../appointments/entities/scheduled-item.entity';
+import { readAppointmentsAddonEnabled } from '../../appointments/appointments-addon.state';
+import { LEADFLOW_APPOINTMENT_TRIGGERS } from '../catalog/automation-context-requirements.catalog';
 
 const AGENCY_CONNECTION = 'agency';
 
@@ -67,11 +69,11 @@ export class LeadFlowAutomationTriggerMatcherService {
     } | null = null;
 
     if (delivery.aggregateType === 'crm_opportunity') {
-      root = await this.opportunities?.findOne({ where }) ?? null;
+      root = (await this.opportunities?.findOne({ where })) ?? null;
     } else if (delivery.aggregateType === 'inbox_conversation') {
-      root = await this.conversations?.findOne({ where }) ?? null;
+      root = (await this.conversations?.findOne({ where })) ?? null;
     } else if (delivery.aggregateType === 'scheduled_item') {
-      root = await this.scheduledItems?.findOne({ where }) ?? null;
+      root = (await this.scheduledItems?.findOne({ where })) ?? null;
     } else if (delivery.aggregateType === 'leadflow_automation') {
       root = await this.automationsRepository.findOne({ where });
     }
@@ -79,8 +81,9 @@ export class LeadFlowAutomationTriggerMatcherService {
     // Workspace-only and legacy records never select a company automation.
     // Unknown roots fail closed because event payload fields are not authority.
     if (!root || root.scopeKind === 'legacy_unassigned') return [];
-    const scopeKind = root.scopeKind
-      ?? (root.contextType === 'agency'
+    const scopeKind =
+      root.scopeKind ??
+      (root.contextType === 'agency'
         ? 'agency'
         : root.companyContextId
           ? 'company'
@@ -94,12 +97,12 @@ export class LeadFlowAutomationTriggerMatcherService {
     );
     return matches.filter(({ source }) =>
       scopeKind === 'company'
-        ? source.contextType === 'client'
-          && source.agencyClientId === root?.agencyClientId
-          && source.companyContextId === root?.companyContextId
-        : source.contextType === 'agency'
-          && source.agencyClientId == null
-          && source.companyContextId == null,
+        ? source.contextType === 'client' &&
+          source.agencyClientId === root?.agencyClientId &&
+          source.companyContextId === root?.companyContextId
+        : source.contextType === 'agency' &&
+          source.agencyClientId == null &&
+          source.companyContextId == null,
     );
   }
 
@@ -201,7 +204,7 @@ export class LeadFlowAutomationTriggerMatcherService {
         automation: this.fromSnapshot(source, snapshot),
       });
     }
-    return matches;
+    return this.withAgendaOpen(matches);
   }
 
   private async findMatchingTriggers(
@@ -266,7 +269,27 @@ export class LeadFlowAutomationTriggerMatcherService {
         automation: this.fromSnapshot(source, snapshot),
       });
     }
-    return matches;
+    return this.withAgendaOpen(matches);
+  }
+
+  /** F1/D9: agenda rules of a context with the add-on off never match. */
+  private async withAgendaOpen(
+    matches: LeadFlowAutomationTriggerMatch[],
+  ): Promise<LeadFlowAutomationTriggerMatch[]> {
+    const open: LeadFlowAutomationTriggerMatch[] = [];
+    for (const match of matches) {
+      if (
+        !LEADFLOW_APPOINTMENT_TRIGGERS.has(
+          match.automation.triggerConfig?.type ?? '',
+        ) ||
+        (await readAppointmentsAddonEnabled(
+          this.automationsRepository.manager,
+          match.source,
+        ))
+      )
+        open.push(match);
+    }
+    return open;
   }
 
   private readSnapshot(

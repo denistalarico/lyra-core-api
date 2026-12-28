@@ -293,6 +293,22 @@ export function atScheduleStep(
   );
 }
 
+/**
+ * F1/D9 — the flow as far as the agenda goes: null while the Agendamentos
+ * add-on is off, which closes both appointment actions. The add-on is only read
+ * for a flow that has the "Agendar" step.
+ */
+export async function agendaFlowFor<
+  T extends { nodes: ReadonlyArray<{ type: string }> },
+>(
+  flow: T | null | undefined,
+  isAppointmentsEnabled: () => Promise<boolean>,
+): Promise<T | null> {
+  if (!flow?.nodes.some((node) => node.type === 'schedule'))
+    return flow ?? null;
+  return (await isAppointmentsEnabled()) ? flow : null;
+}
+
 export function resolveDecisionActions(
   agentType: string | null | undefined,
   catalogAllowsStageTransition: boolean,

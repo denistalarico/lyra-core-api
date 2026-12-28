@@ -35,6 +35,7 @@ function harness(
     conversation?: Record<string, unknown> | null;
     gateAllowed?: boolean;
     automationRecipe?: string;
+    addonOff?: boolean;
   } = {},
 ) {
   const registry = { register: jest.fn(), resolve: jest.fn() };
@@ -55,6 +56,16 @@ function harness(
     }),
   };
   const automations = {
+    manager: {
+      getRepository: () => ({
+        findOne: () =>
+          Promise.resolve(
+            overrides.addonOff
+              ? { enabledApps: { appointments: { enabled: false } } }
+              : null,
+          ),
+      }),
+    },
     findOne: jest.fn().mockResolvedValue({
       id: 'automation-1',
       publishedVersionId: 'version-1',

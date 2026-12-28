@@ -1318,6 +1318,7 @@ export class InboxGovernedActionWorker
         agentId: decision.agentId ?? null,
         decisionId: decision.id,
       });
+      if (!result) throw new Error('appointments_addon_disabled');
       await manager.getRepository(InboxConversationEventEntity).save({
         id: action.auditRef,
         tenantId: action.tenantId,
@@ -1545,6 +1546,8 @@ export class InboxGovernedActionWorker
           agentId: decision.agentId ?? null,
           decisionId: decision.id,
         });
+        // Add-on off: no item exists, so no reply may speak for one.
+        if (!request) throw new Error('appointments_addon_disabled');
         result = {
           outcome: 'requested',
           reason: outcome?.reason ?? 'not_configured',

@@ -1,3 +1,4 @@
+import { LeadFlowClientSettingsEntity } from '../leadflow-settings/entities/leadflow-client-settings.entity';
 import type { EntityManager } from 'typeorm';
 import type { InboxConversationEntity } from '../inbox/entities/inbox-conversation.entity';
 import {
@@ -15,7 +16,7 @@ const CONTACT = '80000000-0000-4000-8000-000000000008';
 type Operator = { _type?: string; _value?: unknown };
 
 /** A repository that honours the equality, In and IsNull filters the code uses. */
-function memoryManager(rows: ScheduledItemEntity[]) {
+function memoryManager(rows: ScheduledItemEntity[], settings: unknown = null) {
   const matches = (row: Record<string, unknown>, where: Operator) =>
     Object.entries(where).every(([key, expected]) => {
       const actual = row[key];
@@ -43,6 +44,8 @@ function memoryManager(rows: ScheduledItemEntity[]) {
   };
   return {
     getRepository: (entity: unknown) => {
+      if (entity === LeadFlowClientSettingsEntity)
+        return { findOne: () => Promise.resolve(settings) };
       if (entity !== ScheduledItemEntity)
         throw new Error('Unexpected repository');
       return repository;
@@ -85,7 +88,7 @@ describe('createAgentAppointmentRequest (AG6)', () => {
       input(),
     );
 
-    expect(result.created).toBe(true);
+    expect(result?.created).toBe(true);
     expect(rows).toHaveLength(1);
     const [item] = rows;
     expect(item).toMatchObject({
@@ -125,7 +128,7 @@ describe('createAgentAppointmentRequest (AG6)', () => {
       input({ decisionId: 'c0000000-0000-4000-8000-00000000000c' }),
     );
 
-    expect(second).toEqual({ itemId: first.itemId, created: false });
+    expect(second).toEqual({ itemId: first?.itemId, created: false });
     expect(rows).toHaveLength(1);
   });
 
@@ -167,7 +170,7 @@ describe('createAgentAppointmentRequest (AG6)', () => {
       memoryManager(rows),
       input(),
     );
-    expect(created.created).toBe(true);
+    expect(created?.created).toBe(true);
     expect(rows).toHaveLength(3);
   });
 
@@ -193,7 +196,7 @@ describe('createAgentAppointmentRequest (AG6)', () => {
       memoryManager(rows),
       input(),
     );
-    expect(result.created).toBe(true);
+    expect(result?.created).toBe(true);
     expect(rows).toHaveLength(4);
   });
 
@@ -213,4 +216,15 @@ describe('createAgentAppointmentRequest (AG6)', () => {
       expect(rows[0].sourceChannel).toBe(expected);
     },
   );
+
+  it.each([
+    ['off', { enabledApps: { appointments: { enabled: false } } }],
+    ['missing from a configured context', { enabledApps: {} }],
+  ])('creates nothing when the add-on is %s', async (_label, settings) => {
+    const rows: ScheduledItemEntity[] = [];
+    await expect(
+      createAgentAppointmentRequest(memoryManager(rows, settings), input()),
+    ).resolves.toBeNull();
+    expect(rows).toHaveLength(0);
+  });
 });

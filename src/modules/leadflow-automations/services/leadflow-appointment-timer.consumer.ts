@@ -18,6 +18,7 @@ import {
   type TimerFireEnvelope,
 } from '../scheduler';
 import { LeadFlowAutomationExecutionGate } from './leadflow-automation-execution-gate.service';
+import { readAppointmentsAddonEnabled } from '../../appointments/appointments-addon.state';
 
 export const LEADFLOW_APPOINTMENT_TIMER_CONSUMER =
   'leadflow.automations.appointment' as const;
@@ -159,9 +160,7 @@ export class LeadFlowAppointmentTimerConsumer
     // in the middle of that conversation contradicts them.
     if (HANDOFF_STATES.has(conversation.ownershipState)) return;
     if (hasLeadFlowOutboundOptOut(conversation)) return;
-    if (
-      await isInboxContactBlocked(this.conversations.manager, conversation)
-    ) {
+    if (await isInboxContactBlocked(this.conversations.manager, conversation)) {
       return;
     }
 
@@ -252,15 +251,19 @@ export class LeadFlowAppointmentTimerConsumer
       throw new Error('appointment_confirmation_payload_invalid');
     }
     const automation = await this.activeAutomation(
-        envelope,
-        automationId,
-        'appointment_confirmation',
-      );
+      envelope,
+      automationId,
+      'appointment_confirmation',
+    );
     if (!automation) {
       return;
     }
 
-    const appointment = await this.findAppointment(envelope, appointmentId, automation);
+    const appointment = await this.findAppointment(
+      envelope,
+      appointmentId,
+      automation,
+    );
     if (!appointment || lifecycleStatus(appointment) !== 'pending') return;
     const startsAt = appointment.startAt ?? appointment.dueAt;
     if (!startsAt || startsAt.toISOString() !== expectedStartsAt) return;
@@ -308,15 +311,19 @@ export class LeadFlowAppointmentTimerConsumer
       throw new Error('appointment_no_show_payload_invalid');
     }
     const automation = await this.activeAutomation(
-        envelope,
-        automationId,
-        'appointment_no_show_recovery',
-      );
+      envelope,
+      automationId,
+      'appointment_no_show_recovery',
+    );
     if (!automation) {
       return;
     }
 
-    const appointment = await this.findAppointment(envelope, appointmentId, automation);
+    const appointment = await this.findAppointment(
+      envelope,
+      appointmentId,
+      automation,
+    );
     if (!appointment) return;
     const startsAt = appointment.startAt ?? appointment.dueAt;
     if (
@@ -434,7 +441,13 @@ export class LeadFlowAppointmentTimerConsumer
         status: LeadFlowAutomationStatus.Active,
       },
     });
-    return automation?.publishedVersionId && automation.recipeKey === recipeKey
+    if (!automation?.publishedVersionId || automation.recipeKey !== recipeKey)
+      return null;
+    // F1/D9: an agenda rule does not run while the add-on is off.
+    return (await readAppointmentsAddonEnabled(
+      this.automations.manager,
+      automation,
+    ))
       ? automation
       : null;
   }

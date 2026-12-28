@@ -18,6 +18,7 @@ import { LeadFlowBusinessModeTemplateEntity } from '../../leadflow-settings/enti
 import type { SimulateAgentDecisionDto } from '../dto/simulate-agent-decision.dto';
 import {
   atScheduleStep,
+  agendaFlowFor,
   attendanceFlowFor,
   businessModeInstructionFor,
   resolveDecisionActions,
@@ -30,6 +31,7 @@ import { buildRelationshipProfile } from '../../leadflow-history/relationship-pr
 import { resolveFlowState } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { flowFieldValueText } from '../../leadflow-agents/catalog/attendance-flow.rule';
 import { readFormsAddonEnabled } from '../../forms/forms-addon.state';
+import { readAppointmentsAddonEnabled } from '../../appointments/appointments-addon.state';
 import {
   AgentDecisionPromptBuilder,
   AgentDecisionV1Service,
@@ -294,7 +296,16 @@ export class InboxAgentSimulationService {
     } = resolveDecisionActions(
       agent.type,
       false,
-      attendanceFlow,
+      await agendaFlowFor(attendanceFlow, async () =>
+        settings
+          ? readAppointmentsAddonEnabled(this.dataSource.manager, {
+              tenantId: ctx.tenantId,
+              workspaceId,
+              agencyClientId: settings.agencyClientId,
+              companyContextId: settings.companyContextId,
+            })
+          : true,
+      ),
       agendaSlots !== null,
     );
     const startedAt = Date.now() - dto.messages.length * 60_000;

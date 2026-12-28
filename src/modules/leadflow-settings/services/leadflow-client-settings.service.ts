@@ -313,6 +313,11 @@ export class LeadFlowClientSettingsService {
       dto.businessModeKey,
     );
     this.assertValidSettingsPayload(dto, template);
+    await this.assertMayToggleAppointments(
+      ctx,
+      false,
+      dto.enabledApps?.appointments?.enabled,
+    );
 
     const workspaceId = this.requireWorkspaceId(ctx);
 
@@ -1180,7 +1185,16 @@ export class LeadFlowClientSettingsService {
 
     if (dto.planKey !== undefined) settings.planKey = dto.planKey;
     if (dto.status !== undefined) settings.status = dto.status;
-    if (dto.enabledApps !== undefined) settings.enabledApps = dto.enabledApps;
+    // Merged by app key: a screen that no longer lists an app (Orçamentos) or
+    // omits the add-on must not erase it.
+    if (dto.enabledApps !== undefined) {
+      await this.assertMayToggleAppointments(
+        ctx,
+        settings.enabledApps?.appointments?.enabled === true,
+        dto.enabledApps.appointments?.enabled,
+      );
+      settings.enabledApps = { ...settings.enabledApps, ...dto.enabledApps };
+    }
     if (dto.enabledIntegrations !== undefined) {
       settings.enabledIntegrations = dto.enabledIntegrations;
     }
@@ -1273,6 +1287,34 @@ export class LeadFlowClientSettingsService {
     );
   }
 
+  /**
+   * F1: the Agency or the company's Owner turns the Agendamentos add-on on and
+   * off. A Client Area actor of any other role may save the rest of the apps,
+   * sending the add-on as it is.
+   */
+  private async assertMayToggleAppointments(
+    ctx: RequestContext,
+    current: boolean,
+    requested: boolean | undefined,
+  ): Promise<void> {
+    if (requested === undefined || requested === current) return;
+    if (ctx.role !== 'client_area_actor') return;
+    const owner = await this.dataSource.query<unknown[]>(
+      `SELECT 1 FROM client_area_memberships WHERE tenant_id=$1 AND workspace_id=$2 AND company_context_id=$3 AND user_id=$4 AND role='client_owner' AND status='active'`,
+      [
+        ctx.tenantId,
+        ctx.workspaceId,
+        ctx.managedContext?.companyContextId ?? null,
+        ctx.userId ?? null,
+      ],
+    );
+    if (owner.length === 0)
+      throw new ConflictException({
+        message: 'Only the company Owner can turn Agendamentos on or off.',
+        code: 'leadflow_appointments_addon_owner_only',
+      });
+  }
+
   private buildDefaultEnabledApps(
     template: LeadFlowBusinessModeTemplateEntity,
   ): LeadFlowEnabledAppsConfig {
@@ -1281,6 +1323,10 @@ export class LeadFlowClientSettingsService {
         .map((item) => (this.isRecord(item) ? item.key : null))
         .filter((key): key is string => typeof key === 'string'),
     );
+    // F1: Agendamentos is an add-on and Orçamentos is no longer offered, so a
+    // Business Mode recommending them does not turn either on.
+    recommendedKeys.delete('appointments');
+    recommendedKeys.delete('quotes');
     const defaults = this.clone(DEFAULT_LEADFLOW_ENABLED_APPS_SCHEMA);
 
     for (const [key, config] of Object.entries(defaults)) {

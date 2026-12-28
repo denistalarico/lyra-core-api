@@ -45,6 +45,7 @@ function harness(
     schedule?: unknown;
     ownershipVersion?: number;
     metadata?: Record<string, unknown>;
+    addonOff?: boolean;
     language?: string;
     siblings?: Array<Record<string, unknown>>;
   } = {},
@@ -69,6 +70,16 @@ function harness(
   const manager = {
     query: jest.fn().mockResolvedValue([]),
     getRepository: jest.fn((entity: unknown) => {
+      if (entity === LeadFlowClientSettingsEntity)
+        return {
+          findOne: jest
+            .fn()
+            .mockResolvedValue(
+              options.addonOff
+                ? { enabledApps: { appointments: { enabled: false } } }
+                : null,
+            ),
+        };
       if (entity === InboxConversationEntity)
         return { findOne: jest.fn().mockResolvedValue(conversation) };
       if (entity === InboxMessageEntity)
@@ -292,6 +303,12 @@ describe('InboxGovernedActionWorker schedule_appointment (AG7)', () => {
     expect(h.events).toEqual([
       expect.objectContaining({ eventType: 'appointment_requested' }),
     ]);
+  });
+
+  it('writes nothing and says nothing when the add-on is off', async () => {
+    const h = harness({ addonOff: true });
+    await expect(h.run()).rejects.toThrow('appointments_addon_disabled');
+    expect(h.requests).toHaveLength(0);
   });
 
   it('falls back to a request when the agenda was switched off after the offer', async () => {

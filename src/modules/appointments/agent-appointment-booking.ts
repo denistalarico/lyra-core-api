@@ -15,6 +15,7 @@ import {
   type SlotRefusal,
 } from './agent-appointment-availability';
 import { sourceChannelOf } from './agent-appointment-request';
+import { readAppointmentsAddonEnabled } from './appointments-addon.state';
 import { ScheduledItemEntity } from './entities/scheduled-item.entity';
 
 /**
@@ -148,6 +149,8 @@ export async function offerSlotsFor(
   },
 ): Promise<SlotOffer> {
   const now = input.now ?? new Date();
+  if (!(await readAppointmentsAddonEnabled(manager, input.scope)))
+    return { slots: [], assignees: [] };
   const { assignees, usable } = await resolveAssignees(
     manager,
     input.scope,
@@ -203,7 +206,7 @@ export type AgentBookingResult =
   | { status: 'already_scheduled'; itemId: string; startAt: Date }
   | {
       status: 'unavailable';
-      reason: SlotRefusal | 'taken' | 'no_assignee';
+      reason: SlotRefusal | 'taken' | 'no_assignee' | 'addon_disabled';
       alternatives: AgendaSlot[];
     };
 
@@ -235,6 +238,12 @@ export async function bookAgentAppointment(
   const scope = scopeOfConversation(conversation);
   const now = input.now ?? new Date();
   const repository = manager.getRepository(ScheduledItemEntity);
+  if (!(await readAppointmentsAddonEnabled(manager, scope)))
+    return {
+      status: 'unavailable',
+      reason: 'addon_disabled',
+      alternatives: [],
+    };
   await lockAgenda(manager, scope);
 
   // Read under the agenda lock and locking the rows: a request a person has

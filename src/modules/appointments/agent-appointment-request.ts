@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { In, IsNull, type EntityManager } from 'typeorm';
 import type { InboxConversationEntity } from '../inbox/entities/inbox-conversation.entity';
+import { readAppointmentsAddonEnabled } from './appointments-addon.state';
 import { ScheduledItemEntity } from './entities/scheduled-item.entity';
 
 /**
@@ -78,13 +79,15 @@ export type AgentAppointmentRequestResult = {
  * a pending request or a future appointment (made by a person or an agent) gets
  * no second one: repeating the message, or a new decision on the same thread,
  * returns the existing item. Every read and the insert are scoped by the
- * conversation's own tenant, workspace and company.
+ * conversation's own tenant, workspace and company. Null when the company's
+ * Agendamentos add-on is off: nothing is read or written.
  */
 export async function createAgentAppointmentRequest(
   manager: EntityManager,
   input: AgentAppointmentRequestInput,
-): Promise<AgentAppointmentRequestResult> {
+): Promise<AgentAppointmentRequestResult | null> {
   const { conversation } = input;
+  if (!(await readAppointmentsAddonEnabled(manager, conversation))) return null;
   const repository = manager.getRepository(ScheduledItemEntity);
   const now = new Date();
   const linked = await repository.find({

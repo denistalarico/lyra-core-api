@@ -13,6 +13,7 @@ import {
   resolveSelfMemberAccess,
   type SelfProductKey,
 } from '../client-area-self-modules';
+import { readAppointmentsAddonEnabled } from '../../appointments/appointments-addon.state';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository, type EntityManager } from 'typeorm';
 import { AgencyUserSecuritySettingsEntity } from '../../agency/entities/agency-auth.entities';
@@ -251,6 +252,18 @@ export class ClientAreaSelfAccessService {
       isClientAreaSelfModulesEnabled(this.config),
       await this.agencyProducts(access.tenantId),
     );
+    // F1/D9: the Agency's own add-on closes the module in its Client Area too.
+    if (
+      memberAccess.leadflow_appointments.available &&
+      !(await readAppointmentsAddonEnabled(this.dataSource.manager, {
+        tenantId: access.tenantId,
+        workspaceId: access.workspaceId,
+      }))
+    )
+      memberAccess.leadflow_appointments = {
+        available: false,
+        level: null,
+      };
     return {
       surface: 'client_area',
       kind: AGENCY_SELF_CONTEXT_ID,

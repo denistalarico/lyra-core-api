@@ -824,3 +824,59 @@ describe('LeadFlowClientSettingsService.publishCompanyContext', () => {
     );
   });
 });
+
+describe('LeadFlowClientSettingsService Agendamentos add-on (F1)', () => {
+  function setup(ownerRows: unknown[] = []) {
+    const query = jest.fn().mockResolvedValue(ownerRows);
+    const service = new LeadFlowClientSettingsService(
+      { query } as unknown as DataSource,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    return {
+      query,
+      toggle: (role: string, current: boolean, requested?: boolean) =>
+        service['assertMayToggleAppointments'](
+          { tenantId: 't', workspaceId: 'w', userId: 'u', role },
+          current,
+          requested,
+        ),
+      defaults: (recommendedApps: unknown[]) =>
+        service['buildDefaultEnabledApps']({
+          recommendedApps,
+        } as unknown as LeadFlowBusinessModeTemplateEntity),
+    };
+  }
+
+  it('starts off for a new context and no longer offers quotes', () => {
+    const apps = setup().defaults([
+      { key: 'appointments' },
+      { key: 'quotes' },
+      { key: 'whatsapp' },
+    ]);
+    expect(apps.appointments.enabled).toBe(false);
+    expect(apps.quotes).toBeUndefined();
+    expect(apps.whatsapp.enabled).toBe(true);
+  });
+
+  it('lets the Agency and the company Owner toggle it', async () => {
+    const agency = setup();
+    await agency.toggle('owner', false, true);
+    expect(agency.query).not.toHaveBeenCalled();
+    await setup([{}]).toggle('client_area_actor', false, true);
+  });
+
+  it('refuses a company actor who is not the Owner, only on a change', async () => {
+    const h = setup();
+    await h.toggle('client_area_actor', true, true);
+    await h.toggle('client_area_actor', true, undefined);
+    await expect(
+      h.toggle('client_area_actor', true, false),
+    ).rejects.toMatchObject({
+      response: { code: 'leadflow_appointments_addon_owner_only' },
+    });
+  });
+});

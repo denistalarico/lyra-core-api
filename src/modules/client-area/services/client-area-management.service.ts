@@ -62,6 +62,7 @@ import {
 } from '../client-area.types';
 import { permissionsForClientAreaRole } from '../client-area-permissions.catalog';
 import { ClientAreaEligibilityService } from './client-area-eligibility.service';
+import { readAppointmentsAddonEnabled } from '../../appointments/appointments-addon.state';
 
 const AGENCY_CONNECTION = 'agency';
 export const CLIENT_AREA_BRAND_ASSET_SLOTS = [
@@ -445,6 +446,12 @@ export class ClientAreaManagementService {
       if (product)
         modules[key] = Boolean(modules[key] && productReady(product));
     }
+    // F1/D9: the module also needs the company's Agendamentos add-on on.
+    if (modules.leadflow_appointments)
+      modules.leadflow_appointments = await readAppointmentsAddonEnabled(
+        this.companySettingsRepo.manager,
+        input,
+      );
     return {
       modules,
       analyticsProducts: CLIENT_AREA_ANALYTICS_PRODUCTS.filter(productReady),

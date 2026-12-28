@@ -95,11 +95,6 @@ export const DEFAULT_LEADFLOW_ENABLED_APPS_SCHEMA: LeadFlowEnabledAppsConfig = {
       },
     ],
   },
-  quotes: {
-    enabled: false,
-    limit: 0,
-    instances: [],
-  },
   email: {
     enabled: false,
     limit: 0,

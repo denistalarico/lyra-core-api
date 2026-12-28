@@ -62,6 +62,7 @@ import { LeadFlowBusinessModeTemplateEntity } from '../../leadflow-settings/enti
 import { LeadFlowSettingsContextType } from '../../leadflow-settings/enums/leadflow-settings-context-type.enum';
 import {
   atScheduleStep,
+  agendaFlowFor,
   attendanceFlowFor,
   businessModeInstructionFor,
   resolveDecisionActions,
@@ -70,6 +71,7 @@ import {
 } from '../runtime/agent-decision-inputs';
 import { resolveFlowState } from '../../leadflow-agents/catalog/attendance-flow.graph';
 import { createAgentAppointmentRequest } from '../../appointments/agent-appointment-request';
+import { readAppointmentsAddonEnabled } from '../../appointments/appointments-addon.state';
 import {
   agendaSlotsForPrompt,
   scopeOfConversation,
@@ -790,7 +792,9 @@ export class InboxAgentRuntimeService {
       } = resolveDecisionActions(
         agent.type,
         Boolean(stageTransitionCatalog?.capabilities.canProposeStageTransition),
-        attendanceFlow,
+        await agendaFlowFor(attendanceFlow, () =>
+          readAppointmentsAddonEnabled(this.dataSource.manager, conversation),
+        ),
         agendaSlots !== null,
       );
       const agentScope = configuredProfile.attendance?.scope;
