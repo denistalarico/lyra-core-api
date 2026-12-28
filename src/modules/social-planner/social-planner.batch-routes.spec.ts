@@ -87,6 +87,8 @@ describe('Social Planner batch routes reach the batch handlers', () => {
       expect.anything(),
       contentIds,
       expect.anything(),
+      // F2: only a client below the company's Owner narrows the delete.
+      ...(method === 'removeMany' ? [{ onlyClientAuthored: false }] : []),
     );
   });
 

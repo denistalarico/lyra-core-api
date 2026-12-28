@@ -302,7 +302,7 @@ describe('CA10 Social Client Area scope adapter', () => {
         }),
       ),
     ).resolves.toMatchObject({ createdById: user });
-    // Create key acting on an existing row: Operator only on their own idea.
+    // F2: converting an idea puts a piece in a plan, so it is the Manager's.
     await expect(
       adapter.resolve(
         'social_planner',
@@ -313,7 +313,7 @@ describe('CA10 Social Client Area scope adapter', () => {
           body: { planId: plan },
         }),
       ),
-    ).resolves.toBeNull();
+    ).rejects.toThrow(ForbiddenException);
     await expect(
       adapter.resolve(
         'social_planner',

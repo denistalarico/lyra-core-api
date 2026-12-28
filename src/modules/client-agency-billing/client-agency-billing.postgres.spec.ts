@@ -6,7 +6,10 @@ import { ContactCompanyLinkEntity } from '../contacts/entities/contact-company-l
 import { ClientAreaIdentityContactEntity } from '../client-area/entities/client-area-identity-contact.entity';
 import { ClientAreaMembershipEntity } from '../client-area/entities/client-area-membership.entity';
 import { ClientAreaSelfAccessEntity } from '../client-area/entities/client-area-self-access.entity';
-import { ClientAreaCompanySettingsEntity } from '../client-area/entities/client-area-settings.entity';
+import {
+  ClientAreaCompanySettingsEntity,
+  ClientAreaSettingsEntity,
+} from '../client-area/entities/client-area-settings.entity';
 import {
   AgencyUserSessionEntity,
   AgencyUserSecuritySettingsEntity,
@@ -114,8 +117,9 @@ describePostgresIntegration()(
         companyContextId: company,
         userId: user,
         role: 'client_owner',
+        permissions: new Set<never>(),
         memberAccess: { agency_projects: { level: 'operator' } },
-      }) as ClientAreaContext;
+      }) as unknown as ClientAreaContext;
     beforeAll(async () => {
       if (process.env.AGENCY_DB_NAME !== 'lyra_agency_test')
         throw new Error('CA9 requires lyra_agency_test');
@@ -139,6 +143,7 @@ describePostgresIntegration()(
           ClientAreaMembershipEntity,
           ClientAreaSelfAccessEntity,
           ClientAreaCompanySettingsEntity,
+          ClientAreaSettingsEntity,
           AgencyUserSessionEntity,
           AgencyUserSecuritySettingsEntity,
           AgencyWorkspaceUserEntity,
@@ -503,6 +508,58 @@ describePostgresIntegration()(
             `/client-area/c/${company}/agency/billing`,
         ),
       ).toBe(true);
+    });
+    it('F2: the daily scan visits a company once, with its Owner or Financeiro members', async () => {
+      await db.query(
+        `INSERT INTO client_area_settings(tenant_id,workspace_id,enabled,public_slug) VALUES($1,$2,true,$3)`,
+        [tenant, workspace, `f2-${tenant.slice(0, 8)}`],
+      );
+      await db.query(
+        `INSERT INTO client_area_company_settings(tenant_id,workspace_id,agency_client_id,company_context_id,enabled) VALUES($1,$2,$3,$4,true)`,
+        [tenant, workspace, client, company],
+      );
+      const scan = jest.fn().mockResolvedValue(undefined);
+      const scheduler = new ClientAgencyBillingNotificationsService(
+        db,
+        {} as never,
+        {} as never,
+      );
+      scheduler.scan = scan;
+      const scanned = async () => {
+        scan.mockClear();
+        await scheduler.daily();
+        return (scan.mock.calls as [{ tenantId: string; ownerSince: Date }][])
+          .map(([row]) => row)
+          .filter((row) => row.tenantId === tenant);
+      };
+      const member = (financeiro: boolean, createdAt: string) =>
+        db.query(
+          `INSERT INTO client_area_memberships(tenant_id,workspace_id,agency_client_id,company_context_id,user_id,role,granted_at,created_at,resp_financeiro) VALUES($1,$2,$3,$4,$5,'client_member',now(),$6,$7)`,
+          [
+            tenant,
+            workspace,
+            client,
+            company,
+            randomUUID(),
+            createdAt,
+            financeiro,
+          ],
+        );
+      await member(false, '2026-01-01');
+      expect(await scanned()).toHaveLength(0);
+      await member(true, '2026-03-01');
+      await member(true, '2026-04-01');
+      const rows = await scanned();
+      expect(rows).toHaveLength(1);
+      expect(rows[0].ownerSince).toEqual(new Date('2026-03-01'));
+      await db.query(
+        'DELETE FROM client_area_memberships WHERE company_context_id=$1',
+        [company],
+      );
+      await db.query(
+        'DELETE FROM client_area_company_settings WHERE company_context_id=$1',
+        [company],
+      );
     });
     it('revalidates real sessions, CRM/membership scope and archived client state before billing', async () => {
       const person = randomUUID(),

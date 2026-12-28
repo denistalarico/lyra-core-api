@@ -18,6 +18,7 @@ import {
   isAvailableOrganization,
 } from '../client-area-availability';
 import {
+  memberResponsibilities,
   permissionsForMemberAccess,
   resolveMemberAccess,
 } from '../client-area-permissions.catalog';
@@ -233,7 +234,11 @@ export class ClientAreaAuthorizationService {
       });
     const memberAccess = this.access
       ? await this.access.resolveMemberAccess(membership, modules)
-      : resolveMemberAccess(membership.role, modules, {});
+      : resolveMemberAccess(membership.role, modules, {}, membership);
+    const responsibilities = memberResponsibilities(
+      membership.role,
+      membership,
+    );
     const consent = await this.consents?.state(
       membership,
       membership.role === 'client_owner',
@@ -259,7 +264,12 @@ export class ClientAreaAuthorizationService {
       role: membership.role,
       accountRole:
         membership.role === 'client_owner' ? 'client_owner' : 'client_member',
-      permissions: permissionsForMemberAccess(memberAccess, membership.role),
+      permissions: permissionsForMemberAccess(
+        memberAccess,
+        membership.role,
+        responsibilities,
+      ),
+      responsibilities,
       modules: Object.fromEntries(
         Object.entries(memberAccess).map(([key, state]) => [
           key,

@@ -160,8 +160,8 @@ function projectLeadFlowPermissions(
  * cost-bearing routes sharing a key with ordinary writes are narrowed by the Social scope adapter;
  * keys used only by media-spend routes carry `cost` here.
  * F2 (2026-11-24) supersedes "Planner/Studio deletes stay unexposed": both delete keys are dangerous
- * in the catalog, so only the company's Owner gets them (CA7 boundary). Planner deletes are also
- * `@DangerousAction`, which the guard refuses to any other account role. */
+ * in the catalog. Roles F2 (2026-12-28): the module Manager deletes too, limited to rows the
+ * company's own people created (scope adapter and Planner batch). */
 function projectSocialPermissions(
   module: ClientAreaModuleKey,
   level: ClientAreaAccessLevel,
@@ -193,15 +193,12 @@ function projectSocialPermissions(
         'PATCH',
       ]),
       grant('social.publishing.publication.cancel.manager', ['POST']),
-      ...(accountRole === 'client_owner'
-        ? [
-            // DELETE plan/content/discard; POST content/batch/delete.
-            grant('social.planner.calendar.delete.owner_or_admin_explicit', [
-              'DELETE',
-              'POST',
-            ]),
-          ]
-        : []),
+      // DELETE plan/content/discard; POST content/batch/delete. F2: every
+      // Manager; below the Owner only on what the company itself created.
+      grant('social.planner.calendar.delete.owner_or_admin_explicit', [
+        'DELETE',
+        'POST',
+      ]),
     ];
   }
   if (module === 'social_creative_studio') {
@@ -220,16 +217,17 @@ function projectSocialPermissions(
             ]),
           ]
         : []),
-      // F2: POST archive/restore, DELETE to the trash or permanently. A
-      // dangerous key in the catalog, so the Owner only (CA7 boundary).
-      // F3 (2026-11-24): PUT = the company's upload retention (Armazenamento).
-      ...(level === 'manager' && accountRole === 'client_owner'
+      // POST archive/restore, DELETE to the trash or permanently, PUT = the
+      // company's upload retention (Armazenamento). F2: a Manager gets DELETE
+      // only (on the company's own files); the rest stays with the Owner.
+      ...(level === 'manager'
         ? [
-            grant('social.creative.content.delete.owner_or_admin_explicit', [
-              'POST',
-              'PUT',
-              'DELETE',
-            ]),
+            grant(
+              'social.creative.content.delete.owner_or_admin_explicit',
+              accountRole === 'client_owner'
+                ? ['POST', 'PUT', 'DELETE']
+                : ['DELETE'],
+            ),
           ]
         : []),
       grant('social.creative.content.create_draft.assigned', ['POST']),

@@ -5,7 +5,7 @@ import type { ClientAreaContext } from '../client-area/client-area.types';
 import { FinanceInvoice, FinanceInvoiceLine } from '../finance/entities';
 import {
   ClientAgencyBillingService,
-  billingOwnerScope,
+  billingScope,
   invoiceView,
 } from './client-agency-billing.service';
 const context = {
@@ -67,9 +67,20 @@ describe('CA9 Owner billing facade', () => {
     expect(invoice).not.toHaveProperty('evidence');
   });
   it('rejects members even when they claim a module level', () => {
-    expect(() =>
-      billingOwnerScope({ ...context, role: 'client_member' }),
-    ).toThrow(ForbiddenException);
+    const member = {
+      ...context,
+      role: 'client_member' as const,
+      accountRole: 'client_member' as const,
+      permissions: new Set<never>(),
+    };
+    expect(() => billingScope(member)).toThrow(ForbiddenException);
+    // F2 — the Financeiro responsibility opens it, through the permission.
+    expect(
+      billingScope({
+        ...member,
+        permissions: new Set(['client_area.agency_billing.view']),
+      }),
+    ).toMatchObject({ agencyClientId: context.agencyClientId });
   });
   it('uses ID-only ownership, denies foreign and missing invoice IDs, omits internal fields', async () => {
     expect((await setup().invoice(context, id)).invoice).toMatchObject({

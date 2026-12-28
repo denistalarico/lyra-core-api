@@ -33,6 +33,16 @@ import { PlatformPermissionService } from '../services/platform-permission.servi
 import { PermissionContext } from '../types/permission-context.types';
 import type { ProductKey } from '../../../common/context/request-context.interface';
 
+/**
+ * F2 — the only dangerous keys a module Manager of the Client Area may use.
+ * Which rows they may delete (the company's own) is checked by the scope
+ * adapter and the services.
+ */
+const CLIENT_AREA_MANAGER_DELETE_KEYS: ReadonlySet<string> = new Set([
+  'social.planner.calendar.delete.owner_or_admin_explicit',
+  'social.creative.content.delete.owner_or_admin_explicit',
+]);
+
 const CLIENT_PRODUCT_HEADER_KEYS = new Set<ProductKey>(['leadflow', 'social']);
 
 /**
@@ -327,13 +337,20 @@ export class PermissionsGuard implements CanActivate {
     // A Danger Zone action reaches the Client Area only for the company's
     // Owner (decision of 2026-10-23, IX3), with the same audit as the Agency
     // path; every other account role is refused before any grant is read.
+    // F2: the one exception is a module Manager deleting in the Planner and
+    // the Library, by the explicit key list above.
     // Which dangerous routes are exposed at all is pinned by CA7.
+    const managerDelete =
+      Boolean(module) &&
+      context?.memberAccess?.[module!]?.level === 'manager' &&
+      Boolean(required && CLIENT_AREA_MANAGER_DELETE_KEYS.has(required)) &&
+      !any?.length;
     if (
       !context ||
       !module ||
       !this.clientAreaScopes ||
       !context.memberAccess?.[module]?.available ||
-      (dangerous && context.accountRole !== 'client_owner') ||
+      (dangerous && context.accountRole !== 'client_owner' && !managerDelete) ||
       (!required && !any?.length)
     )
       throw new ForbiddenException('Client Area action is not allowed.');

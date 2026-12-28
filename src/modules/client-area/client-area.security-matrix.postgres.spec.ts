@@ -1130,6 +1130,15 @@ run('CA1 Client Area security matrix (PostgreSQL, real guards)', () => {
       expect(bodyOf(denied).code).toBe('client_area_permission_denied');
 
       const operator = await tokensFor(email('u2'));
+      // F2: Operator level alone no longer decides; Aprovador does.
+      await authed(
+        `/client-area/companies/${B}/probe/decide`,
+        operator.accessToken,
+      ).expect(403);
+      await db.query(
+        `UPDATE client_area_memberships SET resp_aprovador=true WHERE user_id=$1 AND company_context_id=$2`,
+        [U2, B],
+      );
       const allowed = await authed(
         `/client-area/companies/${B}/probe/decide`,
         operator.accessToken,

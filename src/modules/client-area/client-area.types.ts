@@ -94,6 +94,22 @@ export type ClientAreaConsentState = {
 
 export type ClientAreaModuleKey = (typeof CLIENT_AREA_MODULE_KEYS)[number];
 
+/**
+ * F2/D1 — responsibilities per person, on top of the module levels. The Owner
+ * holds all of them; only the Owner or the agency grant them.
+ */
+export const CLIENT_AREA_RESPONSIBILITIES = [
+  'financeiro',
+  'aprovador',
+  'publicador',
+] as const;
+export type ClientAreaResponsibility =
+  (typeof CLIENT_AREA_RESPONSIBILITIES)[number];
+export type ClientAreaResponsibilities = Record<
+  ClientAreaResponsibility,
+  boolean
+>;
+
 export type ClientAreaModules = {
   approvals: boolean;
   conversations: boolean;
@@ -216,6 +232,7 @@ export interface ClientAreaContext {
   modules: ClientAreaModules;
   accountRole?: ClientAreaAccountRole;
   memberAccess?: ClientAreaMemberAccess;
+  responsibilities?: ClientAreaResponsibilities;
   consent?: ClientAreaConsentState;
   allowAiCostActions?: boolean;
   allowMediaSpendActions?: boolean;

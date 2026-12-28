@@ -17,7 +17,10 @@ const OWNER_DANGEROUS_ROUTES = [
   'social-planner/social-planner.controller.ts:removeContentBatch',
   'social-planner/social-planner.controller.ts:removePlan',
 ];
-/** Projected only with `accountRole === 'client_owner'` (F2, 2026-11-24, for the Social ones). */
+/**
+ * Owner only, except that the module Manager also gets the two Social delete
+ * keys (roles F2, 2026-12-28).
+ */
 const OWNER_DANGEROUS_KEYS = [
   'leadflow.inbox.comment.delete.admin',
   'social.planner.calendar.delete.owner_or_admin_explicit',
@@ -59,12 +62,12 @@ describe('CA7 production route boundaries and Agency preservation', () => {
     );
   });
   it('projects only real, non-dangerous keys and no workspace configuration or automations', () => {
-    // F2 (2026-11-24): the Social dangerous keys reach only the Owner.
+    // Below Manager the Social dangerous keys reach nobody but the Owner.
     for (const key of OWNER_DANGEROUS_KEYS.filter((k) =>
       k.startsWith('social.'),
     ))
       for (const module of CLIENT_AREA_MODULE_KEYS)
-        for (const level of ['viewer', 'operator', 'manager'] as const)
+        for (const level of ['viewer', 'operator'] as const)
           expect([
             module,
             level,

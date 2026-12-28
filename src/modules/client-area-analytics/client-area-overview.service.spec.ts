@@ -22,7 +22,8 @@ const context = {
       'leadflow_appointments',
     ].map((key) => [key, { available: true, level: 'viewer' }]),
   ),
-} as ClientAreaContext;
+  permissions: new Set<never>(),
+} as unknown as ClientAreaContext;
 describe('CA13 Overview source isolation', () => {
   it('keeps healthy slices when one source fails and never calls Billing for a member', async () => {
     const registry = new ClientAreaSourcesRegistry();

@@ -6,6 +6,8 @@ import { getAgencyTypeOrmConfig } from '../../config/typeorm.config';
 import { describePostgresIntegration } from '../../testing/postgres-integration';
 import { resolveMemberAccess } from '../client-area/client-area-permissions.catalog';
 import type { ClientAreaContext } from '../client-area/client-area.types';
+import { ClientAreaMembershipEntity } from '../client-area/entities/client-area-membership.entity';
+import { clientAuthorship } from './client-authorship';
 import { SocialCampaignAlertEntity } from '../social-campaigns/entities/social-campaign-alert.entity';
 import { CreativeAssetVersionEntity } from '../social-creative-studio/entities/creative-asset-version.entity';
 import { CreativeAssetEntity } from '../social-creative-studio/entities/creative-asset.entity';
@@ -165,6 +167,7 @@ describePostgresIntegration()(
           CreativeGenerationOutputEntity,
           CreativeVideoGenerationEntity,
           SocialAdGovernedActionEntity,
+          ClientAreaMembershipEntity,
         ],
         synchronize: false,
         migrationsRun: false,
@@ -363,7 +366,75 @@ describePostgresIntegration()(
       ).resolves.toBeNull();
     });
 
+    it('F2: authorship follows any membership of the company; a plan needs all its pieces', async () => {
+      const read = () =>
+        clientAuthorship(db, { tenantId: tenant, companyContextId: company }, [
+          ids.plan,
+          ids.content,
+          ids.foreignAuthor,
+          ids.asset,
+        ]);
+      // No membership yet: everything counts as the agency's.
+      expect([...(await read()).values()].some((row) => row.authored)).toBe(
+        false,
+      );
+      // A removed member still counts as the client.
+      await db.query(
+        `INSERT INTO client_area_memberships(tenant_id,workspace_id,agency_client_id,company_context_id,user_id,role,status,granted_at) VALUES($1,$2,$3,$4,$5,'client_member','revoked',now())`,
+        [tenant, workspace, client, company, user],
+      );
+      let rows = await read();
+      expect(rows.get(ids.content)).toEqual({
+        kind: 'content',
+        authored: true,
+        deletable: true,
+      });
+      expect(rows.get(ids.asset)).toMatchObject({
+        kind: 'asset',
+        deletable: true,
+      });
+      expect(rows.get(ids.foreignAuthor)).toMatchObject({ deletable: false });
+      // The plan was created by someone outside the company.
+      expect(rows.get(ids.plan)).toMatchObject({ authored: false });
+      await db.query('UPDATE social_plans SET created_by_id=$1 WHERE id=$2', [
+        user,
+        ids.plan,
+      ]);
+      rows = await read();
+      // Its live agency piece keeps the whole plan out of reach.
+      expect(rows.get(ids.plan)).toEqual({
+        kind: 'plan',
+        authored: true,
+        deletable: false,
+      });
+      await db.query(
+        'UPDATE social_content_items SET deleted_at=now() WHERE id=$1',
+        [ids.foreignAuthor],
+      );
+      expect((await read()).get(ids.plan)).toMatchObject({ deletable: true });
+      await db.query(
+        'UPDATE social_content_items SET deleted_at=NULL WHERE id=$1',
+        [ids.foreignAuthor],
+      );
+      await db.query('UPDATE social_plans SET created_by_id=$1 WHERE id=$2', [
+        other,
+        ids.plan,
+      ]);
+      // Another company's memberships prove nothing here.
+      const elsewhere = await clientAuthorship(
+        db,
+        { tenantId: tenant, companyContextId: sibling },
+        [ids.content],
+      );
+      expect(elsewhere.get(ids.content)).toMatchObject({ deletable: false });
+    });
+
     it('proves nested and body ids against the real rows', async () => {
+      // F2: standalone pieces (the calendar container) stay an Operator's own.
+      await db.query(
+        'UPDATE social_plans SET calendar_container=true WHERE id=$1',
+        [ids.plan],
+      );
       await expect(
         resolve(
           'social_planner',
@@ -416,7 +487,7 @@ describePostgresIntegration()(
           '/social/planner/ideas/:ideaId/convert',
           { params: { ideaId: ids.idea }, body: { planId: ids.plan } },
         ),
-      ).resolves.toBeNull();
+      ).rejects.toThrow('Insufficient module level.');
       await expect(
         resolve(
           'social_planner',

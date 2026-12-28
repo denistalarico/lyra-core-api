@@ -30,9 +30,13 @@ import { readClientContractTerms } from '../contracts/contract-term-reader';
 import { isSignedContract } from '../contracts/contract-term';
 import { ContractsService } from '../contracts/services/contracts.service';
 
-export function billingOwnerScope(context: ClientAreaContext) {
-  if ((context.accountRole ?? context.role) !== 'client_owner')
-    throw new ForbiddenException('Owner required.');
+/** F2/D3 — the company's Owner, or a member with the Financeiro responsibility. */
+export function billingScope(context: ClientAreaContext) {
+  if (
+    (context.accountRole ?? context.role) !== 'client_owner' &&
+    !context.permissions.has('client_area.agency_billing.view')
+  )
+    throw new ForbiddenException('Billing access required.');
   return toCompanyAwareScope(context);
 }
 export const invoiceView = (row: FinanceInvoice) => ({
@@ -77,7 +81,7 @@ export class ClientAgencyBillingService {
   ) {}
 
   async invoices(context: ClientAreaContext) {
-    return this.invoicesInScope(billingOwnerScope(context));
+    return this.invoicesInScope(billingScope(context));
   }
   async invoicesInScope(scope: ClientAreaCompanyScope) {
     const owners = await this.ownership.resolve(scope);
@@ -99,7 +103,7 @@ export class ClientAgencyBillingService {
     return { invoices: rows.map(invoiceView) };
   }
   async visibleInvoice(context: ClientAreaContext, id: string) {
-    const scope = billingOwnerScope(context);
+    const scope = billingScope(context);
     if (!isUuid(id)) throw new NotFoundException();
     const row = await this.db.getRepository(FinanceInvoice).findOne({
       where: {
@@ -212,7 +216,7 @@ export class ClientAgencyBillingService {
     };
   }
   async contractHistory(context: ClientAreaContext) {
-    return this.contractHistoryInScope(billingOwnerScope(context));
+    return this.contractHistoryInScope(billingScope(context));
   }
   async contractHistoryInScope(scope: ClientAreaCompanyScope) {
     const records = await this.db.getRepository(ContractRecord).find({
@@ -291,7 +295,7 @@ export class ClientAgencyBillingService {
     contractId: string,
     documentId: string,
   ) {
-    const scope = billingOwnerScope(context);
+    const scope = billingScope(context);
     if (!isUuid(contractId) || !isUuid(documentId))
       throw new NotFoundException();
     const record = await this.db.getRepository(ContractRecord).findOne({

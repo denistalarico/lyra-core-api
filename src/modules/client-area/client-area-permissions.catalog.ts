@@ -1,5 +1,6 @@
 import { CLIENT_AREA_MODULE_KEYS } from './client-area.types';
 import type {
+  ClientAreaResponsibilities,
   ClientAreaPermissionKey,
   ClientAreaRole,
   ClientAreaMemberAccess,
@@ -70,16 +71,39 @@ export function permissionsForClientAreaRole(
   return new Set(CLIENT_AREA_ROLE_PERMISSIONS[role]);
 }
 
+/** F2/D1 — effective responsibilities: the Owner always holds all of them. */
+export function memberResponsibilities(
+  role: ClientAreaRole,
+  stored: Partial<ClientAreaResponsibilities> = {},
+): ClientAreaResponsibilities {
+  const owner = role === 'client_owner';
+  return {
+    financeiro: owner || stored.financeiro === true,
+    aprovador: owner || stored.aprovador === true,
+    publicador: owner || stored.publicador === true,
+  };
+}
+
 /** Company gates are resolved before levels: Owner never bypasses a disabled module. */
 export function resolveMemberAccess(
   role: ClientAreaRole,
   modules: Partial<Record<string, boolean>>,
   levels: ClientAreaModuleLevels,
+  responsibilities: Partial<ClientAreaResponsibilities> = {},
 ): ClientAreaMemberAccess {
+  const { financeiro } = memberResponsibilities(role, responsibilities);
   return Object.fromEntries(
     CLIENT_AREA_MODULE_KEYS.map((key) => {
-      const level = role === 'client_owner' ? 'manager' : (levels[key] ?? null);
-      const allowed = key !== 'agency_billing' || role === 'client_owner';
+      // Billing has no module level: the responsibility is what opens it.
+      const level =
+        role === 'client_owner'
+          ? 'manager'
+          : key === 'agency_billing'
+            ? financeiro
+              ? 'operator'
+              : null
+            : (levels[key] ?? null);
+      const allowed = key !== 'agency_billing' || financeiro;
       // CA-AN1 (D-AN-13): a Viewer never reaches Analytics — it may hold
       // numbers outside what that person should see.
       const levelAllowed = key !== 'analytics' || level !== 'viewer';
@@ -108,6 +132,7 @@ export function resolveMemberAccess(
 export function permissionsForMemberAccess(
   access: ClientAreaMemberAccess,
   role?: ClientAreaRole,
+  responsibilities: Partial<ClientAreaResponsibilities> = {},
 ): ReadonlySet<ClientAreaPermissionKey> {
   const result = new Set<ClientAreaPermissionKey>();
   if (access.agency_billing.available)
@@ -117,9 +142,16 @@ export function permissionsForMemberAccess(
     if (role === 'client_owner') result.add('client_area.approvals.manage');
     if (access.approvals.level !== 'viewer') {
       result.add('client_area.approvals.comment');
-      result.add('client_area.approvals.decide');
       result.add('client_area.approvals.edit_text');
     }
+    // F2 — deciding takes the module's Manager level (the Owner has it) or the
+    // Aprovador responsibility.
+    if (
+      role === 'client_owner' ||
+      access.approvals.level === 'manager' ||
+      responsibilities.aprovador === true
+    )
+      result.add('client_area.approvals.decide');
   }
   if (access.conversations.available) {
     result.add('client_area.conversations.view');

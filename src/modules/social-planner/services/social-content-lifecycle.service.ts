@@ -14,6 +14,7 @@ import {
   type FindOptionsWhere,
   Repository,
 } from 'typeorm';
+import { clientAuthorship } from '../../social-client-area/client-authorship';
 import {
   SocialContentDestinationEntity,
   SocialContentItemEntity,
@@ -52,7 +53,9 @@ export type SocialContentActionOutcome =
         | 'already_archived'
         | 'not_archived'
         | 'has_publications'
-        | 'guard_unavailable';
+        | 'guard_unavailable'
+        /** F2 — a client Manager may not delete what the agency created. */
+        | 'agency_content';
       /** Present only for `has_publications`, to explain what is in the way. */
       blockingStatuses?: string[];
     };
@@ -491,11 +494,25 @@ export class SocialContentLifecycleService {
     scope: SocialPlannerScope,
     contentIds: string[],
     actorUserId: string | null,
+    options: { onlyClientAuthored?: boolean } = {},
   ): Promise<SocialContentBatchResult> {
     const check = await this.checkPublications(scope, contentIds);
+    const authorship = options.onlyClientAuthored
+      ? await clientAuthorship(
+          this.contentRepository.manager,
+          scope,
+          contentIds,
+        )
+      : null;
 
     return this.runBatch(contentIds, (contentId) =>
-      this.removeOne(scope, contentId, actorUserId, check),
+      authorship && !authorship.get(contentId.toLowerCase())?.deletable
+        ? Promise.resolve({
+            contentId,
+            status: 'failed' as const,
+            reason: 'agency_content' as const,
+          })
+        : this.removeOne(scope, contentId, actorUserId, check),
     );
   }
 

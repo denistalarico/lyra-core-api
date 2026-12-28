@@ -45,7 +45,9 @@ describe('CA10 Social Client Area response projection', () => {
   });
 
   it('projects only Client Area requests on Social routes', async () => {
-    const interceptor = new SocialClientAreaInterceptor();
+    const interceptor = new SocialClientAreaInterceptor({
+      query: () => Promise.resolve([]),
+    } as never);
     const run = (request: object) =>
       lastValueFrom(
         interceptor.intercept(execution(request), handler(internal)),

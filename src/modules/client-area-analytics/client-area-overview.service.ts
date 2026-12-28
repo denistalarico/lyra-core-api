@@ -57,7 +57,8 @@ export class ClientAreaOverviewService {
           source.ownerOnly &&
           ('agencyRole' in context
             ? context.agencyRole !== 'owner'
-            : (context.accountRole ?? context.role) !== 'client_owner')
+            : (context.accountRole ?? context.role) !== 'client_owner' &&
+              !context.permissions.has('client_area.agency_billing.view'))
         )
           return {
             status: 'unavailable',

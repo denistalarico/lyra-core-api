@@ -17,13 +17,23 @@ import type {
   ClientAreaContext,
   ClientAreaModuleLevels,
 } from '../client-area.types';
-import { CLIENT_AREA_MODULE_KEYS, isUuid } from '../client-area.types';
-import { validateModuleLevels } from '../client-area-access-validation';
+import {
+  CLIENT_AREA_MODULE_KEYS,
+  CLIENT_AREA_RESPONSIBILITIES,
+  isUuid,
+} from '../client-area.types';
+import {
+  validateModuleLevels,
+  validateResponsibilities,
+} from '../client-area-access-validation';
 import { AuditChangeService, recordChange } from './audit-change.service';
 import { ClientAreaMembershipService } from './client-area-membership.service';
 import { ClientAreaMemberAuditService } from './client-area-member-audit.service';
 import type { ClientAreaAgencyActor } from './client-area-invitation.service';
-import { resolveMemberAccess } from '../client-area-permissions.catalog';
+import {
+  memberResponsibilities,
+  resolveMemberAccess,
+} from '../client-area-permissions.catalog';
 
 @Injectable()
 export class ClientAreaMemberAccessService {
@@ -51,6 +61,7 @@ export class ClientAreaMemberAccessService {
       member.role,
       modules,
       await this.levels(member.id),
+      member,
     );
   }
   private async company(
@@ -151,6 +162,7 @@ export class ClientAreaMemberAccessService {
         userId: row.userId,
         displayName: names[row.userId] ?? 'Usuário',
         accountRole: row.role,
+        responsibilities: memberResponsibilities(row.role, row),
         moduleLevels: Object.fromEntries(
           levels
             .filter((level) => level.membershipId === row.id)
@@ -177,6 +189,7 @@ export class ClientAreaMemberAccessService {
       membershipId: member.id,
       accountRole: member.role,
       moduleLevels: await this.levels(member.id),
+      responsibilities: memberResponsibilities(member.role, member),
     };
   }
   async put(
@@ -185,8 +198,10 @@ export class ClientAreaMemberAccessService {
     companyContextId: string,
     membershipId: string,
     input: unknown,
+    responsibilitiesInput?: unknown,
   ) {
     const levels = validateModuleLevels(input);
+    const changes = validateResponsibilities(responsibilitiesInput);
     const result = await this.db.transaction(async (manager) => {
       await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `client_area_access:${companyContextId}`,
@@ -229,6 +244,12 @@ export class ClientAreaMemberAccessService {
         userId: actor.userId,
         surface: 'surface' in actor ? 'client_area' : 'agency',
       });
+      const previous = memberResponsibilities(member.role, member);
+      const responsibilities = { ...previous, ...changes };
+      if (Object.keys(changes).length)
+        await manager
+          .getRepository(ClientAreaMembershipEntity)
+          .update({ id: member.id }, responsibilities);
       await this.memberAudit.record(manager, {
         company: { ...company, companyContextId: company.id },
         action: 'module_access_changed',
@@ -236,9 +257,17 @@ export class ClientAreaMemberAccessService {
         actorUserId: actor.userId,
         membershipId: member.id,
         targetUserId: member.userId,
-        metadata: { moduleLevels: levels },
+        metadata: {
+          moduleLevels: levels,
+          responsibilities,
+          previousResponsibilities: previous,
+        },
       });
-      return recordChange(before, levels, CLIENT_AREA_MODULE_KEYS);
+      return recordChange(
+        { ...before, ...previous },
+        { ...levels, ...responsibilities },
+        [...CLIENT_AREA_MODULE_KEYS, ...CLIENT_AREA_RESPONSIBILITIES],
+      );
     });
     await this.audit.record({
       tenantId: actor.tenantId,

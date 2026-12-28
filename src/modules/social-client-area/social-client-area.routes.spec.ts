@@ -99,7 +99,7 @@ describe('CA10 Social routes on the Surface Bridge', () => {
     }
   });
 
-  it('F2: Planner deletes and Studio archive/delete/restore reach only the Owner', () => {
+  it('F2: deletes reach the module Manager; archive and restore only the Owner', () => {
     const planner = [
       'SocialPlannerController.removePlan',
       'SocialPlannerController.removeContent',
@@ -135,9 +135,14 @@ describe('CA10 Social routes on the Surface Bridge', () => {
         handler,
         true,
       ]);
+      // Roles F2: the Manager deletes too; archive, restore and retention
+      // stay with the Owner.
       expect([handler, reaches(route!, 'manager', 'client_member')]).toEqual([
         handler,
-        false,
+        ![
+          'CreativeStudioController.archive',
+          'CreativeStudioController.restore',
+        ].includes(handler),
       ]);
       expect([
         handler,

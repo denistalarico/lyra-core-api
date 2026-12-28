@@ -1,4 +1,5 @@
 import { ClientAreaExposed } from '../client-area/client-area.decorators';
+import type { ClientAreaRequest } from '../client-area/client-area.types';
 import {
   Body,
   Controller,
@@ -12,6 +13,7 @@ import {
   Post,
   Put,
   Query,
+  Req,
   Res,
   UseGuards,
 } from '@nestjs/common';
@@ -209,14 +211,23 @@ export class SocialPlannerController {
   @Get('calendar/content')
   @RequirePermission(SOCIAL_PLANNER_VIEW_PERMISSION)
   listCalendarContent(@RequestContextData() ctx: RequestContext) {
-    return this.socialPlannerService.listCalendarContent(this.requireScope(ctx));
+    return this.socialPlannerService.listCalendarContent(
+      this.requireScope(ctx),
+    );
   }
 
   @ClientAreaExposed('social_planner')
   @Post('calendar/content')
   @RequirePermission(SOCIAL_PLANNER_CREATE_PERMISSION)
-  createCalendarContent(@RequestContextData() ctx: RequestContext, @Body() dto: CreateSocialContentItemDto) {
-    return this.socialPlannerService.createCalendarContent(this.requireScope(ctx), ctx.userId ?? null, dto);
+  createCalendarContent(
+    @RequestContextData() ctx: RequestContext,
+    @Body() dto: CreateSocialContentItemDto,
+  ) {
+    return this.socialPlannerService.createCalendarContent(
+      this.requireScope(ctx),
+      ctx.userId ?? null,
+      dto,
+    );
   }
 
   @ClientAreaExposed('social_planner')
@@ -311,11 +322,15 @@ export class SocialPlannerController {
   removeContentBatch(
     @RequestContextData() ctx: RequestContext,
     @Body() dto: SocialContentBatchDto,
+    @Req() request?: ClientAreaRequest,
   ) {
+    const client = request?.clientAreaContext;
     return this.socialContentLifecycleService.removeMany(
       this.requireScope(ctx),
       dto.contentIds,
       ctx.userId ?? null,
+      // F2 — below the company's Owner, the agency's pieces are refused.
+      { onlyClientAuthored: !!client && client.accountRole !== 'client_owner' },
     );
   }
 

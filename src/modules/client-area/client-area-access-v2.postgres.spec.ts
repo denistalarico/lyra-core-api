@@ -15,6 +15,7 @@ import {
   getAgencyTypeOrmConfig,
 } from '../../config/typeorm.config';
 import { describePostgresIntegration } from '../../testing/postgres-integration';
+import { AddClientAreaResponsibilities1807500000000 } from '../../database/migrations/1807500000000-add-client-area-responsibilities';
 import { ClientAreaAccessModelV21799700000000 } from '../../database/migrations/1799700000000-client-area-access-model-v2';
 
 describePostgresIntegration()('CA7 PostgreSQL (lyra_agency_test only)', () => {
@@ -265,6 +266,102 @@ describePostgresIntegration()('CA7 PostgreSQL (lyra_agency_test only)', () => {
       access.put(actor, randomUUID(), company, memberId, {}),
     ).rejects.toMatchObject({ status: 404 });
   });
+  it('F2: stores responsibilities, keeps omitted ones, records them and never crosses companies', async () => {
+    const granted = await access.put(
+      actor,
+      client,
+      company,
+      memberId,
+      { conversations: 'viewer' },
+      { financeiro: true },
+    );
+    expect(granted.responsibilities).toEqual({
+      financeiro: true,
+      aprovador: false,
+      publicador: false,
+    });
+    // The Owner facade, and a save that does not mention them.
+    await access.put(
+      context(),
+      client,
+      company,
+      memberId,
+      { conversations: 'viewer' },
+      { publicador: true },
+    );
+    const kept = await access.put(actor, client, company, memberId, {
+      conversations: 'viewer',
+    });
+    expect(kept.responsibilities).toEqual({
+      financeiro: true,
+      aprovador: false,
+      publicador: true,
+    });
+    const [event] = await db.query<Array<{ metadata: unknown }>>(
+      `SELECT metadata FROM client_area_member_events WHERE membership_id=$1 AND action='module_access_changed' ORDER BY created_at DESC LIMIT 1`,
+      [memberId],
+    );
+    expect(event.metadata).toMatchObject({
+      responsibilities: { financeiro: true, publicador: true },
+    });
+    for (const target of [
+      { ...context(), companyContextId: randomUUID() },
+      context(),
+    ])
+      await expect(
+        access.put(
+          target,
+          client,
+          target.companyContextId === company ? randomUUID() : company,
+          memberId,
+          {},
+          { aprovador: true },
+        ),
+      ).rejects.toMatchObject({ status: 404 });
+    await expect(
+      access.put(actor, client, company, memberId, {}, { dono: true }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+  it('F2: the migration makes today’s approvers Aprovador, and only them', async () => {
+    const responsibilities = new AddClientAreaResponsibilities1807500000000();
+    const levels = ['operator', 'manager', 'viewer', null] as const;
+    const ids: string[] = [];
+    for (const level of levels) {
+      const [row] = await db.query<Array<{ id: string }>>(
+        `INSERT INTO client_area_memberships (tenant_id,workspace_id,agency_client_id,company_context_id,user_id,role) VALUES ($1,$2,$3,$4,$5,'client_member') RETURNING id`,
+        [tenant, workspace, client, company, randomUUID()],
+      );
+      ids.push(row.id);
+      if (level)
+        await db.query(
+          `INSERT INTO client_area_member_module_access (membership_id,module_key,level,granted_by_surface) VALUES ($1,'approvals',$2,'agency')`,
+          [row.id, level],
+        );
+    }
+    const runner = db.createQueryRunner();
+    await runner.connect();
+    try {
+      await responsibilities.down(runner);
+      await responsibilities.up(runner);
+    } finally {
+      await runner.release();
+    }
+    const rows = await db.query<Array<{ id: string; resp_aprovador: boolean }>>(
+      'SELECT id, resp_aprovador FROM client_area_memberships WHERE id = ANY($1::uuid[])',
+      [ids],
+    );
+    expect(
+      ids.map((id) => rows.find((row) => row.id === id)!.resp_aprovador),
+    ).toEqual([true, true, false, false]);
+    await db.query(
+      'DELETE FROM client_area_member_module_access WHERE membership_id = ANY($1::uuid[])',
+      [ids],
+    );
+    await db.query(
+      'DELETE FROM client_area_memberships WHERE id = ANY($1::uuid[])',
+      [ids],
+    );
+  });
   it('accepts the canonical essential notice, refuses revoking it and reopens on version change with immutable company decisions', async () => {
     // PRIV-01: the Client Area gate reads `platform_essential_processing`.
     // A test-only approved version is appended (notices are immutable).
@@ -276,7 +373,9 @@ describePostgresIntegration()('CA7 PostgreSQL (lyra_agency_test only)', () => {
          RETURNING id,content_hash`,
         [hash],
       );
-    const [notice] = await insertNotice(randomUUID().replace(/-/g, '').repeat(2));
+    const [notice] = await insertNotice(
+      randomUUID().replace(/-/g, '').repeat(2),
+    );
     const dto = {
       purposeKey: 'platform_essential_processing',
       decision: 'accept' as const,

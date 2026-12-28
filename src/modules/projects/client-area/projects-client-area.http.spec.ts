@@ -12,7 +12,7 @@ import { ProjectFollowersAttachmentsService } from '../services/project-follower
 import { ClientAgencyBillingController } from '../../client-agency-billing/client-agency-billing.controller';
 import {
   ClientAgencyBillingService,
-  billingOwnerScope,
+  billingScope,
 } from '../../client-agency-billing/client-agency-billing.service';
 import { ProjectsCrudController } from '../controllers/projects-crud.controller';
 import { TasksCrudController } from '../controllers/tasks-crud.controller';
@@ -182,11 +182,11 @@ describe('CA9 production Projects controllers through the real HTTP bridge', () 
           provide: ClientAgencyBillingService,
           useValue: {
             invoices: (ctx: ClientAreaContext) => {
-              billingOwnerScope(ctx);
+              billingScope(ctx);
               return { invoices: [] };
             },
             invoicePdf: (ctx: ClientAreaContext) => {
-              billingOwnerScope(ctx);
+              billingScope(ctx);
               return Promise.resolve({
                 buffer: Buffer.from('%PDF-fixture'),
                 fileName: 'invoice.pdf',

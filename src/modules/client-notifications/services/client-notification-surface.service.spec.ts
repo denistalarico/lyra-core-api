@@ -127,6 +127,26 @@ describe('NTF-C1 client notification audience', () => {
     expect(audience).toEqual([]);
   });
 
+  it('F2: billing notices reach a Financeiro member, and no other member', async () => {
+    const { service } = build({
+      memberships: [
+        { ...membership('money', 'client_member'), financeiro: true },
+        membership('plain', 'client_member'),
+      ],
+      eligible: new Set(['money', 'plain']),
+      modules: { agency_billing: true },
+      emails: [{ userId: 'money', currentEmail: 'm@example.com' }],
+    });
+
+    const audience = await service.resolveAudience({
+      ...query,
+      requiredPermission: 'client_area.agency_billing.view',
+      requiredModule: 'agency_billing',
+    });
+
+    expect(audience.map((item) => item.userId)).toEqual(['money']);
+  });
+
   it('excludes a membership whose CRM eligibility no longer holds', async () => {
     const { service } = build({
       memberships: [

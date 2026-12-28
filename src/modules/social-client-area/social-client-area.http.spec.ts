@@ -123,9 +123,22 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
   // G3: GA4 property ids are numeric, not uuids.
   const GA4_OWN = '111';
   const GA4_FOREIGN = '999';
+  // F2: whether the addressed rows were created by the company's people, and
+  // whether content rows sit inside a plan.
+  let clientAuthored = false;
+  let inPlan = false;
   const fakeQuery = jest.fn(
     (sql: string, values: [string, string, string[]]) => {
       const [t, w, ids] = values;
+      if (sql.startsWith('WITH members'))
+        return Promise.resolve(
+          ids.map((id) => ({
+            id,
+            kind: 'content',
+            authored: clientAuthored,
+            deletable: clientAuthored,
+          })),
+        );
       if (t !== tenant || w !== workspace) return Promise.resolve([]);
       return Promise.resolve(
         ids.flatMap((id) =>
@@ -143,6 +156,7 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
                   creator: id === alien ? randomUUID() : user,
                   parent: own,
                   owner: id === otherOwned ? randomUUID() : null,
+                  planning: inPlan,
                 },
               ]
             : [],
@@ -277,6 +291,8 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
   beforeEach(() => {
     process.env.CLIENT_AREA_BRIDGE_ENABLED = 'true';
     productStatus = 'active';
+    clientAuthored = false;
+    inPlan = false;
     context = {
       surface: 'client_area',
       tenantId: tenant,
@@ -380,27 +396,87 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     }
   });
 
-  it('F2: Planner and Studio deletes refuse a non-Owner Manager (403) and let the Owner through', async () => {
+  it('F2: a non-Owner Manager deletes only what the company created; the Owner deletes all', async () => {
     const deletes = [
       ['delete', `/social/planner/content/${own}`],
       ['delete', `/social/planner/content/${own}/discard`],
       ['delete', `/social/planner/plans/${own}`],
-      ['post', '/social/planner/content/batch/delete'],
-      ['post', `/social/creative-studio/assets/${own}/archive`],
       ['delete', `/social/creative-studio/assets/${own}`],
-      ['post', `/social/creative-studio/assets/${own}/restore`],
     ] as const;
+    const batch = ['post', '/social/planner/content/batch/delete'] as const;
+    const ownerOnly = [
+      ['post', `/social/creative-studio/assets/${own}/archive`],
+      ['post', `/social/creative-studio/assets/${own}/restore`],
+      ['put', '/social/creative-studio/retention'],
+    ] as const;
+    const passes = async (verbName: 'post' | 'delete' | 'put', path: string) =>
+      ![401, 403, 404].includes((await call(verbName, path, batchBody)).status);
     levels('manager', { ai: true, media: true });
-    for (const [verbName, path] of deletes)
-      expect([path, (await call(verbName, path, batchBody)).status]).toEqual([
+    context.accountRole = 'client_member';
+    for (const [verbName, path] of deletes) {
+      const refused = await call(verbName, path, batchBody);
+      expect([path, refused.status, refused.body.code]).toEqual([
         path,
         403,
+        'client_area_agency_content',
       ]);
-    context.accountRole = 'client_owner';
-    for (const [verbName, path] of deletes) {
-      const { status } = await call(verbName, path, batchBody);
-      expect([path, [401, 403, 404].includes(status)]).toEqual([path, false]);
     }
+    for (const [verbName, path] of ownerOnly)
+      expect([path, await passes(verbName, path)]).toEqual([path, false]);
+    // The batch is refused item by item, by the lifecycle service.
+    await call(...batch, batchBody);
+    expect(planner).toBeDefined();
+    clientAuthored = true;
+    for (const [verbName, path] of [...deletes, batch])
+      expect([path, await passes(verbName, path)]).toEqual([path, true]);
+    levels('operator');
+    for (const [verbName, path] of [...deletes, batch])
+      expect([path, await passes(verbName, path)]).toEqual([path, false]);
+    levels('manager');
+    clientAuthored = false;
+    context.accountRole = 'client_owner';
+    for (const [verbName, path] of [...deletes, batch, ...ownerOnly])
+      expect([path, await passes(verbName, path)]).toEqual([path, true]);
+  });
+
+  it('F2: an Operator never writes to a plan or to a piece inside one', async () => {
+    const planWrites = [
+      ['patch', `/social/planner/plans/${own}`],
+      ['post', `/social/planner/plans/${own}/archive`],
+      ['post', `/social/planner/plans/${own}/content`],
+      ['post', `/social/planner/ideas/${own}/convert`],
+    ] as const;
+    const pieceWrites = [
+      ['patch', `/social/planner/content/${own}`],
+      ['put', `/social/planner/content/${own}/destinations`],
+      ['post', `/social/planner/content/${own}/duplicate`],
+      ['post', `/social/planner/content/${own}/archive`],
+      ['post', '/social/planner/content/batch/archive'],
+    ] as const;
+    const status = async (
+      verbName: 'post' | 'patch' | 'put' | 'get',
+      path: string,
+    ) =>
+      (await call(verbName, path, { contentIds: [own], planId: own })).status;
+    levels('operator');
+    // Standalone calendar pieces stay theirs; planning is read-only.
+    for (const [verbName, path] of planWrites)
+      expect([path, await status(verbName, path)]).toEqual([path, 403]);
+    for (const [verbName, path] of pieceWrites)
+      expect([path, (await status(verbName, path)) < 300]).toEqual([
+        path,
+        true,
+      ]);
+    inPlan = true;
+    for (const [verbName, path] of pieceWrites)
+      expect([path, await status(verbName, path)]).toEqual([path, 403]);
+    expect(await status('get', `/social/planner/content/${own}`)).toBe(200);
+    levels('manager');
+    for (const [verbName, path] of [...planWrites, ...pieceWrites])
+      expect([path, (await status(verbName, path)) < 300]).toEqual([
+        path,
+        true,
+      ]);
   });
 
   it('keeps unexposed routes and a disabled bridge at 401', async () => {
@@ -478,8 +554,11 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     ).toBe(404);
     // Creating is not authorship-bound; Manager-only creation is a 403.
     expect(
-      (await call('post', `/social/planner/plans/${own}/content`, {})).status,
+      (await call('post', '/social/planner/calendar/content', {})).status,
     ).toBe(201);
+    expect(
+      (await call('post', `/social/planner/plans/${own}/content`, {})).status,
+    ).toBe(403);
     expect((await call('post', '/social/planner/plans', {})).status).toBe(403);
     levels('manager');
     expect(
@@ -565,12 +644,24 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
 
   it('projects responses without agency-internal fields and reads Production as the client actor', async () => {
     const response = await call('get', `/social/planner/content/${own}`);
+    // F2: agency-created, so no author id; this Operator may not delete it.
     expect(response.body).toEqual({
       id: own,
       title: 'Post',
-      createdById: user,
+      createdById: null,
+      canDelete: false,
       nested: { ok: 1 },
     });
+    clientAuthored = true;
+    const byClient = await call('get', `/social/planner/content/${own}`);
+    expect(byClient.body).toMatchObject({
+      createdById: user,
+      canDelete: false,
+    });
+    levels('manager');
+    const manager = await call('get', `/social/planner/content/${own}`);
+    expect(manager.body).toMatchObject({ canDelete: true });
+    levels('operator');
     await call('get', `/social/creative-studio/production/${own}`);
     const [ctx] = production.view.mock.calls.at(-1) as [{ role: string }];
     expect(ctx.role).toBe('client_area_actor');

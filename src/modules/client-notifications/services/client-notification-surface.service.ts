@@ -180,6 +180,12 @@ export class ClientNotificationSurfaceService implements ClientNotificationSurfa
     requiredPermission: string,
   ): boolean {
     if (!isClientAreaRole(membership.role)) return false;
+    // F2/D3 — the Financeiro responsibility receives the billing notices too.
+    if (
+      requiredPermission === 'client_area.agency_billing.view' &&
+      membership.financeiro
+    )
+      return true;
     return permissionsForClientAreaRole(membership.role).has(
       requiredPermission as ClientAreaPermissionKey,
     );

@@ -61,6 +61,17 @@ export class ClientAreaMembershipEntity {
   @Column({ type: 'varchar', length: 16, default: 'active' })
   status!: ClientAreaMembershipStatus;
 
+  /** F2/D1 — ignored for the Owner, who holds all three implicitly. */
+  @Column({ name: 'resp_financeiro', type: 'boolean', default: false })
+  financeiro!: boolean;
+
+  @Column({ name: 'resp_aprovador', type: 'boolean', default: false })
+  aprovador!: boolean;
+
+  /** Stored in F2; enforced from F5. */
+  @Column({ name: 'resp_publicador', type: 'boolean', default: false })
+  publicador!: boolean;
+
   @Column({ name: 'granted_by_user_id', type: 'uuid', nullable: true })
   grantedByUserId!: string | null;
 

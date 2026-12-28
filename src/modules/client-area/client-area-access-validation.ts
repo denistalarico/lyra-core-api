@@ -2,7 +2,9 @@ import { BadRequestException } from '@nestjs/common';
 import {
   CLIENT_AREA_ACCESS_LEVELS,
   CLIENT_AREA_MODULE_KEYS,
+  CLIENT_AREA_RESPONSIBILITIES,
   type ClientAreaModuleLevels,
+  type ClientAreaResponsibilities,
   type ClientAreaModuleSettings,
   type ClientAreaRole,
 } from './client-area.types';
@@ -58,6 +60,23 @@ export function validateModuleSettings(
       throw new BadRequestException('Invalid module settings.');
   }
   return value as ClientAreaModuleSettings;
+}
+export function validateResponsibilities(
+  value: unknown,
+): Partial<ClientAreaResponsibilities> {
+  if (value === undefined) return {};
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    Object.entries(value).some(
+      ([key, flag]) =>
+        !(CLIENT_AREA_RESPONSIBILITIES as readonly string[]).includes(key) ||
+        typeof flag !== 'boolean',
+    )
+  )
+    throw new BadRequestException('Invalid responsibilities.');
+  return value as Partial<ClientAreaResponsibilities>;
 }
 export function legacyDefaultLevel(role: ClientAreaRole) {
   return role === 'client_admin' || role === 'client_owner'

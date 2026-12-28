@@ -859,7 +859,7 @@ export class ClientAreaManagementService {
       ? await this.memberAccess.resolveMemberAccess(membership, modules)
       : undefined;
     const permissions = access
-      ? permissionsForMemberAccess(access)
+      ? permissionsForMemberAccess(access, undefined, membership)
       : permissionsForClientAreaRole(membership.role);
     const companyDisplayName =
       organization?.displayName || organization?.legalName || 'Empresa';

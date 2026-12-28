@@ -124,6 +124,8 @@ export class SocialApprovalAuthorityService {
           { approvals: true },
           level ? { approvals: level } : {},
         ),
+        membership.role,
+        membership,
       ).has(CLIENT_DECIDE_PERMISSION);
     });
   }

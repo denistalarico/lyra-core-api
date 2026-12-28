@@ -20,6 +20,10 @@ import {
   socialRuleModules,
   type SocialClientAreaRef,
 } from './social-client-area.routes';
+import {
+  CLIENT_AREA_AGENCY_CONTENT,
+  clientAuthorship,
+} from './client-authorship';
 
 export const CLIENT_AREA_COST_ACTION_DISABLED =
   'client_area_cost_action_disabled';
@@ -42,6 +46,8 @@ type Row = {
   parent: string | null;
   /** CA-AN1 — private Owner dashboard: visible to that Owner only. */
   owner?: string | null;
+  /** F2 — content (or its destination) inside a plan, not a standalone piece. */
+  planning?: boolean | null;
 };
 
 /** `alias` carries tenant/workspace; `idAlias` is the addressed row (a child without its own scope columns). */
@@ -72,7 +78,7 @@ export const SOCIAL_CLIENT_AREA_SCOPE_SQL: Record<SocialClientAreaRef, string> =
         'a.agency_client_id AS client, k.company_context_id AS company, a.created_by_id AS creator, a.brand_kit_id AS parent',
       ) + ' AND a.deleted_at IS NULL',
     plan: `${scoped('social_plans p', 'p', own('p'))} AND p.deleted_at IS NULL`,
-    content: `${scoped(`social_content_items c ${PLAN_JOIN}`, 'c', 'c.agency_client_id AS client, p.company_context_id AS company, c.created_by_id AS creator, c.plan_id AS parent')} AND c.deleted_at IS NULL`,
+    content: `${scoped(`social_content_items c ${PLAN_JOIN}`, 'c', 'c.agency_client_id AS client, p.company_context_id AS company, c.created_by_id AS creator, c.plan_id AS parent, NOT p.calendar_container AS planning')} AND c.deleted_at IS NULL`,
     revision: scoped(
       `social_content_revisions r ${CONTENT_JOIN('r.content_item_id')}`,
       'r',
@@ -100,7 +106,7 @@ export const SOCIAL_CLIENT_AREA_SCOPE_SQL: Record<SocialClientAreaRef, string> =
     destination: scoped(
       `social_content_destinations d ${CONTENT_JOIN('d.content_item_id')}`,
       'd',
-      'd.agency_client_id AS client, p.company_context_id AS company, c.created_by_id AS creator, d.content_item_id AS parent',
+      'd.agency_client_id AS client, p.company_context_id AS company, c.created_by_id AS creator, d.content_item_id AS parent, NOT p.calendar_container AS planning',
     ),
     publication: `${scoped(
       'social_publications s JOIN social_organic_assets oa ON oa.id = s.asset_id LEFT JOIN social_content_items c ON c.id = s.content_item_id LEFT JOIN social_plans p ON p.id = c.plan_id',
@@ -304,6 +310,25 @@ export class SocialClientAreaScopeService implements OnModuleInit {
         code: CLIENT_AREA_COST_ACTION_DISABLED,
         message: 'Cost actions are disabled.',
       });
+
+    // F2 — planning and its items are Manager territory: an Operator writes
+    // only to standalone calendar pieces.
+    if (
+      level === 'operator' &&
+      request.method !== 'GET' &&
+      request.method !== 'HEAD' &&
+      (subject?.planning ||
+        (rule.batch?.ref === 'content' &&
+          batch.some((id) => row('content', id).planning)))
+    )
+      throw new ForbiddenException('Insufficient module level.');
+
+    // F2 — a Manager below the Owner deletes only what the company created.
+    if (rule.deletes && subject && context.accountRole !== 'client_owner') {
+      const authorship = await clientAuthorship(this.db, context, [subject.id]);
+      if (!authorship.get(subject.id)?.deletable)
+        throw new ForbiddenException(CLIENT_AREA_AGENCY_CONTENT);
+    }
 
     // Authorship: the addressed row's author; for a batch, the request is the
     // Operator's own only when every row is (one foreign row denies it all).

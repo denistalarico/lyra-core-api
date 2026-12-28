@@ -61,6 +61,7 @@ export class ClientAreaAccessAgencyController {
       company,
       member,
       dto.moduleLevels,
+      dto.responsibilities,
     );
   }
   @Post(

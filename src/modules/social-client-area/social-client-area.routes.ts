@@ -22,6 +22,12 @@ import type { ClientAreaModuleKey } from '../client-area/client-area.types';
  *   `client_area_cost_action_disabled`, even for Manager/Owner.
  * - `operatorOwn`: an Operator may act on an existing row only if they
  *   created it, on routes whose Agency key is a create key.
+ * - `deletes`: a Manager below the Owner deletes only what the company created
+ *   (a plan also needs all its content to be the company's). The batch route
+ *   refuses item by item, in the lifecycle service.
+ *
+ * F2: an Operator never writes to a plan or to content inside one (403);
+ * standalone calendar pieces stay theirs.
  *
  * Deliberately absent (fail-closed): folder deletes/archive, emptying the
  * Studio trash (Planner deletes and Studio asset archive/delete/restore are
@@ -74,6 +80,8 @@ export type SocialClientAreaRule = {
   manager?: boolean;
   cost?: 'ai' | 'media';
   operatorOwn?: boolean;
+  /** F2: below the Owner, only rows the company's own people created. */
+  deletes?: boolean;
 };
 
 const P = '/social/planner';
@@ -157,12 +165,16 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
   [`GET ${P}/plans`]: planner(),
   [`POST ${P}/plans`]: planner({ manager: true }),
   [`GET ${P}/plans/:planId`]: planner({ subject: plan }),
-  [`PATCH ${P}/plans/:planId`]: planner({ subject: plan }),
-  [`POST ${P}/plans/:planId/archive`]: planner({ subject: plan }),
+  [`PATCH ${P}/plans/:planId`]: planner({ subject: plan, manager: true }),
+  [`POST ${P}/plans/:planId/archive`]: planner({
+    subject: plan,
+    manager: true,
+  }),
   [`GET ${P}/plans/:planId/content`]: planner({ subject: plan }),
   [`POST ${P}/plans/:planId/content`]: planner({
     subject: plan,
     body: contentRefs,
+    manager: true,
   }),
   [`GET ${P}/plans/:planId/content/export`]: planner({ subject: plan }),
   [`GET ${P}/plans/:planId/pillar-coverage`]: planner({ subject: plan }),
@@ -181,16 +193,22 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
   [`POST ${P}/content/batch/restore`]: planner({
     batch: { field: 'contentIds', ref: 'content' },
   }),
-  // F2 (2026-11-24): deletes are `@DangerousAction`, so the guard lets them
-  // through only for the company's Owner (who is `manager` everywhere).
-  [`DELETE ${P}/plans/:planId`]: planner({ subject: plan, manager: true }),
+  // Deletes are `@DangerousAction`: the guard lets through the company's Owner
+  // and, by F2, the module Manager (`deletes` narrows what the latter reaches).
+  [`DELETE ${P}/plans/:planId`]: planner({
+    subject: plan,
+    manager: true,
+    deletes: true,
+  }),
   [`DELETE ${P}/content/:contentId`]: planner({
     subject: content,
     manager: true,
+    deletes: true,
   }),
   [`DELETE ${P}/content/:contentId/discard`]: planner({
     subject: content,
     manager: true,
+    deletes: true,
   }),
   [`POST ${P}/content/batch/delete`]: planner({
     batch: { field: 'contentIds', ref: 'content' },
@@ -279,7 +297,7 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
   [`POST ${P}/ideas/:ideaId/convert`]: planner({
     subject: { ref: 'idea', param: 'ideaId' },
     body: { planId: 'plan' },
-    operatorOwn: true,
+    manager: true,
   }),
   [`GET ${P}/settings`]: planner(),
   [`PATCH ${P}/settings`]: planner({ manager: true }),
@@ -379,11 +397,16 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
   }),
   [`GET ${C}/assets/:id/versions`]: studio({ subject: asset }),
   [`POST ${C}/assets/:id/versions`]: studio({ subject: asset }),
-  // F2 (2026-11-24): archive, trash/permanent delete and restore, Owner only
-  // by the projection (the asset scope has no `deleted_at` filter, so a
-  // trashed asset still resolves).
+  // F2 (2026-11-24): archive, trash/permanent delete and restore (the asset
+  // scope has no `deleted_at` filter, so a trashed asset still resolves).
+  // Archive and restore are the Owner's by the projection; DELETE is also the
+  // Manager's, on the company's own files.
   [`POST ${C}/assets/:id/archive`]: studio({ subject: asset, manager: true }),
-  [`DELETE ${C}/assets/:id`]: studio({ subject: asset, manager: true }),
+  [`DELETE ${C}/assets/:id`]: studio({
+    subject: asset,
+    manager: true,
+    deletes: true,
+  }),
   [`POST ${C}/assets/:id/restore`]: studio({ subject: asset, manager: true }),
   // F3 (2026-11-24): Settings › Armazenamento. The settings row is keyed by
   // the forced company; Owner and Studio Manager read it, the projection gives

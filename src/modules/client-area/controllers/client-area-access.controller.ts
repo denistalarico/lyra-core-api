@@ -150,6 +150,7 @@ export class ClientAreaAccessController {
       ctx.companyContextId,
       id,
       dto.moduleLevels,
+      dto.responsibilities,
     );
   }
   @Post('settings/members/:membershipId/transfer-ownership')

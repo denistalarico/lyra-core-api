@@ -19,6 +19,8 @@ import {
 import { CLIENT_AREA_CONSENT_PURPOSES } from '../services/client-area-consent.service';
 export class PutClientAreaModuleAccessDto {
   @IsObject() moduleLevels!: ClientAreaModuleLevels;
+  /** F2 — omitted keys keep their value. */
+  @IsOptional() @IsObject() responsibilities?: Record<string, boolean>;
 }
 export class ClientAreaConsentDecisionDto {
   @IsIn(CLIENT_AREA_CONSENT_PURPOSES) purposeKey!: string;

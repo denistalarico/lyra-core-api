@@ -1,9 +1,11 @@
+import { validateResponsibilities } from './client-area-access-validation';
 import {
   CLIENT_AREA_ACCOUNT_ROLES,
   CLIENT_AREA_MODULE_KEYS,
 } from './client-area.types';
 import {
   resolveMemberAccess,
+  memberResponsibilities,
   permissionsForMemberAccess,
 } from './client-area-permissions.catalog';
 import { NotFoundException } from '@nestjs/common';
@@ -269,7 +271,10 @@ describe('CA7 exhaustive account roles and module permissions', () => {
                   ? ['client_area.agency_billing.view']
                   : []),
                 'client_area.approvals.comment',
-                'client_area.approvals.decide',
+                // F2: deciding takes Manager (or Aprovador, below).
+                ...(role === 'client_owner' || level === 'manager'
+                  ? ['client_area.approvals.decide']
+                  : []),
                 'client_area.approvals.edit_text',
                 'client_area.approvals.view',
                 'client_area.conversations.send',
@@ -278,5 +283,37 @@ describe('CA7 exhaustive account roles and module permissions', () => {
             : ['client_area.approvals.view', 'client_area.conversations.view'],
         );
       }
+  });
+
+  it('F2: Financeiro opens billing and Aprovador opens deciding, only with the company module on', () => {
+    const decide = 'client_area.approvals.decide';
+    const billing = 'client_area.agency_billing.view';
+    const granted = { financeiro: true, aprovador: true };
+    const levels = { approvals: 'operator' as const };
+    const of = (
+      modules: Record<string, boolean>,
+      stored: Partial<typeof granted> = {},
+    ) =>
+      permissionsForMemberAccess(
+        resolveMemberAccess('client_member', modules, levels, stored),
+        'client_member',
+        stored,
+      );
+    const on = { approvals: true, agency_billing: true };
+    expect(of(on).has(decide)).toBe(false);
+    expect(of(on).has(billing)).toBe(false);
+    expect(of(on, granted).has(decide)).toBe(true);
+    expect(of(on, granted).has(billing)).toBe(true);
+    expect([...of({}, granted)]).toEqual([]);
+    expect(memberResponsibilities('client_owner')).toEqual({
+      financeiro: true,
+      aprovador: true,
+      publicador: true,
+    });
+    expect(validateResponsibilities({ publicador: true })).toEqual({
+      publicador: true,
+    });
+    for (const bad of [{ dono: true }, { aprovador: 'sim' }, []])
+      expect(() => validateResponsibilities(bad)).toThrow();
   });
 });
