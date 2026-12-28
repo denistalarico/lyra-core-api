@@ -79,6 +79,11 @@ import {
   isUniqueViolation,
 } from './client-area-membership.service';
 import { ClientAreaEligibilityService } from './client-area-eligibility.service';
+import {
+  ensureClientAreaInviteeContact,
+  inviteeUnavailable,
+  parseClientAreaInvitee,
+} from './client-area-invitee-contact';
 
 const AGENCY_CONNECTION = 'agency';
 
@@ -513,6 +518,10 @@ export class ClientAreaInvitationService {
       role?: unknown;
       accountRole?: unknown;
       moduleLevels?: ClientAreaModuleLevels;
+      /** F3 — only the Client Owner's invitation reads these. */
+      firstName?: unknown;
+      lastName?: unknown;
+      jobTitle?: unknown;
     },
   ) {
     // Fail closed: an invitation emails a link to the Client Area, which is
@@ -541,6 +550,7 @@ export class ClientAreaInvitationService {
     const role = input.accountRole ?? input.role ?? 'client_member';
     if (input.moduleLevels !== undefined)
       validateModuleLevels(input.moduleLevels);
+    const invitee = isClientActor(actor) ? parseClientAreaInvitee(input) : null;
     const token = randomBytes(INVITATION_TOKEN_BYTES).toString('hex');
 
     const created = await this.runInvitationTransaction(async (manager) => {
@@ -562,16 +572,52 @@ export class ClientAreaInvitationService {
         role,
         input,
       );
-      const contact = await this.resolveInvitationContact(
-        manager,
-        ref.company,
-        input,
-      );
-      const existingAccount = await this.assertInvitable(
-        manager,
-        ref.company,
-        contact.emailNormalized,
-      );
+      let contact: {
+        contactId: string;
+        email: string;
+        emailNormalized: string;
+      };
+      let existingAccount: boolean;
+      if (invitee) {
+        // F3 (D12): the Owner needs no CRM person beforehand. A refusal
+        // below rolls back whatever was created here.
+        const probe = {
+          tenantId: ref.company.tenantId,
+          emailNormalized: invitee.emailNormalized,
+        };
+        await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `client_area_identity:${probe.tenantId}:${probe.emailNormalized}`,
+        ]);
+        existingAccount = await this.assertInvitableFor(
+          actor,
+          manager,
+          ref.company,
+          invitee.emailNormalized,
+        );
+        const [identity] = await this.findIdentitiesByEmail(manager, probe);
+        contact = {
+          contactId: await ensureClientAreaInviteeContact(
+            manager,
+            ref.company,
+            invitee,
+            actor.userId,
+            identity?.userId ?? null,
+          ),
+          email: invitee.email,
+          emailNormalized: invitee.emailNormalized,
+        };
+      } else {
+        contact = await this.resolveInvitationContact(
+          manager,
+          ref.company,
+          input,
+        );
+        existingAccount = await this.assertInvitable(
+          manager,
+          ref.company,
+          contact.emailNormalized,
+        );
+      }
 
       const invitations = manager.getRepository(ClientAreaInvitationEntity);
       const pending = await invitations.findOne({
@@ -641,7 +687,10 @@ export class ClientAreaInvitationService {
 
     return {
       invitation: this.projectInvitation(created.invitation),
-      existingAccount: created.existingAccount,
+      // D12: the Owner never learns whether the email was already known.
+      ...(isClientActor(actor)
+        ? {}
+        : { existingAccount: created.existingAccount }),
       delivery,
     };
   }
@@ -1146,7 +1195,8 @@ export class ClientAreaInvitationService {
         throw invitationNotFound();
       }
 
-      const existingAccount = await this.assertInvitable(
+      const existingAccount = await this.assertInvitableFor(
+        actor,
         manager,
         ref.company,
         previous.emailNormalized,
@@ -1196,7 +1246,10 @@ export class ClientAreaInvitationService {
 
     return {
       invitation: this.projectInvitation(created.invitation),
-      existingAccount: created.existingAccount,
+      // D12: the Owner never learns whether the email was already known.
+      ...(isClientActor(actor)
+        ? {}
+        : { existingAccount: created.existingAccount }),
       delivery,
     };
   }
@@ -1819,6 +1872,26 @@ export class ClientAreaInvitationService {
     }
 
     return identities.length === 1;
+  }
+
+  /** The Owner gets one generic refusal where the Agency sees the reason. */
+  private async assertInvitableFor(
+    actor: ClientAreaInvitationActor,
+    manager: EntityManager,
+    company: AgencyClientCompanyContext,
+    emailNormalized: string,
+  ): Promise<boolean> {
+    try {
+      return await this.assertInvitable(manager, company, emailNormalized);
+    } catch (error) {
+      if (
+        isClientActor(actor) &&
+        (hasCode(error, CLIENT_AREA_ERROR_CODES.identityIsAgencyOperator) ||
+          hasCode(error, CLIENT_AREA_ERROR_CODES.accountAmbiguous))
+      )
+        throw inviteeUnavailable();
+      throw error;
+    }
   }
 
   private async assertStoredInvitationContact(

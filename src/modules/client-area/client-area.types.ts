@@ -338,6 +338,8 @@ export const CLIENT_AREA_ERROR_CODES = {
   invitationInvalid: 'client_area_invitation_invalid',
   invitationNotFound: 'client_area_invitation_not_found',
   contactIneligible: 'client_area_contact_ineligible',
+  inviteeInvalid: 'client_area_invitee_invalid',
+  inviteeUnavailable: 'client_area_invitee_unavailable',
   contactEmailUnavailable: 'client_area_contact_email_unavailable',
   identityContactMissing: 'client_area_identity_contact_missing',
   identityContactConflict: 'client_area_identity_contact_conflict',

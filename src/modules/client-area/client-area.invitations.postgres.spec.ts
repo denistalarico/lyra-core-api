@@ -1393,10 +1393,14 @@ run(
       const D = randomUUID(),
         orgD = randomUUID();
       const path = `/client-area/companies/${D}/settings/members/invitations`;
+      const NAME = { firstName: 'Pessoa', lastName: 'Convidada' };
       const as = (token: string) => ({
         get: (url: string) => clientGet(url, token),
         post: (url: string, body: object = {}) =>
-          http().post(url).set('Authorization', `Bearer ${token}`).send(body),
+          http()
+            .post(url)
+            .set('Authorization', `Bearer ${token}`)
+            .send(url === path ? { ...NAME, ...body } : body),
       });
       let ownerToken = '';
       let ownerUserId = '';
@@ -1521,7 +1525,7 @@ run(
         }
       });
 
-      it('#F4-3 input errors are 400/409 with stable codes: no Owner role, no disabled or billing module, no person outside the CRM', async () => {
+      it('#F4-3 input errors are 400/409 with stable codes: no Owner role, no disabled or billing module, no nameless invitee', async () => {
         const address = email('f4-input');
         await ensureCrmPerson(address, D);
         await as(ownerToken)
@@ -1543,16 +1547,19 @@ run(
         await as(ownerToken)
           .post(path, { email: address, moduleLevels: { overview: 'boss' } })
           .expect(400);
-        const outside = await as(ownerToken)
+        await as(ownerToken)
           .post(path, {
-            email: email('f4-not-in-crm'),
-            moduleLevels: { overview: 'viewer' },
+            email: email('f4-noname'),
+            firstName: ' ',
+            moduleLevels: {},
           })
-          .expect(409);
-        expect(bodyOf(outside).code).toBe('client_area_contact_ineligible');
+          .expect(400)
+          .then((response) =>
+            expect(bodyOf(response).code).toBe('client_area_invitee_invalid'),
+          );
         const rows = await db.query<Array<unknown>>(
           `SELECT 1 FROM client_area_invitations WHERE company_context_id = $1 AND email_normalized = ANY($2::text[])`,
-          [D, [address, email('f4-not-in-crm')]],
+          [D, [address, email('f4-noname')]],
         );
         expect(rows).toHaveLength(0);
       });
@@ -1621,6 +1628,96 @@ run(
             `UPDATE client_area_memberships SET role = 'client_owner' WHERE user_id = $1 AND company_context_id = $2`,
             [ownerUserId, D],
           );
+        }
+      });
+
+      const persons = (address: string) =>
+        db.query<
+          Array<{
+            id: string;
+            source: string;
+            lifecycle_stage: string;
+            job_title: string | null;
+            display_name: string;
+            linked: boolean;
+            tags: string[];
+            in_leadflow: boolean;
+          }>
+        >(
+          `SELECT c.id, c.source, c.lifecycle_stage, c.job_title, c.display_name,
+             EXISTS(SELECT 1 FROM contact_company_links l WHERE l.person_contact_id=c.id
+               AND l.company_contact_id=$3 AND l.status='active') linked,
+             ARRAY(SELECT t.name FROM contact_tag_assignments a JOIN contact_tags t ON t.id=a.tag_id
+               WHERE a.contact_id=c.id) tags,
+             EXISTS(SELECT 1 FROM leadflow_contact_companies x WHERE x.contact_id=c.id) in_leadflow
+           FROM contacts c JOIN contact_methods m ON m.contact_id=c.id
+           WHERE c.tenant_id=$1 AND LOWER(m.value)=$2`,
+          [T, address, orgD],
+        );
+      const inviteNew = (address: string, extra: object = {}) =>
+        as(ownerToken).post(path, {
+          email: address,
+          moduleLevels: { overview: 'viewer' },
+          ...extra,
+        });
+
+      it('#F3-1 an unknown email creates one CRM person; repeating does not duplicate it', async () => {
+        const address = email('f3-new');
+        const created = await inviteNew(address, {
+          jobTitle: 'Analista',
+        }).expect(201);
+        expect(bodyOf(created)).not.toHaveProperty('existingAccount');
+        await inviteNew(address).expect(409);
+        await as(ownerToken)
+          .post(`${path}/${bodyOf(created).invitation!.invitationId}/revoke`)
+          .expect(200);
+        await inviteNew(address, { firstName: 'Outro' }).expect(201);
+        expect(await persons(address)).toEqual([
+          expect.objectContaining({
+            source: 'client_area',
+            lifecycle_stage: 'customer',
+            job_title: 'Analista',
+            display_name: 'Pessoa Convidada',
+            linked: true,
+            tags: ['Usuário do cliente'],
+            in_leadflow: false,
+          }),
+        ]);
+        await signup(lastTokenFor(address, 'invitation')).expect(200);
+      });
+
+      it('#F3-2 a workspace person is linked and left untouched; the answer is the same as for a new one', async () => {
+        const address = email('f3-known');
+        await ensureCrmPerson(address, B);
+        const known = await inviteNew(address).expect(201);
+        const fresh = await inviteNew(email('f3-fresh')).expect(201);
+        expect(Object.keys(known.body as object)).toEqual(
+          Object.keys(fresh.body as object),
+        );
+        expect(bodyOf(known).invitation!.email).toBe(address);
+        expect(await persons(address)).toEqual([
+          expect.objectContaining({
+            display_name: `Contato ${address}`,
+            linked: true,
+            tags: [],
+          }),
+        ]);
+      });
+
+      it('#F3-3 an existing login keeps its own person and can accept', async () => {
+        const address = email('exist2fa');
+        await inviteNew(address).expect(201);
+        const [person, ...rest] = await persons(address);
+        expect(rest).toEqual([]);
+        expect(person.linked).toBe(true);
+      });
+
+      it('#F3-4 Agency operators and ambiguous emails get one generic refusal and create nothing', async () => {
+        for (const address of [email('manager'), email('seat'), email('dup')]) {
+          const before = await persons(address);
+          const refused = await inviteNew(address).expect(409);
+          expect(bodyOf(refused).code).toBe('client_area_invitee_unavailable');
+          expect(await persons(address)).toEqual(before);
         }
       });
     });

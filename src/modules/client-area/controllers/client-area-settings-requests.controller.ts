@@ -9,7 +9,14 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { IsEmail, IsObject, IsString, Length } from 'class-validator';
+import {
+  IsEmail,
+  IsObject,
+  IsOptional,
+  IsString,
+  Length,
+  MaxLength,
+} from 'class-validator';
 import { CLIENT_AREA_ERROR_CODES } from '../client-area.types';
 import { ClientAreaContextData } from '../client-area.decorators';
 import { toCompanyAwareScope } from '../client-area-scope';
@@ -95,6 +102,10 @@ export class ClientAreaSettingsRequestsController {
 export class ClientAreaDirectInvitationDto {
   @IsEmail() @Length(3, 160) email!: string;
   @IsObject() moduleLevels!: ClientAreaModuleLevels;
+  // Required by the service, which answers a coded 400.
+  @IsOptional() @IsString() @MaxLength(80) firstName?: string;
+  @IsOptional() @IsString() @MaxLength(120) lastName?: string;
+  @IsOptional() @IsString() @MaxLength(120) jobTitle?: string;
 }
 
 /**
@@ -153,6 +164,9 @@ export class ClientAreaSettingsInvitationsController {
       ctx.companyContextId,
       {
         email: dto.email,
+        firstName: dto.firstName,
+        lastName: dto.lastName,
+        jobTitle: dto.jobTitle,
         accountRole: 'client_member',
         moduleLevels: validateModuleLevels(dto.moduleLevels),
       },
