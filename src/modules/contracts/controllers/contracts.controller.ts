@@ -13,7 +13,9 @@ import {
   Put,
   Query,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { ContractValuesInterceptor } from './contract-values.interceptor';
 import { ContractDefaultsService } from '../services/contract-defaults.service';
 import { ContractAdjustmentIndexService } from '../services/contract-adjustment-index.service';
 import {
@@ -57,6 +59,7 @@ import {
 } from '../../../common/context/authorized-context.decorator';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseInterceptors(ContractValuesInterceptor)
 @Controller('agency/contracts')
 export class ContractsController {
   constructor(
