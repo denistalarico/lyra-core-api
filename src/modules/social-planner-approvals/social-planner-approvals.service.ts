@@ -34,6 +34,9 @@ import {
   approvedContentOf,
   isClientMade,
   isCurrentContentApproved,
+  reviewedContentOf,
+  sameFiles,
+  sameWriting,
 } from '../social-approvals/client-content';
 import { approvalScopeWhere } from '../social-approvals/approval-scope';
 import { SocialApprovalTransitionRegistry } from '../social-approvals/approval-transition.port';
@@ -56,7 +59,10 @@ import {
   type ApprovalActor,
   type ApprovalOperation,
 } from '../social-approvals/social-approvals.service';
-import { ApprovalSubjectResolver } from '../social-approvals/subjects/approval-subject-resolver';
+import {
+  ApprovalSubjectResolver,
+  type ResolvedApprovalSubject,
+} from '../social-approvals/subjects/approval-subject-resolver';
 import {
   SocialCampaignInstanceEntity,
   SocialContentItemEntity,
@@ -687,9 +693,10 @@ export class SocialPlannerApprovalsService implements OnModuleInit {
   }
 
   private sameMedia(current: readonly string[], sent: string[] | null) {
-    if (!sent || sent.length !== current.length) return false;
-    const left = [...current].sort();
-    return [...sent].sort().every((id, index) => id === left[index]);
+    return (
+      sent?.length === current.length &&
+      sent.every((id, index) => id === current[index])
+    );
   }
 
   /**
@@ -949,8 +956,11 @@ export class SocialPlannerApprovalsService implements OnModuleInit {
       .getRepository(SocialContentItemEntity)
       .findOneByOrFail({ id: contentId, tenantId: scope.tenantId });
     const createdByClient = await isClientMade(manager, scope, item.id);
-    const approved = await approvedContentOf(manager, item);
     const publishable = await isCurrentContentApproved(manager, item);
+    const again = await this.reapproval(
+      await this.contentFacts(scope, contentId),
+    );
+    const resend = Boolean(again.creative) || again.text;
     const visible = async (step: {
       approvalId: string | null;
       status: string | null;
@@ -971,8 +981,6 @@ export class SocialPlannerApprovalsService implements OnModuleInit {
         : { approvalId: null, status: null, isStale: false };
     };
     const enabled = client.modules.approvals === true;
-    const changedSinceApproval =
-      approved.approved && !publishable && Boolean(item.currentRevisionId);
     return {
       contentId: item.id,
       createdByClient,
@@ -981,14 +989,12 @@ export class SocialPlannerApprovalsService implements OnModuleInit {
       creative: await visible(state.creative),
       next: createdByClient ? state.next : null,
       canSend:
-        createdByClient &&
-        enabled &&
-        (state.next.mode !== null || changedSinceApproval),
+        createdByClient && enabled && (state.next.mode !== null || resend),
       blocker: !createdByClient
         ? ('agency_content' as const)
         : !enabled
           ? ('approvals_unavailable' as const)
-          : changedSinceApproval
+          : resend
             ? null
             : state.next.blocker,
       /** Approved and unchanged: a Publicador may schedule it. */
@@ -1025,22 +1031,113 @@ export class SocialPlannerApprovalsService implements OnModuleInit {
     ]);
     const facts = await this.contentFacts(scope, contentId);
     this.assertSendable(facts);
-    // Approved but changed since (a channel, a caption of one network): the
-    // text parts alone would find nothing new, so a new revision carries the
-    // whole piece through approval again.
-    if (
-      facts.item.currentRevisionId &&
-      !this.sendPlan(facts).mode &&
-      (await approvedContentOf(manager, facts.item)).approved &&
-      !(await isCurrentContentApproved(manager, facts.item))
-    )
+    const plan = this.sendPlan(facts);
+    const again = await this.reapproval(facts);
+    if (again.creative)
+      await this.reopenCreative(scope, this.actor(ctx), facts, again.creative);
+    else if (again.text)
       await this.planner.createRevision(scope, contentId, ctx.userId!, {});
-    const sent = await this.sendContent(ctx, contentId, 'auto', null, true);
+    const sent =
+      again.creative && !plan.mode
+        ? { changed: true, mode: 'creative' as const }
+        : await this.sendContent(ctx, contentId, 'auto', null, true);
     return {
       changed: sent.changed,
-      mode: sent.mode,
+      mode: again.creative && plan.mode ? ('together' as const) : sent.mode,
       state: await this.clientContentState(ctx, client, contentId),
     };
+  }
+
+  /**
+   * F5 — changes an ordinary send cannot see, on a piece already decided.
+   * `creative`: the same files need another look (reordered or moved between
+   * channels, or, with no text to carry them, new channel options). `text`: a
+   * channel or a caption of one network changed after approval.
+   */
+  private async reapproval(
+    facts: ContentFacts,
+  ): Promise<{ creative: SocialApprovalRequestEntity | null; text: boolean }> {
+    const nothing = { creative: null, text: false };
+    if (facts.unavailable || facts.piece?.finishedAt) return nothing;
+    const manager = this.dataSource.manager;
+    const { item } = facts;
+    const plan = this.sendPlan(facts);
+    const current = await reviewedContentOf(manager, item);
+    const { step, request } = facts.creative;
+    if (
+      request &&
+      !step?.isStale &&
+      !plan.parts.includes('creative') &&
+      facts.creativeSource ===
+        (request.subjectType === 'creative_version'
+          ? 'creative_studio'
+          : 'media_set')
+    ) {
+      const reviewed = request.reviewedContent;
+      const optionsChanged =
+        !item.currentRevisionId &&
+        (!reviewed || !sameWriting(current, reviewed));
+      const filesChanged =
+        facts.creativeSource === 'media_set' &&
+        request.status === 'approved' &&
+        (!reviewed ||
+          !sameFiles(
+            current,
+            (key) => reviewed.destinations[key]?.media ?? [],
+            true,
+          ));
+      const decided =
+        request.status === 'approved' ||
+        (facts.creativeSource === 'media_set' &&
+          request.status === 'changes_requested');
+      if (decided && (optionsChanged || filesChanged))
+        return { creative: request, text: false };
+    }
+    if (plan.mode || !item.currentRevisionId) return nothing;
+    const approval = await approvedContentOf(manager, item);
+    return {
+      creative: null,
+      text:
+        approval.approved &&
+        !approval.reviewed.some((reviewed) => sameWriting(current, reviewed)),
+    };
+  }
+
+  /** A new round over the very files of the decided one. */
+  private async reopenCreative(
+    scope: CompanyAwareScope,
+    actor: ApprovalActor,
+    facts: ContentFacts,
+    previous: SocialApprovalRequestEntity,
+  ) {
+    const afterCommit: ApprovalOperation['afterCommit'] = [];
+    await this.dataSource.transaction((manager) =>
+      this.approvals.sendInTransaction(
+        manager,
+        scope,
+        actor,
+        {
+          subjectType:
+            previous.subjectType as ResolvedApprovalSubject['subjectType'],
+          subjectId: previous.subjectId,
+          subjectRevisionId: previous.subjectRevisionId,
+          sourceModule:
+            previous.sourceModule as ResolvedApprovalSubject['sourceModule'],
+          displayType:
+            previous.displayType as ResolvedApprovalSubject['displayType'],
+          title: previous.title,
+          subjectVersionLabel: previous.subjectVersionLabel,
+        },
+        afterCommit,
+        { surface: 'planner' },
+      ),
+    );
+    for (const run of afterCommit) await run();
+    await this.plannerStatus.reflectCreativeProduction(scope, {
+      contentItemId: facts.item.id,
+      phase: 'in_approval',
+      actorUserId: actor.userId,
+    });
   }
 
   private assertSendable(facts: ContentFacts) {

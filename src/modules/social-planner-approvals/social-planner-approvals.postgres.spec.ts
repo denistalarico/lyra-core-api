@@ -1210,6 +1210,7 @@ run('AR3 Planner send and client text edit (real PostgreSQL)', () => {
     const as = (userId: string) => ({ ...ctx(scopeB), userId });
     const user = (userId: string) => ({ type: 'user' as const, userId });
     let publications: SocialPublicationService;
+    const stored = new Map<string, Record<string, unknown>>();
 
     beforeAll(async () => {
       await db.query(
@@ -1253,6 +1254,9 @@ run('AR3 Planner send and client text edit (real PostgreSQL)', () => {
           manager: db.manager,
           find: async () => [],
           create: (value: object) => value,
+          findOne: async ({ where }: { where: { id: string } }) =>
+            stored.get(where.id) ?? null,
+          save: async (row: unknown) => row,
         } as never,
         db.getRepository(SocialContentItemEntity),
         db.getRepository(SocialContentDestinationEntity),
@@ -1451,6 +1455,159 @@ run('AR3 Planner send and client text edit (real PostgreSQL)', () => {
           await madeByClient(),
         ),
       ).rejects.toEqual(code('approval_client_module_unavailable'));
+    });
+
+    /** A carousel on one channel, in the given order. */
+    async function carousel(itemId: string, channel: string, files: string[]) {
+      const destination = (await db
+        .getRepository(SocialContentDestinationEntity)
+        .save({
+          tenantId,
+          workspaceId,
+          agencyClientId: clientB,
+          contentItemId: itemId,
+          channel,
+          placement: 'feed',
+        } as never)) as unknown as SocialContentDestinationEntity;
+      await db.getRepository(SocialDestinationCreativeEntity).save(
+        files.map((mediaAssetId, sortOrder) => ({
+          tenantId,
+          workspaceId,
+          agencyClientId: clientB,
+          destinationId: destination.id,
+          contentItemId: itemId,
+          mediaAssetId,
+          organicAssetId: randomUUID(),
+          role: 'slide',
+          sortOrder,
+        })) as never,
+      );
+      return destination.id;
+    }
+    const reorder = async (destinationId: string, files: string[]) => {
+      for (const [sortOrder, mediaAssetId] of files.entries())
+        await db
+          .getRepository(SocialDestinationCreativeEntity)
+          .update({ destinationId, mediaAssetId }, { sortOrder });
+    };
+    const post = (itemId: string, destinationId: string, media: string[]) =>
+      publications.create(
+        scopeB,
+        author,
+        {
+          contentItemId: itemId,
+          destinationId,
+          assetId: randomUUID(),
+          mediaAssetIds: media,
+        },
+        true,
+      );
+    const approveAll = async (state: {
+      copy: { approvalId: string | null; status: string | null };
+      creative: { approvalId: string | null; status: string | null };
+    }) => {
+      for (const step of [state.copy, state.creative])
+        if (step.status === 'awaiting_client')
+          await approvals.clientApprove(
+            scopeB,
+            step.approvalId!,
+            user(approver),
+          );
+    };
+    const send = (itemId: string) =>
+      service.sendContentAsClient(as(author), client, itemId);
+    const stateOf = (itemId: string) =>
+      service.clientContentState(as(author), client, itemId);
+    const refused = code('publication_content_not_approved');
+
+    it('the approved order of a carousel is part of what was approved', async () => {
+      const itemId = await madeByClient();
+      const files = [randomUUID(), randomUUID(), randomUUID()].sort().reverse();
+      const facebook = await carousel(itemId, 'facebook', files);
+      const instagram = await carousel(itemId, 'instagram', files);
+      await approveAll((await send(itemId)).state);
+
+      await expect(
+        post(itemId, instagram, [...files].reverse()),
+      ).rejects.toEqual(refused);
+      await expect(post(itemId, instagram, files)).resolves.toBeDefined();
+
+      // One channel only: the set the approver saw does not change.
+      const reversed = [...files].reverse();
+      await reorder(instagram, reversed);
+      await expect(post(itemId, instagram, reversed)).rejects.toEqual(refused);
+      await expect(post(itemId, facebook, files)).rejects.toEqual(refused);
+      expect(await stateOf(itemId)).toMatchObject({
+        publishable: false,
+        canSend: true,
+      });
+
+      const again = await send(itemId);
+      expect(again).toMatchObject({ changed: true, mode: 'creative' });
+      expect(again.state.creative.status).toBe('awaiting_client');
+      await approveAll(again.state);
+      expect((await stateOf(itemId)).publishable).toBe(true);
+      await expect(post(itemId, instagram, reversed)).resolves.toBeDefined();
+    });
+
+    it('an already scheduled post is not moved after a later change', async () => {
+      const itemId = await madeByClient();
+      const files = [randomUUID()];
+      const instagram = await carousel(itemId, 'instagram', files);
+      const facebook = await carousel(itemId, 'facebook', files);
+      await approveAll((await send(itemId)).state);
+      const row = {
+        ...(await post(itemId, instagram, files)),
+        id: randomUUID(),
+      };
+      stored.set(row.id, row);
+      const later = new Date(Date.now() + 86_400_000);
+
+      // Another channel changes: the frozen payload alone would still match.
+      await db
+        .getRepository(SocialContentDestinationEntity)
+        .update(facebook, { options: { caption: 'outra legenda' } });
+
+      await expect(
+        publications.publishNow(scopeB, row.id, true),
+      ).rejects.toEqual(refused);
+      await expect(
+        publications.reschedule(scopeB, row.id, later, true),
+      ).rejects.toEqual(refused);
+      row.status = 'failed';
+      await expect(
+        publications.retry(scopeB, author, row.id, undefined, true),
+      ).rejects.toEqual(refused);
+    });
+
+    it('a media-only piece goes back to approval when a channel option changes', async () => {
+      const row = await item((await plan(scopeB)).id, scopeB, {
+        createdById: author,
+      });
+      const files = [randomUUID()];
+      const instagram = await carousel(row.id, 'instagram', files);
+      const sent = await send(row.id);
+      expect(sent.state.copy.approvalId).toBeNull();
+      await approveAll(sent.state);
+      expect((await stateOf(row.id)).publishable).toBe(true);
+
+      await db
+        .getRepository(SocialContentDestinationEntity)
+        .update(instagram, { options: { caption: 'só no Instagram' } });
+      expect(await stateOf(row.id)).toMatchObject({
+        publishable: false,
+        canSend: true,
+        blocker: null,
+      });
+
+      const again = await send(row.id);
+      expect(again).toMatchObject({ changed: true, mode: 'creative' });
+      expect(again.state.creative.approvalId).not.toBe(
+        sent.state.creative.approvalId,
+      );
+      await approveAll(again.state);
+      expect((await stateOf(row.id)).publishable).toBe(true);
+      await expect(post(row.id, instagram, files)).resolves.toBeDefined();
     });
   });
 });

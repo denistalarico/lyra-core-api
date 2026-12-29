@@ -6,7 +6,6 @@ import {
   SocialDestinationCreativeEntity,
 } from '../social-planner/entities';
 import { CreativeAssetVersionEntity } from '../social-creative-studio/entities';
-import { destinationMediaIds } from './approval-content-snapshots';
 import {
   SocialApprovalPieceEntity,
   SocialApprovalRequestEntity,
@@ -15,7 +14,8 @@ import {
 
 /**
  * F5 — what a reviewer was sent: the publishable fields of a content item and,
- * per `channel:placement`, the destination options and media.
+ * per `channel:placement`, the destination options and media. The media list
+ * keeps the publishing order: a reordered carousel is another content.
  */
 export type ReviewedContent = {
   copy: string | null;
@@ -70,8 +70,13 @@ export async function reviewedContentOf(
           options: (destination.options ?? {}) as Record<string, unknown>,
           media: creatives
             .filter((entry) => entry.destinationId === destination.id)
-            .map((entry) => entry.mediaAssetId)
-            .sort(),
+            // The order the Planner lists and publishes them in.
+            .sort(
+              (left, right) =>
+                left.sortOrder - right.sortOrder ||
+                left.createdAt.getTime() - right.createdAt.getTime(),
+            )
+            .map((entry) => entry.mediaAssetId),
         },
       ]),
     ),
@@ -118,6 +123,11 @@ export type ApprovedContent = {
    * creative was approved, so no media may go out.
    */
   media: ((key: string) => string[]) | null;
+  /**
+   * The creative was a direct upload, so the reviewer saw the destination
+   * files themselves: each destination must still have them, in that order.
+   */
+  exactMedia: boolean;
 };
 
 /** Read live: what of this content is approved right now. */
@@ -125,7 +135,12 @@ export async function approvedContentOf(
   manager: EntityManager,
   item: SocialContentItemEntity,
 ): Promise<ApprovedContent> {
-  const none: ApprovedContent = { approved: false, reviewed: [], media: null };
+  const none: ApprovedContent = {
+    approved: false,
+    reviewed: [],
+    media: null,
+    exactMedia: false,
+  };
   if (item.archivedAt || item.deletedAt || item.planningStatus === 'cancelled')
     return none;
   const piece = await manager.getRepository(SocialApprovalPieceEntity).findOne({
@@ -164,6 +179,7 @@ export async function approvedContentOf(
     return none;
 
   let media: ApprovedContent['media'] = null;
+  let exactMedia = false;
   if (creative?.subjectType === 'creative_version') {
     // The reviewer saw the Studio version, not the destination files.
     const version = await manager
@@ -173,6 +189,7 @@ export async function approvedContentOf(
   } else if (creative?.reviewedContent) {
     const reviewed = creative.reviewedContent;
     media = (key) => reviewed.destinations[key]?.media ?? [];
+    exactMedia = true;
   }
   return {
     approved: true,
@@ -180,7 +197,42 @@ export async function approvedContentOf(
       .map((request) => request.reviewedContent)
       .filter((value): value is ReviewedContent => Boolean(value)),
     media,
+    exactMedia,
   };
+}
+
+/** Same texts, and every current destination has the options that were sent. */
+export function sameWriting(
+  current: ReviewedContent,
+  reviewed: ReviewedContent,
+): boolean {
+  return (
+    stableJson({ ...reviewed, destinations: null }) ===
+      stableJson({ ...current, destinations: null }) &&
+    Object.entries(current.destinations).every(
+      ([key, value]) =>
+        reviewed.destinations[key] &&
+        stableJson(reviewed.destinations[key].options) ===
+          stableJson(value.options),
+    )
+  );
+}
+
+/**
+ * Every current destination shows only approved files; with `exact`, all of
+ * them and in the approved order.
+ */
+export function sameFiles(
+  current: ReviewedContent,
+  approved: (key: string) => string[],
+  exact: boolean,
+): boolean {
+  return Object.entries(current.destinations).every(([key, value]) => {
+    const files = approved(key);
+    return exact
+      ? stableJson(value.media) === stableJson(files)
+      : value.media.every((id) => files.includes(id));
+  });
 }
 
 /** True when the item as it stands now is what was approved. */
@@ -191,24 +243,9 @@ export async function isCurrentContentApproved(
   const approval = await approvedContentOf(manager, item);
   if (!approval.approved) return false;
   const current = await reviewedContentOf(manager, item);
-  const sameText = approval.reviewed.some(
-    (reviewed) =>
-      stableJson({ ...reviewed, destinations: null }) ===
-        stableJson({ ...current, destinations: null }) &&
-      Object.entries(current.destinations).every(
-        ([key, value]) =>
-          reviewed.destinations[key] &&
-          stableJson(reviewed.destinations[key].options) ===
-            stableJson(value.options),
-      ),
-  );
-  const media = (await destinationMediaIds(manager, [item.id])).get(item.id);
   return (
-    sameText &&
-    (!media?.length ||
-      Object.entries(current.destinations).every(([key, value]) =>
-        value.media.every((id) => approval.media?.(key).includes(id)),
-      ))
+    approval.reviewed.some((reviewed) => sameWriting(current, reviewed)) &&
+    sameFiles(current, approval.media ?? (() => []), approval.exactMedia)
   );
 }
 

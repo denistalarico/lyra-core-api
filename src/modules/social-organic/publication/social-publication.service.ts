@@ -18,6 +18,7 @@ import { checkMediaAssetCapability } from '../media/media-capability-check';
 import {
   approvedContentOf,
   destinationKey,
+  isCurrentContentApproved,
   stableJson,
   wasEverApproved,
 } from '../../social-approvals/client-content';
@@ -652,9 +653,11 @@ export class SocialPublicationService {
   }
 
   /**
-   * F5 — the payload must be exactly what an approved snapshot would produce,
-   * with no file the reviewer did not see. A carousel goes whole; a Story
-   * goes one approved frame at a time.
+   * F5 — two conditions. The piece as it stands now is still the approved one,
+   * so an old row is not moved after a later change; and the payload is exactly
+   * what an approved snapshot would produce, with no file the reviewer did not
+   * see. A carousel goes whole and in the approved order; a Story goes one
+   * approved frame at a time.
    */
   private async assertApprovedPayload(
     contentItem: SocialContentItemEntity,
@@ -662,21 +665,19 @@ export class SocialPublicationService {
     provider: string,
     payload: Record<string, unknown>,
   ): Promise<void> {
-    const approval = await approvedContentOf(
-      this.publicationsRepository.manager,
-      contentItem,
-    );
-    if (!approval.approved) throw notApproved();
+    const manager = this.publicationsRepository.manager;
+    if (!(await isCurrentContentApproved(manager, contentItem)))
+      throw notApproved();
+    const approval = await approvedContentOf(manager, contentItem);
     const key = destinationKey(destination);
     const media = this.extractMediaAssetIds(payload, null);
     const reviewedMedia = approval.media?.(key) ?? [];
     const whole = !destination.placement.startsWith('story');
-    if (
-      media.some((id) => !reviewedMedia.includes(id)) ||
-      (reviewedMedia.length > 0 &&
-        (whole ? media.length !== reviewedMedia.length : media.length === 0))
-    )
-      throw notApproved();
+    const approvedFiles = whole
+      ? stableJson(media) === stableJson(reviewedMedia)
+      : media.every((id) => reviewedMedia.includes(id)) &&
+        (reviewedMedia.length === 0 || media.length > 0);
+    if (!approvedFiles) throw notApproved();
 
     const withoutMedia = (value: Record<string, unknown>) =>
       stableJson({
