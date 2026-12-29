@@ -303,6 +303,21 @@ describe('OrionAssistantService', () => {
     }
   });
 
+  it('a failure of the platform is support: no card and no credit', async () => {
+    const question = 'por que o agente não respondeu a mensagem?';
+    const deps = build();
+    await expect(deps.ask(question)).resolves.toMatchObject({
+      intent: 'support',
+      handled: true,
+      text: expect.stringContaining('não usa crédito') as unknown,
+    });
+    await expect(
+      deps.ask(question, { surface: 'operations_room' }),
+    ).resolves.toMatchObject({ handled: false });
+    expect(deps.analyses.propose).not.toHaveBeenCalled();
+    expect(deps.provider.classify).not.toHaveBeenCalled();
+  });
+
   it('an agent does not analyze what is not its area', async () => {
     const deps = build();
     await expect(

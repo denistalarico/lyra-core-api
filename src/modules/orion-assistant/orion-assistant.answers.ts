@@ -143,7 +143,13 @@ export const ANALYSIS_TEXT =
 
 /** Asks for the whole request: the Orion keeps no memory of the question. */
 export const ANALYSIS_TOPIC_QUESTION =
-  'posso analisar o atendimento, as vendas ou as redes sociais. Peça com o assunto, por exemplo: "analise as vendas".';
+  'posso analisar o atendimento, as vendas ou as redes sociais. Peça com o assunto, por exemplo: "analise as vendas". Se foi algo do sistema que não funcionou, diga o que foi: isso não usa crédito.';
+
+/** A failure or how-to where there is no free turn to answer it. */
+export const CLIENT_SUPPORT_TEXT =
+  'isso é sobre o sistema, não é análise, e não usa crédito. Ainda não sei resolver por aqui: conte à agência o que aconteceu, pelo chat.';
+export const AGENCY_SUPPORT_TEXT =
+  'ainda não sei resolver isso por aqui. Veja a Central de Ajuda ou fale com o suporte.';
 
 export const NO_CREDITS_TEXT =
   'As análises de IA deste mês acabaram. Elas voltam no dia 1º.';

@@ -27,6 +27,8 @@ import {
   type OrionAnalysisCard,
 } from './orion-analysis.service';
 import {
+  AGENCY_SUPPORT_TEXT,
+  CLIENT_SUPPORT_TEXT,
   ACTION_TEXT,
   ANALYSIS_TEXT,
   ANALYSIS_TOPIC_QUESTION,
@@ -210,6 +212,15 @@ export class OrionAssistantService {
     }
     if (intent === 'help' || !isQueryIntent(intent)) {
       if (room && !agent) return passOn();
+      if (intent === 'support')
+        return reply(
+          greet(
+            firstName,
+            input.access.kind === 'client_area'
+              ? CLIENT_SUPPORT_TEXT
+              : AGENCY_SUPPORT_TEXT,
+          ),
+        );
       const lead = greet(
         firstName,
         intent === 'help'

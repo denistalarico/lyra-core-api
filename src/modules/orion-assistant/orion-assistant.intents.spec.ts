@@ -42,6 +42,30 @@ describe('interpretQuestion (layer 1, no AI)', () => {
     expect(interpretQuestion(text).intent).toBe(intent);
   });
 
+  it.each<[string, OrionAssistantIntent]>([
+    ['por que o WhatsApp desconectou?', 'support'],
+    ['o WhatsApp caiu, e agora?', 'support'],
+    ['por que o agente não respondeu a mensagem?', 'support'],
+    ['por que a campanha não foi publicada?', 'support'],
+    ['por que a publicação deu errado?', 'support'],
+    ['por que o lead não apareceu no CRM?', 'support'],
+    ['por que não consigo conectar o Instagram?', 'support'],
+    ['o que fazer quando dá erro ao salvar?', 'support'],
+    ['por que a notificação não chegou?', 'support'],
+    ['por que a agenda não funciona?', 'support'],
+    ['por que a campanha deu errado?', 'analysis'],
+    ['por que a campanha não funcionou?', 'analysis'],
+    ['por que a campanha não gerou leads?', 'analysis'],
+    ['por que os leads sumiram?', 'analysis'],
+    ['por que o Instagram caiu?', 'analysis'],
+    ['por que não estamos respondendo rápido?', 'analysis'],
+    ['por que não aparecemos no Google?', 'analysis'],
+    ['analise os erros do atendimento', 'analysis'],
+    ['conversas com erro hoje', 'conversations'],
+  ])('support or business: %s → %s', (text, intent) => {
+    expect(interpretQuestion(text).intent).toBe(intent);
+  });
+
   it('reads the period, today by default', () => {
     expect(interpretQuestion('conversas').period).toBe('today');
     expect(interpretQuestion('conversas de ontem').period).toBe('yesterday');
