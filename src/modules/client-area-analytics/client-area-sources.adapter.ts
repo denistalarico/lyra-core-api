@@ -198,18 +198,26 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
       key: 'agency.invoices',
       modules: ['agency_billing'],
       ownerOnly: true,
-      read: async (input) => ({
-        invoices: (
+      read: async (input) => {
+        const scope = companyScope(input);
+        const invoices = (
           await this.billing.invoicesInScope({
-            ...companyScope(input),
+            ...scope,
             sharedBilling:
               (input.context?.accountRole ?? input.context?.role) ===
               'client_owner',
           })
         ).invoices.filter((row) =>
           ['issued', 'partially_paid', 'overdue'].includes(row.status),
-        ),
-      }),
+        );
+        // F4 — the due-date card's Pix key, only when there is something to pay.
+        return {
+          invoices,
+          pix: invoices.length
+            ? await this.billing.paymentPix({ ...scope, userId: input.userId })
+            : null,
+        };
+      },
     });
     this.registry.register({
       key: 'agency.contract',

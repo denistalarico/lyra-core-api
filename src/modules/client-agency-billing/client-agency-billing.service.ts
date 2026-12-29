@@ -112,6 +112,38 @@ export class ClientAgencyBillingService {
       throw new NotFoundException('Invoice not found.');
     return row;
   }
+  /**
+   * F4 — the Pix key printed on the invoice PDF, and nothing else about the
+   * account. The caller gates it: only Owner or Financeiro may receive it.
+   */
+  async paymentPix(scope: {
+    tenantId: string;
+    workspaceId: string;
+    userId: string;
+  }) {
+    const details = (await this.paymentAccount(scope))?.bankDetails;
+    const key = details?.pixKey?.trim();
+    return key ? { key, keyType: details?.pixKeyType ?? null } : null;
+  }
+  /** The agency account that receives client payments: the primary one with a Pix key. */
+  private async paymentAccount(scope: {
+    tenantId: string;
+    workspaceId: string;
+    userId: string;
+  }) {
+    const accounts = (await this.finance.listBankAccounts(scope)).filter(
+      (account) => account.active !== false,
+    );
+    return (
+      accounts.find(
+        (account) => account.isPrimary && account.bankDetails?.pixKey?.trim(),
+      ) ??
+      accounts.find((account) => account.bankDetails?.pixKey?.trim()) ??
+      accounts.find((account) => account.isPrimary) ??
+      accounts[0] ??
+      null
+    );
+  }
   async invoice(context: ClientAreaContext, id: string) {
     const row = await this.visibleInvoice(context, id),
       scope = toCompanyAwareScope(context);
@@ -183,17 +215,7 @@ export class ClientAgencyBillingService {
       (await this.layouts.getSystemTemplateForType(layout.layoutType, 'quote'));
     if (!template)
       throw new NotFoundException('Document layout template not found.');
-    const accounts = (await this.finance.listBankAccounts(scope)).filter(
-      (account) => account.active !== false,
-    );
-    const paymentAccount =
-      accounts.find(
-        (account) => account.isPrimary && account.bankDetails?.pixKey?.trim(),
-      ) ??
-      accounts.find((account) => account.bankDetails?.pixKey?.trim()) ??
-      accounts.find((account) => account.isPrimary) ??
-      accounts[0] ??
-      null;
+    const paymentAccount = await this.paymentAccount(scope);
     return {
       buffer: await this.renderer.renderInvoicePdf({
         invoice,

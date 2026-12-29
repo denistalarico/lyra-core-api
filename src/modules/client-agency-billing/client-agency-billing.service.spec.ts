@@ -82,6 +82,32 @@ describe('CA9 Owner billing facade', () => {
       }),
     ).toMatchObject({ agencyClientId: context.agencyClientId });
   });
+  it('returns only the Pix key and type of the primary account', async () => {
+    const account = (pixKey: string | null, extra: object = {}) => ({
+      isPrimary: false,
+      active: true,
+      bankDetails: { pixKey, pixKeyType: 'email', accountNumber: '123' },
+      ...extra,
+    });
+    const pix = (accounts: object[]) =>
+      new ClientAgencyBillingService(
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        { listBankAccounts: () => Promise.resolve(accounts) } as never,
+      ).paymentPix(context);
+    expect(
+      await pix([
+        account('other@x.com'),
+        account('inactive@x.com', { isPrimary: true, active: false }),
+        account(' main@x.com ', { isPrimary: true }),
+      ]),
+    ).toEqual({ key: 'main@x.com', keyType: 'email' });
+    expect(await pix([account(null, { isPrimary: true })])).toBeNull();
+    expect(await pix([])).toBeNull();
+  });
   it('uses ID-only ownership, denies foreign and missing invoice IDs, omits internal fields', async () => {
     expect((await setup().invoice(context, id)).invoice).toMatchObject({
       id,
