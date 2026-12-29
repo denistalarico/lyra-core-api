@@ -381,7 +381,8 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     // +7 (2026-11-24, F2): Planner deletes (Owner only) and Studio archive/delete/restore.
     // +2 (2026-11-24, F3): Studio retention GET/PUT (Settings › Armazenamento, level manager).
     // +2 (2026-12-03): Campaigns settings — action policy and monitor policy (Manager).
-    expect(exposed).toHaveLength(142);
+    // +2 (2026-12-28, F5): one piece's approval state and its send (Planner).
+    expect(exposed).toHaveLength(144);
     levels('viewer');
     for (const route of exposed) {
       const at = `${route.verb} ${route.path}`;
@@ -526,6 +527,39 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     expect((await version()).status).toBe(403);
     levels('manager');
     expect((await version()).status).toBeLessThan(300);
+  });
+
+  it('F5: publishing takes a Manager or a Publicador; any Operator may send a piece', async () => {
+    const publishing = [
+      '/social/publishing/publications',
+      `/social/publishing/publications/${own}/publish-now`,
+      `/social/publishing/publications/${own}/cancel`,
+      `/social/publishing/publications/${own}/retry`,
+    ];
+    const send = `/social/planner/content/${own}/send-for-approval`;
+    const refused = async (path: string) =>
+      [401, 403, 404].includes((await call('post', path, batchBody)).status);
+
+    levels('operator');
+    for (const path of publishing)
+      expect([path, await refused(path)]).toEqual([path, true]);
+    expect(await refused(send)).toBe(false);
+    // A colleague's piece and a planned one: sending edits nothing.
+    authorless = true;
+    inPlan = true;
+    expect(await refused(send)).toBe(false);
+    authorless = false;
+
+    context.responsibilities = {
+      financeiro: false,
+      aprovador: false,
+      publicador: true,
+    };
+    for (const path of publishing)
+      expect([path, await refused(path)]).toEqual([path, false]);
+    levels('viewer');
+    for (const path of [...publishing, send])
+      expect([path, await refused(path)]).toEqual([path, true]);
   });
 
   it('keeps unexposed routes and a disabled bridge at 401', async () => {
@@ -698,6 +732,7 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
       id: own,
       title: 'Post',
       createdById: null,
+      createdByClient: false,
       canDelete: false,
       nested: { ok: 1 },
     });

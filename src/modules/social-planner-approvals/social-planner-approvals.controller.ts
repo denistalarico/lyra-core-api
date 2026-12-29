@@ -13,6 +13,11 @@ import { RequestContextData } from '../../common/context/request-context.decorat
 import type { RequestContext } from '../../common/context/request-context.interface';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import {
+  ClientAreaExposed,
+  OptionalClientAreaContext,
+} from '../client-area/client-area.decorators';
+import type { ClientAreaContext } from '../client-area/client-area.types';
+import {
   PermissionsGuard,
   RequirePermission,
   RequireProductEntitlement,
@@ -29,8 +34,8 @@ const CAMPAIGN_VIEW = 'social.campaigns.campaign.view.client';
 const CAMPAIGN_UPDATE = 'social.campaigns.campaign.update.manager';
 
 /**
- * AR3 — sending to approval from the Planner. Agency only: none of these
- * routes is `@ClientAreaExposed`, so a client can never send.
+ * AR3 — sending to approval from the Planner. F5: the Client Area reaches only
+ * the state and the send of one piece; tables and batches stay the agency's.
  */
 @Controller('social/planner')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -91,16 +96,24 @@ export class SocialPlannerApprovalsController {
     );
   }
 
+  @ClientAreaExposed('social_planner')
   @Get('content/:contentId/approval-state')
   @RequirePermission(PLANNER_VIEW)
   contentState(
     @RequestContextData() ctx: RequestContext,
     @Param('contentId', ParseUUIDPipe) contentId: string,
+    @OptionalClientAreaContext() client?: ClientAreaContext,
   ) {
-    return this.service.contentState(ctx, contentId);
+    return client
+      ? this.service.clientContentState(ctx, client, contentId)
+      : this.service.contentState(ctx, contentId);
   }
 
-  /** The Studio key is added in the service when a creative goes along. */
+  /**
+   * The Studio key is added in the service when a creative goes along. From
+   * the Client Area the mode is always `auto`.
+   */
+  @ClientAreaExposed('social_planner')
   @Post('content/:contentId/send-for-approval')
   @HttpCode(HttpStatus.OK)
   @RequirePermission(PLANNER_UPDATE)
@@ -108,7 +121,10 @@ export class SocialPlannerApprovalsController {
     @RequestContextData() ctx: RequestContext,
     @Param('contentId', ParseUUIDPipe) contentId: string,
     @Body() dto: SendContentForApprovalDto,
+    @OptionalClientAreaContext() client?: ClientAreaContext,
   ) {
-    return this.service.sendContent(ctx, contentId, dto.mode ?? 'auto');
+    return client
+      ? this.service.sendContentAsClient(ctx, client, contentId)
+      : this.service.sendContent(ctx, contentId, dto.mode ?? 'auto');
   }
 }

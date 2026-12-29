@@ -11,6 +11,7 @@ import {
 } from '../client-area/client-area-permissions.catalog';
 import { ClientAreaMemberModuleAccessEntity } from '../client-area/entities/client-area-member-module-access.entity';
 import { ClientAreaMembershipEntity } from '../client-area/entities/client-area-membership.entity';
+import { contentItemOfRequest, isClientMade } from './client-content';
 import {
   SocialApprovalStageDecisionEntity,
   type SocialApprovalRequestEntity,
@@ -103,12 +104,13 @@ export class SocialApprovalAuthorityService {
 
   /**
    * Active memberships of the company that hold the decide permission. With
-   * `membershipIds` omitted, only the company Owner is considered (D-08).
+   * `membershipIds` omitted, only the company Owner is considered (D-08);
+   * `'all'` considers every one of them (F5, pieces the client made).
    */
   async eligibleClientApprovers(
     manager: EntityManager,
     scope: CompanyAwareScope,
-    membershipIds?: readonly string[],
+    membershipIds?: readonly string[] | 'all',
   ): Promise<ClientAreaMembershipEntity[]> {
     if (!scope.agencyClientId || !scope.companyContextId) return [];
     const memberships = await manager
@@ -120,9 +122,11 @@ export class SocialApprovalAuthorityService {
           agencyClientId: scope.agencyClientId,
           companyContextId: scope.companyContextId,
           status: 'active',
-          ...(membershipIds
-            ? { id: In([...membershipIds]) }
-            : { role: 'client_owner' as const }),
+          ...(membershipIds === 'all'
+            ? {}
+            : membershipIds
+              ? { id: In([...membershipIds]) }
+              : { role: 'client_owner' as const }),
         },
       });
     const others = memberships.filter((item) => item.role !== 'client_owner');
@@ -168,7 +172,9 @@ export class SocialApprovalAuthorityService {
   /**
    * The approvers of one request. A Member never approves their own piece
    * (F2, §1.1); Owner and Approvals Manager may. When that leaves nobody, the
-   * company Owner decides: it must not turn into "no client stage".
+   * company Owner decides: it must not turn into "no client stage". F5: with no
+   * designated list, a piece the client made goes to everyone of the company who
+   * may decide (Owner, Approvals Manager, Aprovador).
    */
   async approversFor(
     manager: EntityManager,
@@ -179,7 +185,10 @@ export class SocialApprovalAuthorityService {
   ): Promise<ClientAreaMembershipEntity[]> {
     const approvers = membershipIds
       ? await this.eligibleClientApprovers(manager, scope, membershipIds)
-      : await this.designated(manager, scope, settings);
+      : !settings.clientApproverMembershipIds.length &&
+          (await this.isClientPiece(manager, scope, request))
+        ? await this.eligibleClientApprovers(manager, scope, 'all')
+        : await this.designated(manager, scope, settings);
     const members = approvers.filter((item) => item.role !== 'client_owner');
     if (!members.length) return approvers;
     const authors = new Set(
@@ -209,6 +218,18 @@ export class SocialApprovalAuthorityService {
     return others.length
       ? others
       : this.eligibleClientApprovers(manager, scope);
+  }
+
+  private async isClientPiece(
+    manager: EntityManager,
+    scope: CompanyAwareScope,
+    request: SocialApprovalRequestEntity,
+  ): Promise<boolean> {
+    const item = await contentItemOfRequest(manager, {
+      tenantId: scope.tenantId,
+      stepId: request.stepId,
+    });
+    return Boolean(item) && isClientMade(manager, scope, item!.id);
   }
 
   /**

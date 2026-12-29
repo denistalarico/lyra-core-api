@@ -15,6 +15,7 @@ import {
   type CompanyAwareScope,
 } from '../../common/context/company-aware-scope';
 import type { RequestContext } from '../../common/context/request-context.interface';
+import type { ClientAreaContext } from '../client-area/client-area.types';
 import { PlatformPermissionService } from '../permissions';
 import { CREATIVE_PRODUCTION_PERMISSIONS } from '../social-creative-studio/creative-production.permissions';
 import {
@@ -29,6 +30,11 @@ import {
   tableWarnings,
   type ApprovalTableSource,
 } from '../social-approvals/approval-content-snapshots';
+import {
+  approvedContentOf,
+  isClientMade,
+  isCurrentContentApproved,
+} from '../social-approvals/client-content';
 import { approvalScopeWhere } from '../social-approvals/approval-scope';
 import { SocialApprovalTransitionRegistry } from '../social-approvals/approval-transition.port';
 import {
@@ -57,6 +63,7 @@ import {
   SocialPlanEntity,
 } from '../social-planner/entities';
 import { SocialContentProductionStatusService } from '../social-planner/services/social-content-production-status.service';
+import { SocialPlannerService } from '../social-planner/services/social-planner.service';
 import type {
   ContentApprovalMode,
   ContentApprovalRequestMode,
@@ -120,6 +127,8 @@ type ContentFacts = {
   copy: StepFacts;
   creative: StepFacts;
   media: string[];
+  /** F5: created by someone of the company (§1.1). */
+  clientMade: boolean;
   /** Media of the last direct-upload creative sent, to tell a real change. */
   sentMedia: string[] | null;
   copyApproved: boolean;
@@ -171,6 +180,7 @@ export class SocialPlannerApprovalsService implements OnModuleInit {
     private readonly readiness: CreativeProductionReadinessService,
     private readonly transitions: SocialApprovalTransitionRegistry,
     private readonly permissions: PlatformPermissionService,
+    private readonly planner: SocialPlannerService,
   ) {}
 
   onModuleInit(): void {
@@ -570,6 +580,7 @@ export class SocialPlannerApprovalsService implements OnModuleInit {
       destinationMediaIds(manager, [item.id]),
     ]);
     const media = mediaByItem.get(item.id) ?? [];
+    const clientMade = await isClientMade(manager, scope, item.id);
     const usableSelection =
       snapshot.selection && !snapshot.selection.unavailableReason;
     const sent =
@@ -587,6 +598,7 @@ export class SocialPlannerApprovalsService implements OnModuleInit {
       copy,
       creative,
       media,
+      clientMade,
       sentMedia: Array.isArray(sentItems)
         ? sentItems.map((entry) =>
             String((entry as { mediaAssetId?: unknown }).mediaAssetId),
@@ -601,8 +613,10 @@ export class SocialPlannerApprovalsService implements OnModuleInit {
         : !snapshot.selection && media.length
           ? 'media_set'
           : null,
+      // F5: a standalone calendar piece is all a Member can create, so the
+      // company's own ones go to approval; the agency's stay out of it.
       unavailable:
-        item.calendarOnly ||
+        (item.calendarOnly && !clientMade) ||
         Boolean(item.archivedAt) ||
         item.planningStatus === 'cancelled' ||
         item.planningStatus === 'posted',
@@ -811,6 +825,8 @@ export class SocialPlannerApprovalsService implements OnModuleInit {
     contentId: string,
     requested: ContentApprovalRequestMode,
     batchId: string | null = null,
+    /** F5: the Client Area route proved its own authorization. */
+    asClient = false,
   ) {
     const scope = resolveCompanyAwareScope(ctx);
     const actor = this.actor(ctx);
@@ -834,7 +850,7 @@ export class SocialPlannerApprovalsService implements OnModuleInit {
         );
       mode = plan.mode;
     } else mode = requested;
-    if (mode === 'creative' || mode === 'together')
+    if (!asClient && (mode === 'creative' || mode === 'together'))
       await this.permissions.assertCan(
         {
           tenantId: ctx.tenantId,
@@ -914,6 +930,116 @@ export class SocialPlannerApprovalsService implements OnModuleInit {
       copy,
       creative,
       state: await this.contentState(ctx, contentId),
+    };
+  }
+
+  /**
+   * F5 — what the Client Area sees of one piece. Agency pieces show only what
+   * was already sent to the client; the plan table is the agency's.
+   */
+  async clientContentState(
+    ctx: RequestContext,
+    client: ClientAreaContext,
+    contentId: string,
+  ) {
+    const scope = resolveCompanyAwareScope(ctx);
+    const state = await this.contentState(ctx, contentId);
+    const manager = this.dataSource.manager;
+    const item = await manager
+      .getRepository(SocialContentItemEntity)
+      .findOneByOrFail({ id: contentId, tenantId: scope.tenantId });
+    const createdByClient = await isClientMade(manager, scope, item.id);
+    const approved = await approvedContentOf(manager, item);
+    const publishable = await isCurrentContentApproved(manager, item);
+    const visible = async (step: {
+      approvalId: string | null;
+      status: string | null;
+      isStale: boolean;
+    }) => {
+      const shown =
+        createdByClient ||
+        (step.approvalId !== null &&
+          (await manager.getRepository(SocialApprovalRequestEntity).exists({
+            where: { id: step.approvalId, sentToClientAt: Not(IsNull()) },
+          })));
+      return shown
+        ? {
+            approvalId: step.approvalId,
+            status: step.status,
+            isStale: step.isStale,
+          }
+        : { approvalId: null, status: null, isStale: false };
+    };
+    const enabled = client.modules.approvals === true;
+    const changedSinceApproval =
+      approved.approved && !publishable && Boolean(item.currentRevisionId);
+    return {
+      contentId: item.id,
+      createdByClient,
+      finishedAt: state.finishedAt,
+      copy: await visible(state.copy),
+      creative: await visible(state.creative),
+      next: createdByClient ? state.next : null,
+      canSend:
+        createdByClient &&
+        enabled &&
+        (state.next.mode !== null || changedSinceApproval),
+      blocker: !createdByClient
+        ? ('agency_content' as const)
+        : !enabled
+          ? ('approvals_unavailable' as const)
+          : changedSinceApproval
+            ? null
+            : state.next.blocker,
+      /** Approved and unchanged: a Publicador may schedule it. */
+      publishable,
+    };
+  }
+
+  /**
+   * F5 — the company sends its own piece. No Agency permission is asked here:
+   * the bridge already proved the module level and the company of the piece.
+   */
+  async sendContentAsClient(
+    ctx: RequestContext,
+    client: ClientAreaContext,
+    contentId: string,
+  ) {
+    const scope = resolveCompanyAwareScope(ctx);
+    if (client.modules.approvals !== true)
+      throw conflict(
+        'approval_client_module_unavailable',
+        'As aprovações não estão disponíveis para a sua empresa.',
+      );
+    const manager = this.dataSource.manager;
+    if (!(await isClientMade(manager, scope, contentId)))
+      throw conflict(
+        'approval_client_agency_content',
+        'Só peças criadas pela sua empresa são enviadas por aqui.',
+      );
+    await this.sync.refreshStaleness(scope, [
+      {
+        clientId: scope.agencyClientId,
+        companyContextId: scope.companyContextId,
+      },
+    ]);
+    const facts = await this.contentFacts(scope, contentId);
+    this.assertSendable(facts);
+    // Approved but changed since (a channel, a caption of one network): the
+    // text parts alone would find nothing new, so a new revision carries the
+    // whole piece through approval again.
+    if (
+      facts.item.currentRevisionId &&
+      !this.sendPlan(facts).mode &&
+      (await approvedContentOf(manager, facts.item)).approved &&
+      !(await isCurrentContentApproved(manager, facts.item))
+    )
+      await this.planner.createRevision(scope, contentId, ctx.userId!, {});
+    const sent = await this.sendContent(ctx, contentId, 'auto', null, true);
+    return {
+      changed: sent.changed,
+      mode: sent.mode,
+      state: await this.clientContentState(ctx, client, contentId),
     };
   }
 

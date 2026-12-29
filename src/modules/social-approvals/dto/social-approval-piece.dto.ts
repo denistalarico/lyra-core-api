@@ -150,6 +150,7 @@ export class FinishSocialApprovalPieceDto {
 
 export class UpdateSocialApprovalSettingsDto {
   @IsOptional() @IsBoolean() internalApprovalEnabled?: boolean;
+  @IsOptional() @IsBoolean() agencyReviewsClientContent?: boolean;
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(50)

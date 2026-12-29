@@ -337,6 +337,7 @@ import { RelaxContactListNameUniqueness1807200000000 } from './migrations/180720
 import { ScopeContactSourcesByClient1807300000000 } from './migrations/1807300000000-scope-contact-sources-by-client';
 import { BackfillLeadFlowAppointmentsAddon1807400000000 } from './migrations/1807400000000-backfill-leadflow-appointments-addon';
 import { AddClientAreaResponsibilities1807500000000 } from './migrations/1807500000000-add-client-area-responsibilities';
+import { AddClientApprovalSending1807600000000 } from './migrations/1807600000000-add-client-approval-sending';
 import { CreateSocialTrendSnapshots1803600000000 } from './migrations/1803600000000-create-social-trend-snapshots';
 import { AddSocialApprovalCardCustomization1803300000000 } from './migrations/1803300000000-add-social-approval-card-customization';
 import { CreateSocialAnalyticsDashboards1794600000000 } from './migrations/1794600000000-create-social-analytics-dashboards';
@@ -704,5 +705,6 @@ export const AgencyDataSource = new DataSource({
     ScopeContactSourcesByClient1807300000000,
     BackfillLeadFlowAppointmentsAddon1807400000000,
     AddClientAreaResponsibilities1807500000000,
+    AddClientApprovalSending1807600000000,
   ],
 });

@@ -604,6 +604,19 @@ export class SocialApprovalNotificationPublisher {
       : undefined;
     if (!agencyOn && !clientAudience) return;
     const batched = this.isBatched(type, approval);
+    // F5: a client who sent a piece is not part of the agency audience.
+    const fromClient = agencyOn && (await this.isFromClient(approval));
+    const recipients = !agencyOn
+      ? []
+      : fromClient
+        ? await this.agencyApprovers(approval, settings)
+        : [
+            {
+              userId: approval.requestedByUserId,
+              interestReason: NotificationInterestReason.REQUESTER,
+            },
+          ];
+    const clientSend = fromClient && type === 'awaiting_client';
     try {
       await this.notifications.process({
         // Shared with the conversation card's dedupe key (§9), so one event
@@ -621,14 +634,7 @@ export class SocialApprovalNotificationPublisher {
         resourceType: 'social_approval_request',
         resourceId: approval.id,
         occurredAt: occurredAt.toISOString(),
-        recipients: agencyOn
-          ? [
-              {
-                userId: approval.requestedByUserId,
-                interestReason: NotificationInterestReason.REQUESTER,
-              },
-            ]
-          : [],
+        recipients,
         /**
          * NTF-C1 §27 — the second audience of the same event, on the same
          * notification. The core resolves who that is; this only says which
@@ -638,10 +644,14 @@ export class SocialApprovalNotificationPublisher {
         payload: {
           title: batched
             ? 'Lote aguardando cliente'
-            : this.titleFor(type, approval),
+            : clientSend
+              ? 'Cliente enviou uma peça para aprovação'
+              : this.titleFor(type, approval),
           body: batched
             ? 'Um lote de peças foi enviado para aprovação do cliente.'
-            : this.bodyFor(type, approval),
+            : clientSend
+              ? `${approval.title} (${approval.subjectVersionLabel}): criada pelo cliente, aguarda o aprovador da empresa.`
+              : this.bodyFor(type, approval),
           actionUrl: batched
             ? '/social/approvals'
             : `/social/approvals?approvalId=${encodeURIComponent(approval.id)}`,
@@ -658,6 +668,56 @@ export class SocialApprovalNotificationPublisher {
         `Failed to publish social.approval.${type} for ${approval.id}`,
         error instanceof Error ? error.stack : String(error),
       );
+    }
+  }
+
+  /** Never throws: unknown means the usual requester notification. */
+  private async isFromClient(
+    approval: SocialApprovalRequestEntity,
+  ): Promise<boolean> {
+    if (!this.agencyDb || !approval.companyContextId) return false;
+    try {
+      const rows = await this.agencyDb.query<unknown[]>(
+        `SELECT 1 FROM client_area_memberships
+          WHERE tenant_id = $1 AND company_context_id = $2 AND user_id = $3
+          LIMIT 1`,
+        [
+          approval.tenantId,
+          approval.companyContextId,
+          approval.requestedByUserId,
+        ],
+      );
+      return rows.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The agency side of a piece the client sent: its internal approvers. */
+  private async agencyApprovers(
+    approval: SocialApprovalRequestEntity,
+    settings: EffectiveSocialApprovalSettings | null,
+  ) {
+    if (!this.settings) return [];
+    try {
+      const userIds = await this.settings.internalApproverRecipients(
+        {
+          tenantId: approval.tenantId,
+          workspaceId: approval.workspaceId,
+        } as CompanyAwareScope,
+        { internalApproverUserIds: settings?.internalApproverUserIds ?? [] },
+      );
+      return userIds.map((userId) => ({
+        userId,
+        interestReason: NotificationInterestReason.APPROVER,
+      }));
+    } catch (error) {
+      this.logger.warn(
+        `Failed to resolve agency approvers for ${approval.id}: ${
+          error instanceof Error ? error.message : 'unknown_error'
+        }`,
+      );
+      return [];
     }
   }
 

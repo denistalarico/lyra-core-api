@@ -28,6 +28,11 @@ import {
   approvalScopeKind,
   internalApprovalIsFinal,
 } from './approval-stage.policy';
+import {
+  contentItemOfRequest,
+  isClientMade,
+  reviewedContentOf,
+} from './client-content';
 import { ApprovalSubjectResolver } from './subjects/approval-subject-resolver';
 import type { ResolvedApprovalSubject } from './subjects/approval-subject-resolver';
 import { SocialApprovalAuthorityService } from './social-approval-authority.service';
@@ -528,8 +533,16 @@ export class SocialApprovalsService {
       surface,
     );
     const step = await this.pieces.resolveStep(manager, scope, subject);
+    // The edit already landed on the content item: this is what is reviewed now.
+    const content = await contentItemOfRequest(manager, {
+      tenantId: scope.tenantId,
+      stepId: step.id,
+    });
     const saved = await requests.save(
       requests.create({
+        reviewedContent: content
+          ? await reviewedContentOf(manager, content)
+          : null,
         tenantId: scope.tenantId,
         workspaceId: scope.workspaceId,
         agencyClientId: scope.agencyClientId,
@@ -797,11 +810,20 @@ export class SocialApprovalsService {
     // land on the batch's card and notification, and nobody would hear of it.
     if (item.status === 'changes_requested' && !batchId) item.batchId = null;
     const settings = await this.settings.get(scope, manager);
+    const content = await contentItemOfRequest(manager, item);
+    if (content)
+      item.reviewedContent = await reviewedContentOf(manager, content);
+    // F5 (D5/D6): a piece the client made goes straight to the client, unless
+    // the agency asked to review it first; its own internal switch is moot.
+    const clientMade =
+      content !== null && (await isClientMade(manager, scope, content.id));
+    const direct = clientMade
+      ? !settings.agencyReviewsClientContent
+      : !settings.internalApprovalEnabled;
     // Internal stage off but nobody on the client side to decide: the piece
     // goes through the internal stage, whose approval is then final.
     const clientStage =
-      approvalScopeKind(scope) === 'managed_client' &&
-      !settings.internalApprovalEnabled
+      approvalScopeKind(scope) === 'managed_client' && direct
         ? await this.authority.clientStage(manager, scope, settings, item)
         : null;
     const skipInternal = Boolean(clientStage);

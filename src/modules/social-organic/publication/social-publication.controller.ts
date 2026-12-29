@@ -1,4 +1,8 @@
-import { ClientAreaExposed } from '../../client-area/client-area.decorators';
+import {
+  ClientAreaExposed,
+  OptionalClientAreaContext,
+} from '../../client-area/client-area.decorators';
+import type { ClientAreaContext } from '../../client-area/client-area.types';
 import {
   Body,
   Controller,
@@ -174,11 +178,13 @@ export class SocialPublicationController {
   async create(
     @RequestContextData() ctx: RequestContext,
     @Body() dto: CreateSocialPublicationDto,
+    @OptionalClientAreaContext() client?: ClientAreaContext,
   ) {
     const publication = await this.publicationService.create(
       this.requireScope(ctx),
       ctx.userId ?? null,
       dto,
+      this.approvedOnly(client),
     );
 
     return toSocialPublicationView(publication);
@@ -190,10 +196,12 @@ export class SocialPublicationController {
   async publishNow(
     @RequestContextData() ctx: RequestContext,
     @Param('publicationId', ParseUUIDPipe) publicationId: string,
+    @OptionalClientAreaContext() client?: ClientAreaContext,
   ) {
     const publication = await this.publicationService.publishNow(
       this.requireScope(ctx),
       publicationId,
+      this.approvedOnly(client),
     );
 
     return toSocialPublicationView(publication);
@@ -220,11 +228,13 @@ export class SocialPublicationController {
     @RequestContextData() ctx: RequestContext,
     @Param('publicationId', ParseUUIDPipe) publicationId: string,
     @Body() dto: RescheduleSocialPublicationDto,
+    @OptionalClientAreaContext() client?: ClientAreaContext,
   ) {
     const publication = await this.publicationService.reschedule(
       this.requireScope(ctx),
       publicationId,
       new Date(dto.scheduledAt),
+      this.approvedOnly(client),
     );
 
     return toSocialPublicationView(publication);
@@ -236,11 +246,14 @@ export class SocialPublicationController {
   async cancel(
     @RequestContextData() ctx: RequestContext,
     @Param('publicationId', ParseUUIDPipe) publicationId: string,
+    @OptionalClientAreaContext() client?: ClientAreaContext,
   ) {
     const publication = await this.publicationService.cancel(
       this.requireScope(ctx),
       ctx.userId ?? null,
       publicationId,
+      undefined,
+      this.approvedOnly(client),
     );
 
     return toSocialPublicationView(publication);
@@ -252,11 +265,14 @@ export class SocialPublicationController {
   async retry(
     @RequestContextData() ctx: RequestContext,
     @Param('publicationId', ParseUUIDPipe) publicationId: string,
+    @OptionalClientAreaContext() client?: ClientAreaContext,
   ) {
     const publication = await this.publicationService.retry(
       this.requireScope(ctx),
       ctx.userId ?? null,
       publicationId,
+      undefined,
+      this.approvedOnly(client),
     );
 
     return toSocialPublicationView(publication);
@@ -277,6 +293,13 @@ export class SocialPublicationController {
     await this.publicationService.deleteFailed(
       this.requireScope(ctx),
       publicationId,
+    );
+  }
+
+  /** F5: below Planner Manager, the Client Area publishes approved content. */
+  private approvedOnly(client?: ClientAreaContext) {
+    return Boolean(
+      client && client.memberAccess?.social_planner?.level !== 'manager',
     );
   }
 

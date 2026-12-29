@@ -1,3 +1,4 @@
+import { AddClientApprovalSending1807600000000 } from '../../database/migrations/1807600000000-add-client-approval-sending';
 import { AddSocialApprovalCommentRichContent1803500000000 } from '../../database/migrations/1803500000000-add-social-approval-comment-rich-content';
 import { CreateSocialApprovalBoardPreferences1803200000000 } from '../../database/migrations/1803200000000-create-social-approval-board-preferences';
 import { AddSocialApprovalPieceLifecycle1805800000000 } from '../../database/migrations/1805800000000-add-social-approval-piece-lifecycle';
@@ -52,6 +53,7 @@ import {
   SocialDestinationCreativeEntity,
   SocialPlanEntity,
 } from '../social-planner/entities';
+import { SocialPublicationService } from '../social-organic/publication/social-publication.service';
 import { SocialContentProductionStatusService } from '../social-planner/services/social-content-production-status.service';
 import { SocialPlannerService } from '../social-planner/services/social-planner.service';
 import { SocialPlannerApprovalsService } from './social-planner-approvals.service';
@@ -172,6 +174,7 @@ run('AR3 Planner send and client text edit (real PostgreSQL)', () => {
     await new AddSocialApprovalCommentRichContent1803500000000().up(runner);
     await new CreateSocialApprovalBoardPreferences1803200000000().up(runner);
     await new AddSocialApprovalPieceLifecycle1805800000000().up(runner);
+    await new AddClientApprovalSending1807600000000().up(runner);
     await runner.release();
     await bootstrap.destroy();
 
@@ -263,6 +266,7 @@ run('AR3 Planner send and client text edit (real PostgreSQL)', () => {
       readiness as never,
       transitions,
       { assertCan: jest.fn() } as never,
+      planner,
     );
     service.onModuleInit();
     textEdit = new ClientApprovalTextEditService(
@@ -1187,6 +1191,266 @@ run('AR3 Planner send and client text edit (real PostgreSQL)', () => {
       expect(current.status).toBe('approved');
       expect(current.resolution).toBe('internal_final');
       expect(current.sentToClientAt).toBeNull();
+    });
+  });
+
+  describe('F5: the company sends, approves and schedules its own piece', () => {
+    const clientB = randomUUID();
+    const companyB = randomUUID();
+    const scopeB: CompanyAwareScope = {
+      tenantId,
+      workspaceId,
+      agencyClientId: clientB,
+      companyContextId: companyB,
+    };
+    const boss = randomUUID();
+    const author = randomUUID();
+    const approver = randomUUID();
+    const client = { modules: { approvals: true } } as never;
+    const as = (userId: string) => ({ ...ctx(scopeB), userId });
+    const user = (userId: string) => ({ type: 'user' as const, userId });
+    let publications: SocialPublicationService;
+
+    beforeAll(async () => {
+      await db.query(
+        `INSERT INTO agency_client_company_contexts VALUES ($1,$2,$3,$4)`,
+        [companyB, tenantId, workspaceId, clientB],
+      );
+      for (const [userId, role, aprovador] of [
+        [boss, 'client_owner', false],
+        // Also an Aprovador: still never decides what they made.
+        [author, 'client_member', true],
+        [approver, 'client_member', true],
+      ] as const) {
+        const row = await db.getRepository(ClientAreaMembershipEntity).save({
+          tenantId,
+          workspaceId,
+          agencyClientId: clientB,
+          companyContextId: companyB,
+          userId,
+          role,
+          aprovador,
+          status: 'active',
+          grantedByUserId: null,
+          grantedAt: new Date(),
+          revokedByUserId: null,
+          revokedAt: null,
+        });
+        if (role === 'client_member')
+          await db.getRepository(ClientAreaMemberModuleAccessEntity).save({
+            membershipId: row.id,
+            tenantId,
+            workspaceId,
+            moduleKey: 'approvals',
+            level: 'viewer',
+            grantedByUserId: ownerUser,
+            grantedBySurface: 'agency',
+          } as never);
+      }
+      // Only the lookups and the F5 check are real; no row is written.
+      publications = new SocialPublicationService(
+        {
+          manager: db.manager,
+          find: async () => [],
+          create: (value: object) => value,
+        } as never,
+        db.getRepository(SocialContentItemEntity),
+        db.getRepository(SocialContentDestinationEntity),
+        {
+          findOne: async () => ({
+            id: randomUUID(),
+            provider: 'meta',
+            assetType: 'instagram_account',
+            connectionId: randomUUID(),
+            externalAssetId: 'x',
+            status: 'active',
+            isPublishEnabled: true,
+          }),
+        } as never,
+        {} as never,
+        {} as never,
+      );
+      Object.assign(publications, {
+        validateMediaAssetOrThrow: async () => undefined,
+        saveWithMedia: async (row: unknown) => row,
+      });
+    });
+
+    async function madeByClient() {
+      const planId = (await plan(scopeB)).id;
+      const row = await item(planId, scopeB, { createdById: author });
+      await planner.createRevision(scopeB, row.id, author, {
+        copy: 'texto do cliente',
+      });
+      return row.id;
+    }
+
+    const schedule = async (itemId: string, media: string[]) => {
+      const destination = await db
+        .getRepository(SocialContentDestinationEntity)
+        .findOneByOrFail({ contentItemId: itemId });
+      return publications.create(
+        scopeB,
+        author,
+        {
+          contentItemId: itemId,
+          destinationId: destination.id,
+          assetId: randomUUID(),
+          mediaAssetIds: media,
+        },
+        true,
+      );
+    };
+
+    it('create → send → changes → resend → approve → schedule', async () => {
+      const itemId = await madeByClient();
+      const media = await uploadDirect(itemId, 'feed', scopeB);
+
+      await expect(schedule(itemId, [media])).rejects.toEqual(
+        code('publication_content_not_approved'),
+      );
+
+      const sent = await service.sendContentAsClient(
+        as(author),
+        client,
+        itemId,
+      );
+      // D6 off: straight to the company's approver.
+      expect(sent.state.copy.status).toBe('awaiting_client');
+      expect(sent.state.creative.status).toBe('awaiting_client');
+      expect(sent.state.createdByClient).toBe(true);
+      expect(sent.state.publishable).toBe(false);
+
+      await expect(
+        approvals.clientApprove(
+          scopeB,
+          sent.state.copy.approvalId!,
+          user(author),
+        ),
+      ).rejects.toBeDefined();
+      await approvals.clientRequestChanges(
+        scopeB,
+        sent.state.copy.approvalId!,
+        user(approver),
+        'ajustar',
+      );
+      await approvals.clientApprove(
+        scopeB,
+        sent.state.creative.approvalId!,
+        user(approver),
+      );
+
+      await planner.createRevision(scopeB, itemId, author, {
+        copy: 'texto ajustado',
+      });
+      const resent = await service.sendContentAsClient(
+        as(author),
+        client,
+        itemId,
+      );
+      expect(resent.state.copy.status).toBe('awaiting_client');
+      await approvals.clientApprove(
+        scopeB,
+        resent.state.copy.approvalId!,
+        user(approver),
+      );
+      const state = await service.clientContentState(
+        as(author),
+        client,
+        itemId,
+      );
+      expect(state.publishable).toBe(true);
+      expect(state.canSend).toBe(false);
+
+      await expect(schedule(itemId, [media])).resolves.toMatchObject({
+        status: 'scheduled',
+      });
+      // A file the approver never saw.
+      await expect(schedule(itemId, [randomUUID()])).rejects.toEqual(
+        code('publication_content_not_approved'),
+      );
+    });
+
+    it('a change after approval blocks scheduling until approved again', async () => {
+      const itemId = await madeByClient();
+      const media = await uploadDirect(itemId, 'feed', scopeB);
+      const sent = await service.sendContentAsClient(
+        as(author),
+        client,
+        itemId,
+      );
+      for (const step of [sent.state.copy, sent.state.creative])
+        await approvals.clientApprove(scopeB, step.approvalId!, user(boss));
+      await db
+        .getRepository(SocialContentDestinationEntity)
+        .update(
+          { contentItemId: itemId },
+          { options: { caption: 'outra legenda' } },
+        );
+
+      await expect(schedule(itemId, [media])).rejects.toEqual(
+        code('publication_content_not_approved'),
+      );
+      const state = await service.clientContentState(
+        as(author),
+        client,
+        itemId,
+      );
+      expect(state).toMatchObject({ publishable: false, canSend: true });
+      const again = await service.sendContentAsClient(
+        as(author),
+        client,
+        itemId,
+      );
+      expect(again.changed).toBe(true);
+      expect(again.state.copy.status).toBe('awaiting_client');
+    });
+
+    it('D6: with "Agência revisa antes" it goes internal first', async () => {
+      await settings.update(scopeB, ownerUser, {
+        agencyReviewsClientContent: true,
+      } as never);
+      const itemId = await madeByClient();
+
+      const sent = await service.sendContentAsClient(
+        as(author),
+        client,
+        itemId,
+      );
+
+      expect(sent.state.copy.status).toBe('awaiting_internal_review');
+      await internalApprove(sent.state.copy.approvalId!, scopeB);
+      expect((await request(sent.state.copy.approvalId!)).status).toBe(
+        'awaiting_client',
+      );
+    });
+
+    it('refuses agency pieces, other companies and a disabled module', async () => {
+      const planId = (await plan(scopeB)).id;
+      const agency = await item(planId, scopeB, { createdById: ownerUser });
+      await planner.createRevision(scopeB, agency.id, ownerUser, {
+        copy: 'da agência',
+      });
+      await expect(
+        service.sendContentAsClient(as(author), client, agency.id),
+      ).rejects.toEqual(code('approval_client_agency_content'));
+
+      // The other company's approved-content screen never reaches this one.
+      const other = await withCopy();
+      await expect(
+        service.clientContentState(as(author), client, other.itemId),
+      ).rejects.toBeDefined();
+      await expect(
+        service.sendContentAsClient(as(author), client, other.itemId),
+      ).rejects.toEqual(code('approval_client_agency_content'));
+
+      await expect(
+        service.sendContentAsClient(
+          as(author),
+          { modules: {} } as never,
+          await madeByClient(),
+        ),
+      ).rejects.toEqual(code('approval_client_module_unavailable'));
     });
   });
 });

@@ -3,7 +3,10 @@ import { clientAreaUiPermissions } from '../client-area-agency-permission-projec
 import { randomBytes } from 'node:crypto';
 import { resolve4, resolve6 } from 'node:dns/promises';
 import { ClientAreaMemberAccessService } from './client-area-member-access.service';
-import { permissionsForMemberAccess } from '../client-area-permissions.catalog';
+import {
+  memberResponsibilities,
+  permissionsForMemberAccess,
+} from '../client-area-permissions.catalog';
 import { Optional } from '@nestjs/common';
 import { ClientAreaConsentService } from './client-area-consent.service';
 import {
@@ -883,7 +886,14 @@ export class ClientAreaManagementService {
         memberAccess: access,
         uiPermissions: access
           ? [
-              ...new Set([...permissions, ...clientAreaUiPermissions(access)]),
+              ...new Set([
+                ...permissions,
+                ...clientAreaUiPermissions(
+                  access,
+                  undefined,
+                  memberResponsibilities(membership.role, membership),
+                ),
+              ]),
             ].sort()
           : [...permissions].sort(),
         consent: this.consents

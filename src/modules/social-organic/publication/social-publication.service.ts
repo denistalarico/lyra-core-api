@@ -15,6 +15,12 @@ import {
 } from 'typeorm';
 import { MediaAssetResolverService } from '../../../common/media-assets';
 import { checkMediaAssetCapability } from '../media/media-capability-check';
+import {
+  approvedContentOf,
+  destinationKey,
+  stableJson,
+  wasEverApproved,
+} from '../../social-approvals/client-content';
 import { SocialContentDestinationEntity } from '../../social-planner/entities/social-content-destination.entity';
 import { SocialContentItemEntity } from '../../social-planner/entities/social-content-item.entity';
 import { SocialOrganicAssetEntity } from '../entities/social-organic-asset.entity';
@@ -41,6 +47,15 @@ export interface SocialPublicationScope {
 }
 
 const DEFAULT_MAX_ATTEMPTS = 5;
+
+const notApproved = () =>
+  new ConflictException({
+    statusCode: 409,
+    error: 'Conflict',
+    code: 'publication_content_not_approved',
+    message:
+      'Só conteúdo aprovado, sem alterações depois da aprovação, pode ser programado ou publicado.',
+  });
 
 /** Everything the publication controller needs to create, schedule, cancel, list and retry. */
 @Injectable()
@@ -147,6 +162,8 @@ export class SocialPublicationService {
     scope: SocialPublicationScope,
     actorUserId: string | null,
     dto: CreateSocialPublicationDto,
+    /** F5: the actor may publish only what was approved. */
+    approvedOnly = false,
   ): Promise<SocialPublicationEntity> {
     const contentItem = await this.requireContentItem(scope, dto.contentItemId);
     const destination = await this.requireDestination(
@@ -251,6 +268,14 @@ export class SocialPublicationService {
       dto.providerOptions,
       asset.provider,
     );
+    // Checked on the very payload that goes out, so nothing can change between.
+    if (approvedOnly)
+      await this.assertApprovedPayload(
+        contentItem,
+        destination,
+        asset.provider,
+        payloadSnapshot,
+      );
     const payloadHash = this.hashPayload(payloadSnapshot);
     const idempotencyKey = randomUUID();
 
@@ -298,8 +323,10 @@ export class SocialPublicationService {
   async publishNow(
     scope: SocialPublicationScope,
     publicationId: string,
+    approvedOnly = false,
   ): Promise<SocialPublicationEntity> {
     const publication = await this.requirePublication(scope, publicationId);
+    if (approvedOnly) await this.assertApprovedPublication(scope, publication);
 
     if (publication.status !== 'scheduled') {
       throw new ConflictException(
@@ -360,8 +387,10 @@ export class SocialPublicationService {
     scope: SocialPublicationScope,
     publicationId: string,
     scheduledAt: Date,
+    approvedOnly = false,
   ): Promise<SocialPublicationEntity> {
     const publication = await this.requirePublication(scope, publicationId);
+    if (approvedOnly) await this.assertApprovedPublication(scope, publication);
 
     if (publication.status !== 'scheduled') {
       throw new ConflictException(
@@ -403,8 +432,19 @@ export class SocialPublicationService {
     actorUserId: string | null,
     publicationId: string,
     manager?: EntityManager,
+    /** Cancelling only stops a post: an approval at any time is enough. */
+    approvedOnly = false,
   ): Promise<SocialPublicationEntity> {
     const publication = await this.requirePublication(scope, publicationId);
+    if (
+      approvedOnly &&
+      !(await wasEverApproved(
+        this.publicationsRepository.manager,
+        scope.tenantId,
+        publication.contentItemId,
+      ))
+    )
+      throw notApproved();
 
     if (!canTransition(publication.status, 'cancelled')) {
       throw new ConflictException(
@@ -433,8 +473,10 @@ export class SocialPublicationService {
     actorUserId: string | null,
     publicationId: string,
     manager?: EntityManager,
+    approvedOnly = false,
   ): Promise<SocialPublicationEntity> {
     const original = await this.requirePublication(scope, publicationId);
+    if (approvedOnly) await this.assertApprovedPublication(scope, original);
 
     if (original.status !== 'failed') {
       throw new ConflictException(
@@ -583,6 +625,81 @@ export class SocialPublicationService {
     if (!capabilityCheck.valid) {
       throw new BadRequestException('media_rejected');
     }
+  }
+
+  /** F5: an existing row goes out only if its frozen payload is approved. */
+  private async assertApprovedPublication(
+    scope: SocialPublicationScope,
+    publication: SocialPublicationEntity,
+  ): Promise<void> {
+    // Created outside the Planner: no destination, so nothing was approved.
+    if (!publication.destinationId) throw notApproved();
+    const contentItem = await this.requireContentItem(
+      scope,
+      publication.contentItemId,
+    );
+    const destination = await this.requireDestination(
+      scope,
+      publication.destinationId,
+      contentItem.id,
+    );
+    await this.assertApprovedPayload(
+      contentItem,
+      destination,
+      publication.provider,
+      publication.payloadSnapshot,
+    );
+  }
+
+  /**
+   * F5 — the payload must be exactly what an approved snapshot would produce,
+   * with no file the reviewer did not see. A carousel goes whole; a Story
+   * goes one approved frame at a time.
+   */
+  private async assertApprovedPayload(
+    contentItem: SocialContentItemEntity,
+    destination: SocialContentDestinationEntity,
+    provider: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    const approval = await approvedContentOf(
+      this.publicationsRepository.manager,
+      contentItem,
+    );
+    if (!approval.approved) throw notApproved();
+    const key = destinationKey(destination);
+    const media = this.extractMediaAssetIds(payload, null);
+    const reviewedMedia = approval.media?.(key) ?? [];
+    const whole = !destination.placement.startsWith('story');
+    if (
+      media.some((id) => !reviewedMedia.includes(id)) ||
+      (reviewedMedia.length > 0 &&
+        (whole ? media.length !== reviewedMedia.length : media.length === 0))
+    )
+      throw notApproved();
+
+    const withoutMedia = (value: Record<string, unknown>) =>
+      stableJson({
+        ...value,
+        mediaAssetId: undefined,
+        mediaAssetIds: undefined,
+      });
+    const matches = approval.reviewed.some((reviewed) => {
+      const approvedDestination = reviewed.destinations[key];
+      if (!approvedDestination) return false;
+      const expected = this.buildPayloadSnapshot(
+        { ...contentItem, ...reviewed },
+        { ...destination, options: approvedDestination.options },
+        media,
+        // TikTok's switches come with the request, not with the content.
+        provider === 'tiktok' || provider === TIKTOK_BUSINESS_PROVIDER
+          ? (payload.providerOptions as CreateSocialPublicationDto['providerOptions'])
+          : undefined,
+        provider,
+      );
+      return withoutMedia(expected) === withoutMedia(payload);
+    });
+    if (!matches) throw notApproved();
   }
 
   private extractPlacement(payloadSnapshot: unknown): string {

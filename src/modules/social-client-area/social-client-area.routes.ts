@@ -29,10 +29,17 @@ import type { ClientAreaModuleKey } from '../client-area/client-area.types';
  * F2: an Operator never writes to a plan or to content inside one (403);
  * standalone calendar pieces stay theirs.
  *
+ * F5 (2026-12-28):
+ * - `sends`: sending a piece for approval is open to every level but Viewer,
+ *   inside a plan or not, whoever in the company made it (§1.1). The service
+ *   refuses pieces the agency made.
+ * - `publisher`: Manager, or an Operator with the Publicador responsibility —
+ *   the latter only for approved content (the publication service proves it).
+ *
  * Deliberately absent (fail-closed): folder deletes/archive, emptying the
  * Studio trash (Planner deletes and Studio asset archive/delete/restore are
  * exposed since F2, 2026-11-24, superseding D-CA10-BE-1), send-for-approval
- * (the client reviews, it does not submit), Production mutations and costs
+ * for whole plan/campaign tables and batches, Production mutations and costs
  * (they call Agency `can()`, RK-3), ad deletion/boost, ad action and monitor
  * policies, boost templates writes, publication external deletion and every
  * Social settings route outside the company Planner settings/cadence.
@@ -84,6 +91,10 @@ export type SocialClientAreaRule = {
   deletes?: boolean;
   /** F2 — attaches media to the piece its asset or generation is linked to. */
   changesPiece?: boolean;
+  /** F5 — the send-for-approval of one piece. */
+  sends?: boolean;
+  /** F5 — Manager, or Operator with the Publicador responsibility. */
+  publisher?: boolean;
 };
 
 const P = '/social/planner';
@@ -216,6 +227,12 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
     batch: { field: 'contentIds', ref: 'content' },
     manager: true,
   }),
+  // F5 — one piece at a time (social-planner-approvals.controller).
+  [`GET ${P}/content/:contentId/approval-state`]: planner({ subject: content }),
+  [`POST ${P}/content/:contentId/send-for-approval`]: planner({
+    subject: content,
+    sends: true,
+  }),
   [`GET ${P}/content/:contentId/revisions`]: planner({ subject: content }),
   [`POST ${P}/content/:contentId/revisions`]: planner({
     subject: content,
@@ -336,7 +353,7 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
   [`DELETE ${P}/destinations/:destinationId/creative`]: planner({
     subject: { ref: 'destination', param: 'destinationId' },
   }),
-  // Publications: §3.3 "agendar publicação" is Manager (keys absent below it).
+  // Publications: Manager, or F5's Publicador (keys absent for anyone else).
   [`GET ${PUB}/capabilities`]: planner(),
   [`GET ${PUB}/targets`]: planner(),
   [`GET ${PUB}`]: planner({ query: { contentItemId: 'content' } }),
@@ -344,7 +361,7 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
     subject: { ref: 'publication', param: 'publicationId' },
   }),
   [`POST ${PUB}`]: planner({
-    manager: true,
+    publisher: true,
     body: {
       contentItemId: 'content',
       destinationId: 'destination',
@@ -355,19 +372,19 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
   }),
   [`POST ${PUB}/:publicationId/publish-now`]: planner({
     subject: { ref: 'publication', param: 'publicationId' },
-    manager: true,
+    publisher: true,
   }),
   [`PATCH ${PUB}/:publicationId/schedule`]: planner({
     subject: { ref: 'publication', param: 'publicationId' },
-    manager: true,
+    publisher: true,
   }),
   [`POST ${PUB}/:publicationId/cancel`]: planner({
     subject: { ref: 'publication', param: 'publicationId' },
-    manager: true,
+    publisher: true,
   }),
   [`POST ${PUB}/:publicationId/retry`]: planner({
     subject: { ref: 'publication', param: 'publicationId' },
-    manager: true,
+    publisher: true,
   }),
   // Publishing media (common/media-assets)
   [`GET ${MEDIA}`]: planner(),

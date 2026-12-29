@@ -247,7 +247,11 @@ export class ClientAreaDirectoryService {
           ...clientAreaSettingsUiPermissions(context),
           ...context.permissions,
           ...(context.memberAccess
-            ? clientAreaUiPermissions(context.memberAccess, context.accountRole)
+            ? clientAreaUiPermissions(
+                context.memberAccess,
+                context.accountRole,
+                context.responsibilities,
+              )
             : []),
         ]),
       ].sort(),

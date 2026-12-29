@@ -53,6 +53,12 @@ export const ClientAreaContextData = createParamDecorator(
   },
 );
 
+/** For routes the Agency and the Client Area share: undefined for the Agency. */
+export const OptionalClientAreaContext = createParamDecorator(
+  (_data: unknown, ctx: ExecutionContext): ClientAreaContext | undefined =>
+    ctx.switchToHttp().getRequest<ClientAreaRequest>().clientAreaContext,
+);
+
 /**
  * PD3 — the agency self-context resolved by `ClientAreaSelfContextGuard`.
  * Separate from `ClientAreaContextData` on purpose: a handler declares which

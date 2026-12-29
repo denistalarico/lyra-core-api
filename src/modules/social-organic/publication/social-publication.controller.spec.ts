@@ -231,6 +231,7 @@ describe('SocialPublicationController', () => {
       },
       agencyCtx.userId,
       dtoWithForeignScope,
+      false,
     );
   });
 
@@ -273,6 +274,8 @@ describe('SocialPublicationController', () => {
       },
       agencyCtx.userId,
       'pub-1',
+      undefined,
+      false,
     );
   });
 
@@ -290,6 +293,8 @@ describe('SocialPublicationController', () => {
       },
       agencyCtx.userId,
       'pub-1',
+      undefined,
+      false,
     );
   });
 
@@ -481,6 +486,7 @@ describe('SocialPublicationController', () => {
         companyContextId: null,
       },
       'pub-1',
+      false,
     );
   });
 });

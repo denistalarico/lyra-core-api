@@ -484,6 +484,8 @@ describe('CA7 production route boundaries and Agency preservation', () => {
        "social-organic/publication/social-publication.controller.ts:reschedule",
        "social-organic/publication/social-publication.controller.ts:retry",
        "social-organic/publication/social-publication.controller.ts:targets",
+       "social-planner-approvals/social-planner-approvals.controller.ts:contentState",
+       "social-planner-approvals/social-planner-approvals.controller.ts:sendContent",
        "social-planner/social-content-reference.controller.ts:link",
        "social-planner/social-content-reference.controller.ts:list",
        "social-planner/social-content-reference.controller.ts:remove",

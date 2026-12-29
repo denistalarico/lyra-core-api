@@ -3,6 +3,7 @@ import type {
   ClientAreaAccountRole,
   ClientAreaModuleKey,
   ClientAreaMemberAccess,
+  ClientAreaResponsibilities,
 } from './client-area.types';
 
 export type ClientAreaAgencyGrant = {
@@ -166,6 +167,7 @@ function projectSocialPermissions(
   module: ClientAreaModuleKey,
   level: ClientAreaAccessLevel,
   accountRole?: ClientAreaAccountRole,
+  responsibilities?: ClientAreaResponsibilities,
 ): readonly ClientAreaAgencyGrant[] {
   const own = level === 'operator' ? 'created_by_me' : 'client';
   if (module === 'social_planner') {
@@ -182,17 +184,25 @@ function projectSocialPermissions(
       grant('social.planner.calendar.update.manager', writes, own),
       grant('social.publishing.media.upload.manager', ['POST']),
     ];
-    if (level === 'operator') return operator;
-    return [
-      ...operator,
-      grant('social.campaigns.campaign.create.manager', ['POST']),
-      grant('social.campaigns.campaign.update.manager', ['PATCH']),
+    // F5: a Publicador schedules, publishes and cancels approved pieces; the
+    // publication service holds them to that.
+    const publishing = [
       grant('social.publishing.publication.create.manager', ['POST']),
       grant('social.publishing.publication.publish_now.manager', [
         'POST',
         'PATCH',
       ]),
       grant('social.publishing.publication.cancel.manager', ['POST']),
+    ];
+    if (level === 'operator')
+      return responsibilities?.publicador
+        ? [...operator, ...publishing]
+        : operator;
+    return [
+      ...operator,
+      grant('social.campaigns.campaign.create.manager', ['POST']),
+      grant('social.campaigns.campaign.update.manager', ['PATCH']),
+      ...publishing,
       // DELETE plan/content/discard; POST content/batch/delete. F2: every
       // Manager; below the Owner only on what the company itself created.
       grant('social.planner.calendar.delete.owner_or_admin_explicit', [
@@ -284,6 +294,7 @@ export function projectAgencyPermissions(
   module: ClientAreaModuleKey,
   level: ClientAreaAccessLevel | null,
   accountRole?: ClientAreaAccountRole,
+  responsibilities?: ClientAreaResponsibilities,
 ): readonly ClientAreaAgencyGrant[] {
   if (!level) return [];
   if (module === 'analytics')
@@ -291,7 +302,12 @@ export function projectAgencyPermissions(
   if (module.startsWith('leadflow_'))
     return projectLeadFlowPermissions(module, level, accountRole);
   if (module !== 'agency_projects')
-    return projectSocialPermissions(module, level, accountRole);
+    return projectSocialPermissions(
+      module,
+      level,
+      accountRole,
+      responsibilities,
+    );
   const reads = [
     grant('agency.projects.project.view.assigned', read),
     grant('agency.tasks.task.update.assigned', read),
@@ -336,6 +352,7 @@ export function projectAgencyPermissions(
 export function clientAreaUiPermissions(
   access: ClientAreaMemberAccess,
   accountRole?: ClientAreaAccountRole,
+  responsibilities?: ClientAreaResponsibilities,
 ): string[] {
   const keys = new Set<string>();
   for (const [module, state] of Object.entries(access)) {
@@ -344,6 +361,7 @@ export function clientAreaUiPermissions(
       module as ClientAreaModuleKey,
       state.level,
       accountRole,
+      responsibilities,
     )) {
       if (state.level !== 'viewer' || entry.key.includes('.view.'))
         keys.add(entry.key);

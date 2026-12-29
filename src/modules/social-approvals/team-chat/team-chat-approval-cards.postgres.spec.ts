@@ -1,3 +1,4 @@
+import { AddClientApprovalSending1807600000000 } from '../../../database/migrations/1807600000000-add-client-approval-sending';
 import { AddSocialApprovalCommentRichContent1803500000000 } from '../../../database/migrations/1803500000000-add-social-approval-comment-rich-content';
 import { CreateSocialApprovalBoardPreferences1803200000000 } from '../../../database/migrations/1803200000000-create-social-approval-board-preferences';
 import { AddSocialApprovalPieceLifecycle1805800000000 } from '../../../database/migrations/1805800000000-add-social-approval-piece-lifecycle';
@@ -214,6 +215,7 @@ run('AR5 conversations and Team Chat (real PostgreSQL)', () => {
     await new AddSocialApprovalCommentRichContent1803500000000().up(runner);
     await new CreateSocialApprovalBoardPreferences1803200000000().up(runner);
     await new AddSocialApprovalPieceLifecycle1805800000000().up(runner);
+    await new AddClientApprovalSending1807600000000().up(runner);
     await runner.release();
     await bootstrap.destroy();
 

@@ -124,7 +124,8 @@ describePostgresIntegration()(
         ADD COLUMN IF NOT EXISTS batch_id uuid,
         ADD COLUMN IF NOT EXISTS resolution varchar(24),
         ADD COLUMN IF NOT EXISTS required_client_approver_ids jsonb,
-        ADD COLUMN IF NOT EXISTS changes_kind varchar(16)`);
+        ADD COLUMN IF NOT EXISTS changes_kind varchar(16),
+        ADD COLUMN IF NOT EXISTS reviewed_content jsonb`);
       await admin.query(
         `ALTER TABLE "${schema}"."leadflow_agents" ADD COLUMN IF NOT EXISTS paused_until timestamptz`,
       );
@@ -190,8 +191,8 @@ describePostgresIntegration()(
         db.getRepository(SocialApprovalStageDecisionEntity),
         db,
         {} as never,
-      ...approvalWorkflowStubs(),
-    );
+        ...approvalWorkflowStubs(),
+      );
       settings = new LeadFlowClientSettingsService(
         db,
         db.getRepository(AgencyClient),

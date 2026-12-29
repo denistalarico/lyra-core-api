@@ -379,6 +379,7 @@ export class PermissionsGuard implements CanActivate {
       module,
       context.memberAccess[module].level,
       context.accountRole,
+      context.responsibilities,
     ).filter((grant) => grant.methods.includes(request.method));
     const route = request.route as { path?: string } | undefined;
     const scopeRequest = {

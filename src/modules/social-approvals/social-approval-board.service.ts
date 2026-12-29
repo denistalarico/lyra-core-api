@@ -1,3 +1,4 @@
+import { clientMadeContentIds } from './client-content';
 import {
   BadRequestException,
   Injectable,
@@ -87,6 +88,7 @@ type RawCard = {
  * caller may operate; each row carries its `context`, and acting on it still
  * goes through the per-context routes.
  */
+
 @Injectable()
 export class SocialApprovalBoardService {
   constructor(
@@ -383,6 +385,7 @@ export class SocialApprovalBoardService {
       : [];
     const requestById = new Map(requests.map((item) => [item.id, item]));
     const thumbnails = await this.subjects.thumbnailPaths(requests);
+    const clientMade = await this.clientMadeSources(pieces);
 
     const has = (key: string) => reader?.permissions.has(key) ?? false;
     const settingsOf = (piece: SocialApprovalPieceEntity) => {
@@ -477,6 +480,7 @@ export class SocialApprovalBoardService {
               null)
             : null,
           sourceId: piece.sourceId,
+          createdByClient: clientMade.has(piece.sourceId ?? ''),
           cardColor: piece.cardColor,
           tags: piece.tags,
           display: piece.cardDisplay,
@@ -532,6 +536,18 @@ export class SocialApprovalBoardService {
         };
       }),
     );
+  }
+
+  /** F5 — source ids of the content pieces someone of the company made. */
+  private async clientMadeSources(
+    pieces: readonly SocialApprovalPieceEntity[],
+  ): Promise<Set<string>> {
+    const ids = pieces
+      .filter((piece) => piece.kind === 'content_item' && piece.sourceId)
+      .map((piece) => piece.sourceId as string);
+    return ids.length
+      ? clientMadeContentIds(this.pieces.manager, pieces[0].tenantId, ids)
+      : new Set();
   }
 
   /** One context: the caller opens a card with that row's own context. */
@@ -663,6 +679,9 @@ export class SocialApprovalBoardService {
       id: piece.id,
       kind: piece.kind,
       origin: piece.origin,
+      createdByClient: (await this.clientMadeSources([piece])).has(
+        piece.sourceId ?? '',
+      ),
       title: piece.title,
       description: piece.description,
       sendOrder: piece.sendOrder,

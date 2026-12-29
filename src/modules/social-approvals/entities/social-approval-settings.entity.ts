@@ -34,6 +34,13 @@ export class SocialApprovalSettingsEntity {
     default: true,
   })
   internalApprovalEnabled!: boolean;
+  /** F5 (D6): pieces the client made pass the agency before the client. */
+  @Column({
+    name: 'agency_reviews_client_content',
+    type: 'boolean',
+    default: false,
+  })
+  agencyReviewsClientContent!: boolean;
   /** `user_id`, never `team_members.id` (D-17). */
   @Column({
     name: 'internal_approver_user_ids',

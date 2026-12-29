@@ -12,8 +12,12 @@ import {
   type ClientAreaContext,
   type ClientAreaRequest,
 } from '../client-area/client-area.types';
+import { clientMadeContentIds } from '../social-approvals/client-content';
 import { clientAuthorship } from './client-authorship';
-import { socialClientAreaRule } from './social-client-area.routes';
+import {
+  socialClientAreaRule,
+  socialClientRoutePath,
+} from './social-client-area.routes';
 
 /**
  * CA10 — fields of the Social views that stay internal to the agency.
@@ -98,19 +102,34 @@ function authoredRows(value: unknown, found: Authored[] = []): Authored[] {
   return found;
 }
 
-/** Global, inert unless the Bridge authenticated a client on a Social route. */
+/**
+ * Global: acts on Social routes the Bridge authenticated a client for, and on
+ * the agency's Planner responses (F5 seal).
+ */
 @Injectable()
 export class SocialClientAreaInterceptor implements NestInterceptor {
   constructor(@InjectDataSource('agency') private readonly db: DataSource) {}
 
   intercept(execution: ExecutionContext, next: CallHandler) {
     if (execution.getType() !== 'http') return next.handle();
-    const request = execution.switchToHttp().getRequest<ClientAreaRequest>();
+    const request = execution
+      .switchToHttp()
+      .getRequest<ClientAreaRequest & { user?: { tenantId?: string } }>();
     const route = request.route as { path?: string } | undefined;
-    if (
-      !request.clientAreaContext ||
-      !socialClientAreaRule(request.method, route?.path)
-    )
+    if (!request.clientAreaContext) {
+      // F5 — the agency's Planner also says which pieces the client made.
+      const tenantId = request.user?.tenantId;
+      return tenantId &&
+        socialClientRoutePath(route?.path ?? '').startsWith('/social/planner/')
+        ? next.handle().pipe(
+            mergeMap(async (value: unknown) => {
+              await this.markClientMade(tenantId, value);
+              return value;
+            }),
+          )
+        : next.handle();
+    }
+    if (!socialClientAreaRule(request.method, route?.path))
       return next.handle();
     return next.handle().pipe(
       mergeMap(async (value: unknown) => {
@@ -119,6 +138,15 @@ export class SocialClientAreaInterceptor implements NestInterceptor {
         return response;
       }),
     );
+  }
+
+  /** F5 — `createdByClient` on every content item of an agency response. */
+  private async markClientMade(tenantId: string, response: unknown) {
+    const items = authoredRows(response).filter((row) => 'planId' in row);
+    const clientMade = await clientMadeContentIds(this.db, tenantId, [
+      ...new Set(items.map((row) => row.id)),
+    ]);
+    for (const row of items) row.createdByClient = clientMade.has(row.id);
   }
 
   /**
@@ -133,6 +161,7 @@ export class SocialClientAreaInterceptor implements NestInterceptor {
     for (const row of rows) {
       const item = authorship.get(row.id);
       if (!item) continue;
+      if (item.kind === 'content') row.createdByClient = item.authored;
       const level =
         context.memberAccess?.[
           item.kind === 'asset' ? 'social_creative_studio' : 'social_planner'

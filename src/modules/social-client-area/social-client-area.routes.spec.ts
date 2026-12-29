@@ -24,7 +24,8 @@ describe('CA10 Social routes on the Surface Bridge', () => {
     // +7 (2026-11-24, F2): Planner deletes (4) and Studio archive/delete/restore (3).
     // +2 (2026-11-24, F3): Studio retention GET/PUT (Settings › Armazenamento, level manager).
     // +2 (2026-12-03): Campaigns settings — action policy and monitor policy (Manager).
-    expect(ca10).toHaveLength(142);
+    // +2 (2026-12-28, F5): one piece's approval state and its send (Planner).
+    expect(ca10).toHaveLength(144);
     // +1 (2026-11-20, AN-CRM): GET social/analytics/crm-leads (Owner only).
     // +4 (2026-12-04, AR-2): public report links — share, :id/shares (POST/GET)
     // and the revoke DELETE reports/shares/:shareId.

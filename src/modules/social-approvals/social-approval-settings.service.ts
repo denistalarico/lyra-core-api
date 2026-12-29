@@ -16,6 +16,8 @@ import { SocialApprovalAuthorityService } from './social-approval-authority.serv
 export type EffectiveSocialApprovalSettings = {
   scopeKind: 'own' | 'managed_client';
   internalApprovalEnabled: boolean;
+  /** F5 (D6): `internal → client` for pieces the client made. */
+  agencyReviewsClientContent?: boolean;
   internalApproverUserIds: string[];
   clientApproverMembershipIds: string[];
   clientDecisionPolicy: 'first' | 'all';
@@ -66,6 +68,7 @@ export class SocialApprovalSettingsService {
       // D-14: the internal stage is the final decision in the own scope.
       internalApprovalEnabled:
         scopeKind === 'own' ? true : (row?.internalApprovalEnabled ?? true),
+      agencyReviewsClientContent: row?.agencyReviewsClientContent ?? false,
       internalApproverUserIds: row?.internalApproverUserIds ?? [],
       clientApproverMembershipIds: row?.clientApproverMembershipIds ?? [],
       clientDecisionPolicy: row?.clientDecisionPolicy ?? 'first',
@@ -121,6 +124,7 @@ export class SocialApprovalSettingsService {
         });
       for (const key of [
         'internalApprovalEnabled',
+        'agencyReviewsClientContent',
         'internalApproverUserIds',
         'clientApproverMembershipIds',
         'clientDecisionPolicy',

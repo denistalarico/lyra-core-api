@@ -116,6 +116,7 @@ export class ClientApprovalTextEditService {
               manager,
               scope,
               settings,
+              previous,
             ),
       );
       const final = input.approve

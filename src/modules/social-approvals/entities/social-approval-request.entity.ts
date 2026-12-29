@@ -7,6 +7,7 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
+import type { ReviewedContent } from '../client-content';
 
 export const SOCIAL_APPROVAL_STATUSES = [
   'draft',
@@ -136,6 +137,9 @@ export class SocialApprovalRequestEntity {
    */
   @Column({ name: 'required_client_approver_ids', type: 'jsonb', nullable: true })
   requiredClientApproverIds!: string[] | null;
+  /** F5: the content as it was sent; only this can be published by a Member. */
+  @Column({ name: 'reviewed_content', type: 'jsonb', nullable: true })
+  reviewedContent?: ReviewedContent | null;
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })

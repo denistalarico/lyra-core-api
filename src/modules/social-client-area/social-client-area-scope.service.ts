@@ -319,6 +319,12 @@ export class SocialClientAreaScopeService implements OnModuleInit {
     if (rule.manager && level !== 'manager')
       throw new ForbiddenException('Insufficient module level.');
     if (
+      rule.publisher &&
+      level !== 'manager' &&
+      !(level === 'operator' && context.responsibilities?.publicador)
+    )
+      throw new ForbiddenException('Insufficient module level.');
+    if (
       rule.cost &&
       !(rule.cost === 'ai'
         ? context.allowAiCostActions
@@ -334,6 +340,9 @@ export class SocialClientAreaScopeService implements OnModuleInit {
     // pieces are writable.
     if (
       context.memberAccess?.social_planner?.level !== 'manager' &&
+      // F5: sending and publishing do not edit the piece.
+      !rule.sends &&
+      !rule.publisher &&
       request.method !== 'GET' &&
       request.method !== 'HEAD' &&
       [...found].some(
@@ -356,8 +365,9 @@ export class SocialClientAreaScopeService implements OnModuleInit {
     // Operator's own only when every row is (one foreign row denies it all).
     // An authored row without author is the agency's (§1.1), never the
     // requester's own; tables with no authorship at all stay the requester's.
+    // F5: sending is not "editing one's own row" — any colleague's piece goes.
     let createdById: string | null =
-      rule.subject && !AUTHORLESS_REFS.has(rule.subject.ref)
+      rule.subject && !AUTHORLESS_REFS.has(rule.subject.ref) && !rule.sends
         ? subject!.creator
         : context.userId;
     if (rule.batch && !rule.subject) {

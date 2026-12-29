@@ -39,10 +39,12 @@ import { DestinationCreativeController } from '../social-organic/publication/des
 import { SocialPublicationController } from '../social-organic/publication/social-publication.controller';
 import { SocialContentReferenceController } from '../social-planner/social-content-reference.controller';
 import { SocialPlannerController } from '../social-planner/social-planner.controller';
+import { SocialPlannerApprovalsController } from '../social-planner-approvals/social-planner-approvals.controller';
 
 export const SOCIAL_CLIENT_AREA_CONTROLLERS = [
   BrandKitController,
   SocialPlannerController,
+  SocialPlannerApprovalsController,
   SocialContentReferenceController,
   DestinationCreativeController,
   SocialPublicationController,
