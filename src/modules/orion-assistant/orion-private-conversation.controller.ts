@@ -21,6 +21,7 @@ import {
   ClientAreaEnabledGuard,
   ClientAreaMembershipGuard,
 } from '../client-area/guards/client-area.guards';
+import { ConfirmLeadFlowOperationsActionDto } from '../leadflow-agents/dto';
 import { SendOrionMessageDto } from './dto/orion-assistant.dto';
 import { OrionPrivateConversationService } from './orion-private-conversation.service';
 
@@ -95,5 +96,48 @@ export class OrionAnalysisController {
     @Param('analysisId', ParseUUIDPipe) analysisId: string,
   ) {
     return this.orion.confirmAnalysis(context, analysisId);
+  }
+}
+
+/**
+ * F9 (D18) — the click on a proposal, asked in the private conversation or in
+ * the Agentes room of the Client Area. Only the person who asked reaches it;
+ * the action's permission is checked by the service, again.
+ */
+@Controller('client-area/companies/:companyContextId/orion/actions')
+@UseGuards(
+  ClientAreaEnabledGuard,
+  ClientAreaAuthGuard,
+  ClientAreaMembershipGuard,
+)
+export class OrionPrivateActionController {
+  constructor(private readonly orion: OrionPrivateConversationService) {}
+
+  @Get(':actionId')
+  read(
+    @ClientAreaContextData() context: ClientAreaContext,
+    @Param('actionId', ParseUUIDPipe) actionId: string,
+  ) {
+    return this.orion.readAction(context, actionId);
+  }
+
+  @Post(':actionId/confirm')
+  @HttpCode(200)
+  confirm(
+    @ClientAreaContextData() context: ClientAreaContext,
+    @Param('actionId', ParseUUIDPipe) actionId: string,
+    @Body() dto: ConfirmLeadFlowOperationsActionDto,
+  ) {
+    return this.orion.confirmAction(context, actionId, dto.expectedRevision);
+  }
+
+  @Post(':actionId/cancel')
+  @HttpCode(200)
+  cancel(
+    @ClientAreaContextData() context: ClientAreaContext,
+    @Param('actionId', ParseUUIDPipe) actionId: string,
+    @Body() dto: ConfirmLeadFlowOperationsActionDto,
+  ) {
+    return this.orion.cancelAction(context, actionId, dto.expectedRevision);
   }
 }

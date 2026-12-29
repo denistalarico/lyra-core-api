@@ -59,6 +59,8 @@ import { OrionToolsService } from './tools/orion-tools.service';
     OrionProvider,
     OrionBudgetService,
     OrionToolAccessService,
+    // F9: the assistant proposes through the same resolution as the tool.
+    OrionProposalService,
   ],
 })
 export class OrionModule {}

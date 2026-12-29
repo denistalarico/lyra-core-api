@@ -52,12 +52,13 @@ export class OrionAssistantController {
       surface: 'operations_room',
       text: dto.text,
       agentId: dto.agentId,
+      supportsActions: dto.supportsActions,
       requestKey: dto.clientTurnId ?? randomUUID(),
     });
   }
 }
 
-function accessOf(
+export function accessOf(
   request: AuthenticatedRequest & ClientAreaRequest,
 ): OrionAccess {
   const user = request.user;

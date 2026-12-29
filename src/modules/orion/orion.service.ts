@@ -155,6 +155,7 @@ export class OrionService {
           : error.code === 'orion_daily_limit'
             ? 'daily_limit'
             : 'hourly_rate',
+        error.code === 'orion_busy',
       );
     }
 
@@ -217,6 +218,8 @@ export class OrionService {
             requestText: text,
             callKey: `${reservation.id}:${records.length}`,
             surface: invocation.surface,
+            supportsActions: dto.supportsActions,
+            agentId: dto.agentId,
           });
           records.push(execution.record);
           if (execution.card) card = mergeCards(card, execution.card);
@@ -274,18 +277,21 @@ export class OrionService {
     text: string,
     access: OrionAccess,
     limit: OrionTurnLimit,
+    busy = false,
   ): Promise<OrionTurnResponse> {
     const help = await this.tools
       .searchHelp(text, { access })
       .catch(() => ({ card: undefined }));
     const card = help.card ?? null;
-    const reason = {
-      monthly_budget:
-        'As respostas com IA do Orion chegaram ao limite deste mês e voltam no próximo.',
-      daily_limit: 'As respostas com IA do Orion voltam amanhã.',
-      hourly_rate:
-        'Você já fez muitas perguntas ao Orion na última hora; as respostas com IA voltam em instantes.',
-    }[limit];
+    const reason = busy
+      ? 'Há muitas perguntas sendo respondidas agora; as respostas com IA voltam em instantes.'
+      : {
+          monthly_budget:
+            'As respostas com IA do Orion chegaram ao limite deste mês e voltam no próximo.',
+          daily_limit: 'As respostas com IA do Orion voltam amanhã.',
+          hourly_rate:
+            'Você já fez muitas perguntas ao Orion na última hora; as respostas com IA voltam em instantes.',
+        }[limit];
     const rest = card
       ? ' Enquanto isso, os comandos da sala continuam funcionando, e separei artigos da Central de Ajuda que podem ajudar.'
       : ' Enquanto isso, os comandos da sala continuam funcionando (digite /ajuda para ver a lista).';

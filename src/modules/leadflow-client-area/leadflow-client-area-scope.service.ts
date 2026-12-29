@@ -126,8 +126,14 @@ const policyFields: Record<string, readonly string[]> = {
     'availability',
   ],
   // OR4: scope never travels in an Orion turn; the selected agent is proved below.
-  'POST /orion/turns': ['text', 'surface', 'agentId', 'clientTurnId'],
-  'POST /orion/ask': ['text', 'agentId', 'clientTurnId'],
+  'POST /orion/turns': [
+    'text',
+    'surface',
+    'agentId',
+    'clientTurnId',
+    'supportsActions',
+  ],
+  'POST /orion/ask': ['text', 'agentId', 'clientTurnId', 'supportsActions'],
   'POST /leadflow/agents/:id/flow-test/message': [
     'messages',
     'flowState',

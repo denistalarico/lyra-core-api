@@ -127,3 +127,30 @@ function normalize(date: Ymd): Ymd {
     d: value.getUTCDate(),
   };
 }
+
+export type OrionCalendarDay = Ymd;
+
+/** The calendar day of an instant in the zone. */
+export function zonedDay(date: Date, timeZone: string): OrionCalendarDay {
+  return zonedDate(date, timeZone);
+}
+
+/** `days` after a calendar day, rolling over months and years. */
+export function addDays(
+  date: OrionCalendarDay,
+  days: number,
+): OrionCalendarDay {
+  return shift(date, days);
+}
+
+/** The instant of a wall-clock time of the zone. */
+export function zonedInstant(
+  date: OrionCalendarDay,
+  hour: number,
+  minute: number,
+  timeZone: string,
+): Date {
+  const guess = Date.UTC(date.y, date.m - 1, date.d, hour, minute);
+  const first = guess - offsetMs(guess, timeZone);
+  return new Date(guess - offsetMs(first, timeZone));
+}

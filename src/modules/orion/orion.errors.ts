@@ -21,6 +21,8 @@ export type OrionLimitCode =
   | 'orion_budget_exhausted'
   | 'orion_rate_limited'
   | 'orion_daily_limit'
+  /** F9 — too many turns of the tenant waiting on the provider. */
+  | 'orion_busy'
   | 'orion_turn_in_progress'
   | 'orion_turn_replayed';
 

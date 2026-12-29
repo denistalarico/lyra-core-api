@@ -13,6 +13,7 @@ import {
   ClientAreaSourcesRegistry,
   type AnalyticsSourceInput,
 } from '../client-area-analytics/client-area-sources.registry';
+import { projectAgencyPermissions } from '../client-area/client-area-agency-permission-projection';
 import { toCompanyAwareScope } from '../client-area/client-area-scope';
 import type {
   ClientAreaContext,
@@ -21,13 +22,20 @@ import type {
 import { ClientAreaManagementService } from '../client-area/services/client-area-management.service';
 import { LeadFlowAgendaService } from '../leadflow-agenda/leadflow-agenda.service';
 import { LeadFlowAgentService } from '../leadflow-agents/services/leadflow-agent.service';
+import {
+  operationsActionRequirement,
+  type LeadFlowActionRequirement,
+} from '../leadflow-agents/services/leadflow-operations-action-access.service';
+import { agentChannelIds } from '../leadflow-agents/services/leadflow-operations-action-domain';
 import { LeadFlowAnalyticsService } from '../leadflow-analytics/services/leadflow-analytics.service';
 import { LeadFlowOperationalAnalyticsService } from '../leadflow-analytics/services/leadflow-operational-analytics.service';
+import { PlatformPermissionService } from '../permissions/services/platform-permission.service';
 import { OrionConfigService } from '../orion/orion-config.service';
 import {
   resolveOrionPeriod,
   type OrionPeriod,
 } from '../orion/tools/orion-period';
+import type { OrionProposalIntent } from '../orion/tools/orion-proposal.service';
 import {
   OrionToolAccessService,
   type OrionAccess,
@@ -107,8 +115,6 @@ const AGENCY_TOOL: Partial<Record<OrionQueryIntent, OrionToolName>> = {
   agent_status: 'list_agents',
 };
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /** The agent is taken from the caller's own list, never trusted by id. */
 export async function resolveAgentScope(
   agents: LeadFlowAgentService,
@@ -124,17 +130,11 @@ export async function resolveAgentScope(
       code: 'orion_agent_not_found',
       message: 'Agente não encontrado.',
     });
-  const channelIds = agent.channels
-    .filter((binding) => binding.status !== 'disabled')
-    .map((binding) => binding.externalRef ?? binding.config?.channelId)
-    .filter(
-      (value): value is string => typeof value === 'string' && UUID.test(value),
-    );
   return {
     id: agent.id,
     name: agent.name,
     status: agent.status,
-    channelIds: [...new Set(channelIds)],
+    channelIds: agentChannelIds(agent),
   };
 }
 
@@ -161,6 +161,7 @@ export class OrionAssistantDataService {
     private readonly agents: LeadFlowAgentService,
     private readonly config: OrionConfigService,
     @InjectDataSource('agency') private readonly dataSource: DataSource,
+    private readonly permissions: PlatformPermissionService,
   ) {}
 
   async permission(
@@ -184,6 +185,39 @@ export class OrionAssistantDataService {
     return this.clientPermission(context, 'leadflow_agents');
   }
 
+  /**
+   * F9 (D20) — whether this person may do an action at all, before any record
+   * or model: the key of the route the screen's button calls. The record itself
+   * is checked when proposing and again when confirming.
+   */
+  async actionPermission(
+    access: OrionAccess,
+    intent: OrionProposalIntent,
+    company: boolean,
+  ): Promise<Exclude<OrionPermission, 'unsupported'>> {
+    const requirement = operationsActionRequirement(
+      intent,
+      null,
+      company,
+    ) as LeadFlowActionRequirement;
+    if (access.kind === 'agency') {
+      for (const key of requirement.agency.anyOf)
+        if (await this.permissions.can(access.permission, key)) return 'ok';
+      return 'denied';
+    }
+    const { module, key, method } = requirement.clientArea;
+    const own = await this.clientPermission(access.context, module);
+    if (own !== 'ok') return own;
+    const level = access.context.memberAccess?.[module]?.level;
+    return projectAgencyPermissions(
+      module,
+      level!,
+      access.context.accountRole,
+    ).some((grant) => grant.key === key && grant.methods.includes(method))
+      ? 'ok'
+      : 'denied';
+  }
+
   /** The subjects this person may ask about, for the examples. */
   async allowed(
     access: OrionAccess,
@@ -199,7 +233,7 @@ export class OrionAssistantDataService {
   private async clientPermission(
     context: ClientAreaContext,
     module: ClientAreaModuleKey,
-  ): Promise<OrionPermission> {
+  ): Promise<Exclude<OrionPermission, 'unsupported'>> {
     // Billing has no module level: only Owner or Financeiro (D3).
     if (
       module === 'agency_billing' &&

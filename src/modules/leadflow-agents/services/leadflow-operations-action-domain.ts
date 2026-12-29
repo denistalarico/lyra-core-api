@@ -280,6 +280,22 @@ export function agentScopeIssue(
   return null;
 }
 
+/** The channels an agent serves: what it may reach when it is asked (D24). */
+export function agentChannelIds(agent: {
+  channels?: ReadonlyArray<{
+    status?: string | null;
+    externalRef?: string | null;
+    config?: Record<string, unknown> | null;
+  }>;
+}): string[] {
+  const ids = (agent.channels ?? [])
+    .filter((binding) => binding.status !== 'disabled')
+    .map((binding) => binding.externalRef ?? binding.config?.channelId)
+    .map(readUuid)
+    .filter((value): value is string => value !== null);
+  return [...new Set(ids)];
+}
+
 /** The allowlisted contact fields of a payload; anything else is dropped. */
 export function contactFields(value: unknown) {
   const record = readRecord(value) ?? {};

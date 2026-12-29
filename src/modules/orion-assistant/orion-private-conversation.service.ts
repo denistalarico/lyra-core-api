@@ -4,11 +4,17 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { analyticsDomainContext } from '../client-area-analytics/client-area-sources.adapter';
 import { toCompanyAwareScope } from '../client-area/client-area-scope';
-import type { ClientAreaContext } from '../client-area/client-area.types';
+import {
+  CLIENT_AREA_ACTOR_ROLE,
+  type ClientAreaContext,
+} from '../client-area/client-area.types';
 import { ClientConversationMessageEntity } from '../client-conversations/entities/client-conversation-message.entity';
 import { ClientConversationEntity } from '../client-conversations/entities/client-conversation.entity';
 import { messageIdForDedupeKey } from '../client-conversations/services/client-conversations.service';
 import { OrionConfigService } from '../orion/orion-config.service';
+import type { OrionProposal } from '../orion/orion.types';
+import type { OrionProposalIntent } from '../orion/tools/orion-proposal.service';
+import { OrionActionService } from './orion-action.service';
 import {
   OrionAnalysisService,
   type OrionAnalysisCard,
@@ -39,6 +45,8 @@ export type OrionPrivateMessage = {
   links: OrionLink[];
   /** F8 — the card of a proposal, as it stands now. */
   analysis?: OrionAnalysisCard;
+  /** F9 — the card of a change, as it stands now. */
+  proposal?: OrionProposal;
 };
 
 type StoredAnswer = {
@@ -47,6 +55,9 @@ type StoredAnswer = {
   fromData?: boolean;
   /** A proposal's card. */
   analysisId?: string;
+  /** F9 — a change's card and the action it names. */
+  proposalId?: string;
+  action?: OrionProposalIntent;
   /** A delivered analysis: its data permission is the topic's. */
   topic?: OrionAnalysisTopic;
 };
@@ -69,6 +80,7 @@ export class OrionPrivateConversationService {
     private readonly data: OrionAssistantDataService,
     private readonly config: OrionConfigService,
     private readonly analyses: OrionAnalysisService,
+    private readonly actions: OrionActionService,
   ) {}
 
   /** Newest page first in the query, oldest first in the response. */
@@ -119,7 +131,11 @@ export class OrionPrivateConversationService {
    */
   async send(
     context: ClientAreaContext,
-    input: { text: string; clientMessageId: string },
+    input: {
+      text: string;
+      clientMessageId: string;
+      supportsActions?: boolean;
+    },
   ): Promise<{ messages: OrionPrivateMessage[] }> {
     const conversation = await this.ensure(context);
     const key = `orion-private:${conversation.id}:${input.clientMessageId}`;
@@ -137,15 +153,8 @@ export class OrionPrivateConversationService {
     if (!answer) {
       const result = await this.assistant.ask({
         access: { kind: 'client_area', context },
-        ctx: analyticsDomainContext(
-          {
-            scope: toCompanyAwareScope(context),
-            userId: context.userId,
-            context,
-            query: {},
-          },
-          'leadflow',
-        ),
+        ctx: domainContext(context),
+        supportsActions: input.supportsActions,
         surface: 'assistant',
         text: question.body,
         requestKey: question.id,
@@ -164,6 +173,8 @@ export class OrionPrivateConversationService {
             links: result.links,
             fromData: result.fromData,
             analysisId: result.analysis?.id,
+            proposalId: result.proposal?.id,
+            action: result.proposal ? result.action : undefined,
           },
         },
       });
@@ -226,6 +237,42 @@ export class OrionPrivateConversationService {
     };
   }
 
+  /** F9 — the person's own proposal, to show it again. */
+  readAction(context: ClientAreaContext, actionId: string) {
+    return this.actions.read(
+      { kind: 'client_area', context },
+      domainContext(context),
+      actionId,
+    );
+  }
+
+  /** F9 — the click: runs the change with this person's permission. */
+  confirmAction(
+    context: ClientAreaContext,
+    actionId: string,
+    expectedRevision: number,
+  ) {
+    return this.actions.confirm(
+      { kind: 'client_area', context },
+      domainContext(context),
+      actionId,
+      expectedRevision,
+    );
+  }
+
+  cancelAction(
+    context: ClientAreaContext,
+    actionId: string,
+    expectedRevision: number,
+  ) {
+    return this.actions.cancel(
+      { kind: 'client_area', context },
+      domainContext(context),
+      actionId,
+      expectedRevision,
+    );
+  }
+
   /** The same analysis, to recover it: no credit and no model. */
   async readAnalysis(context: ClientAreaContext, analysisId: string) {
     return this.analyses.read(
@@ -255,6 +302,7 @@ export class OrionPrivateConversationService {
     if (!conversation) return { deleted: 0 };
     const result = await this.locked(conversation.id, async (manager) => {
       await this.analyses.erase(context, manager);
+      await forgetPrivateProposals(manager, { context });
       return manager.delete(ClientConversationMessageEntity, {
         conversationId: conversation.id,
       });
@@ -387,31 +435,45 @@ export class OrionPrivateConversationService {
       }
       return check;
     };
+    const stored = (row: ClientConversationMessageEntity) =>
+      (row.metadata?.orion ?? {}) as StoredAnswer;
     const cards = await this.analyses.cards(
       context,
-      rows.flatMap(
-        (row) => (row.metadata?.orion as StoredAnswer)?.analysisId ?? [],
-      ),
+      rows.flatMap((row) => stored(row).analysisId ?? []),
+    );
+    const ctx = domainContext(context);
+    const proposals = await this.actions.cards(
+      ctx,
+      rows.flatMap((row) => stored(row).proposalId ?? []),
     );
     return Promise.all(
       rows.map(async (row) => {
         const user = row.senderSurface === 'client_area';
-        const stored = (row.metadata?.orion ?? {}) as StoredAnswer;
+        const answer = stored(row);
         // Refusals and ready texts carry no data: nothing to hide.
-        const subject = stored.topic
-          ? ANALYSIS_TOPIC_INTENT[stored.topic]
-          : stored.intent;
-        const allowed = user || !stored.fromData || (await readable(subject));
+        const subject = answer.topic
+          ? ANALYSIS_TOPIC_INTENT[answer.topic]
+          : answer.intent;
+        const allowed =
+          user ||
+          !answer.fromData ||
+          (answer.action
+            ? await this.actions.allowed(access, ctx, answer.action)
+            : await readable(subject));
         return {
           id: row.id,
           role: user ? ('user' as const) : ('orion' as const),
           text: allowed ? row.body : REDACTED_TEXT,
           createdAt: row.createdAt.toISOString(),
-          intent: user ? null : (stored.intent ?? null),
-          links: allowed && !user ? (stored.links ?? []) : [],
-          analysis: stored.analysisId
-            ? cards.get(stored.analysisId)
+          intent: user ? null : (answer.intent ?? null),
+          links: allowed && !user ? (answer.links ?? []) : [],
+          analysis: answer.analysisId
+            ? cards.get(answer.analysisId)
             : undefined,
+          proposal:
+            allowed && answer.proposalId
+              ? proposals.get(answer.proposalId)
+              : undefined,
         };
       }),
     );
@@ -434,5 +496,71 @@ export class OrionPrivateConversationService {
       [this.cutoff()],
     );
     await this.analyses.purge(this.cutoff());
+    await forgetPrivateProposals(this.messages.manager, {
+      before: this.cutoff(),
+    });
   }
+}
+
+/** The LeadFlow services' context of a client, as the bridge would build it. */
+function domainContext(context: ClientAreaContext) {
+  return {
+    ...analyticsDomainContext(
+      {
+        scope: toCompanyAwareScope(context),
+        userId: context.userId,
+        context,
+        query: {},
+      },
+      'leadflow',
+    ),
+    role: CLIENT_AREA_ACTOR_ROLE,
+  };
+}
+
+/**
+ * F9 — erasing or expiring the private conversation also takes the words the
+ * proposals were asked with, and cancels the pending ones. Who changed what
+ * and when stays.
+ */
+async function forgetPrivateProposals(
+  manager: EntityManager,
+  only: { context: ClientAreaContext } | { before: Date },
+): Promise<void> {
+  const [filter, params]: [string, unknown[]] =
+    'context' in only
+      ? [
+          `a.tenant_id = $1 AND a.workspace_id = $2 AND a.created_by_id = $3
+             AND a.settings_id IN (SELECT s.id FROM leadflow_client_settings s
+                  WHERE s.tenant_id = $1 AND s.company_context_id = $4)`,
+          [
+            only.context.tenantId,
+            only.context.workspaceId,
+            only.context.userId,
+            only.context.companyContextId,
+          ],
+        ]
+      : [`a.created_at < $1`, [only.before]];
+  const chat = `a.preview->>'surface' = 'assistant' AND ${filter}`;
+  await manager.query(
+    `INSERT INTO leadflow_operations_action_events
+       (action_id, tenant_id, workspace_id, event_type, actor_id, snapshot)
+     SELECT a.id, a.tenant_id, a.workspace_id, 'cancelled', NULL,
+            jsonb_build_object('status', 'cancelled', 'intent', a.intent,
+              'reason', 'conversation_erased')
+       FROM leadflow_operations_actions a
+      WHERE ${chat} AND a.status = 'pending_confirmation'`,
+    params,
+  );
+  await manager.query(
+    `UPDATE leadflow_operations_actions a SET
+       request_text = '(apagado)',
+       cancelled_at = CASE WHEN a.status = 'pending_confirmation'
+         THEN now() ELSE a.cancelled_at END,
+       status = CASE WHEN a.status = 'pending_confirmation'
+         THEN 'cancelled' ELSE a.status END,
+       updated_at = now()
+     WHERE ${chat} AND a.request_text <> '(apagado)'`,
+    params,
+  );
 }

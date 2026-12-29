@@ -90,6 +90,7 @@ describe('OR5 OrionProposalService', () => {
         },
       },
       access,
+      { surface: 'operations_room' },
     );
     expect(out.proposal?.id).toBeDefined();
     // The model receives the card text, never record IDs.

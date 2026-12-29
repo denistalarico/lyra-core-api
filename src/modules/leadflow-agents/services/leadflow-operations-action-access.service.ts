@@ -188,7 +188,9 @@ export class LeadFlowOperationsActionAccessService {
       access.context,
       module,
       key,
-      { method, routePath, params, query: {}, body },
+      // The scope adapters read a request: no body is an empty one, not null
+      // (null is refused as malformed).
+      { method, routePath, params, query: {}, body: body ?? {} },
       grant.scope === 'created_by_me',
     );
   }

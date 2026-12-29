@@ -13,12 +13,16 @@ import type { LeadFlowOperationsActionIntent } from '../../leadflow-agents/entit
 import { LEADFLOW_AGENTS_PERMISSIONS } from '../../leadflow-agents/leadflow-agents.permissions';
 import { LeadFlowAgentService } from '../../leadflow-agents/services/leadflow-agent.service';
 import {
+  agentChannelIds,
   APPOINTMENT_TYPES,
   CONTACT_FIELD_ALLOWLIST,
   contactFields,
   readString,
 } from '../../leadflow-agents/services/leadflow-operations-action-domain';
-import { LeadFlowOperationsActionService } from '../../leadflow-agents/services/leadflow-operations-action.service';
+import {
+  LeadFlowOperationsActionService,
+  type LeadFlowActionSurface,
+} from '../../leadflow-agents/services/leadflow-operations-action.service';
 import { OrionConfigService } from '../orion-config.service';
 import type { OrionProposal } from '../orion.types';
 import {
@@ -46,6 +50,13 @@ export type OrionProposalRun = {
   requestText: string;
   /** Stable per tool call, so a replayed turn never proposes twice. */
   idempotencyKey: string;
+  /** F9 (D24) — asked to an agent: only its channels' records. */
+  agentId?: string;
+  surface?: LeadFlowActionSurface;
+};
+
+type ProposalRun = OrionProposalRun & {
+  agent?: { id: string; channelIds: string[] };
 };
 
 export type OrionProposalOutcome = {
@@ -103,7 +114,8 @@ const READS = {
  * `LeadFlowOperationsActionService.propose`, which checks the caller's write
  * permission for the route the confirmation will run. Nothing executes here:
  * the user confirms the card. The Orion proposes with no `agentId`, so its
- * limit is the user's permission (OR5 item 4).
+ * limit is the user's permission (OR5 item 4); an agent also stays inside its
+ * channels (F9, D24).
  *
  * What goes back to the model is the card text, never record IDs.
  */
@@ -121,8 +133,15 @@ export class OrionProposalService {
   async propose(
     intent: OrionProposalIntent,
     args: Args,
-    run: OrionProposalRun,
+    asked: OrionProposalRun,
   ): Promise<OrionProposalOutcome> {
+    const run: ProposalRun = { ...asked };
+    if (asked.agentId) {
+      const listed = await this.agents.list(asked.ctx);
+      const agent = listed.items.find((item) => item.id === asked.agentId);
+      if (!agent) return { payload: { error: 'agent_not_found' } };
+      run.agent = { id: agent.id, channelIds: agentChannelIds(agent) };
+    }
     const built = await this.payloadFor(intent, args, run);
     if ('error' in built)
       return {
@@ -137,16 +156,36 @@ export class OrionProposalService {
           requestText: run.requestText.slice(0, 4000),
           payload: { ...built.ok, timezone: this.config.timeZone },
           idempotencyKey: run.idempotencyKey,
+          ...(run.agent ? { agentId: run.agent.id } : {}),
         },
         run.access,
+        { surface: run.surface ?? 'operations_room' },
       );
     } catch (error) {
       // The user may not do this (or the record left the scope): say so,
       // without the message (it may carry data).
       if (error instanceof ForbiddenException)
-        return { payload: { error: 'permission_denied' } };
+        return {
+          payload: {
+            error:
+              (error.getResponse() as { code?: string }).code ===
+              'agent_scope_denied'
+                ? 'agent_scope_denied'
+                : 'permission_denied',
+          },
+        };
       if (error instanceof NotFoundException)
-        return { payload: { error: 'not_found' } };
+        // A client's scope refuses with "not available" (another's record,
+        // under an Operator): for the person that is a permission refusal.
+        return {
+          payload: {
+            error:
+              run.access.kind === 'client_area' &&
+              error.message === 'Resource is not available.'
+                ? 'permission_denied'
+                : 'not_found',
+          },
+        };
       if (error instanceof BadRequestException)
         return { payload: { error: 'invalid_request' } };
       throw error;
@@ -169,7 +208,7 @@ export class OrionProposalService {
   private async payloadFor(
     intent: OrionProposalIntent,
     args: Args,
-    run: OrionProposalRun,
+    run: ProposalRun,
   ): Promise<Resolved<Args>> {
     switch (intent) {
       case 'pause_agent':
@@ -236,7 +275,7 @@ export class OrionProposalService {
 
   private async resolveAgent(
     name: string | null,
-    run: OrionProposalRun,
+    run: ProposalRun,
   ): Promise<Resolved<{ id: string; name: string }>> {
     if (!name) return { error: 'agent_name_required' };
     if (!(await this.access.allowed(run.access, READS.agents())))
@@ -253,7 +292,7 @@ export class OrionProposalService {
 
   private async resolveContact(
     name: string | null,
-    run: OrionProposalRun,
+    run: ProposalRun,
   ): Promise<Resolved<{ id: string; name: string }>> {
     if (!name) return { error: 'contact_name_required' };
     const company = resolveCompanyAwareScope(run.ctx).companyContextId !== null;
@@ -261,22 +300,43 @@ export class OrionProposalService {
       return { error: 'permission_denied' };
     const found = (await this.contacts.listContacts(run.ctx, {
       q: name,
-      limit: '6',
+      // An agent keeps only its channels' contacts, so it looks further.
+      limit: run.agent ? '30' : '6',
     })) as { items?: Array<{ id: string; displayName?: string | null }> };
     return pick(
-      (found.items ?? []).map((item) => ({
-        id: item.id,
-        name: item.displayName ?? '',
-      })),
+      await this.ofAgent(
+        run,
+        'contact',
+        (found.items ?? []).map((item) => ({
+          id: item.id,
+          name: item.displayName ?? '',
+        })),
+      ),
       name,
       'contact',
     );
   }
 
+  /** A record outside the agent's channels reads as one that does not exist. */
+  private async ofAgent<T extends { id: string }>(
+    run: ProposalRun,
+    kind: 'contact' | 'opportunity',
+    rows: T[],
+  ): Promise<T[]> {
+    if (!run.agent) return rows;
+    const reach = await this.actions.agentReach(
+      run.ctx,
+      run.agent.channelIds,
+      kind,
+      rows.map((row) => row.id),
+    );
+    return rows.filter((row) => reach.has(row.id));
+  }
+
   private async resolveMove(
     title: string | null,
     stageName: string | null,
-    run: OrionProposalRun,
+    run: ProposalRun,
   ): Promise<Resolved<Args>> {
     if (!title) return { error: 'opportunity_required' };
     if (!stageName) return { error: 'stage_required' };
@@ -286,11 +346,12 @@ export class OrionProposalService {
       status: 'open',
       search: title,
     });
-    const opportunity = pick(
-      open.slice(0, 20).map((row) => ({ id: row.id, name: row.title, row })),
-      title,
+    const rows = await this.ofAgent(
+      run,
       'opportunity',
+      open.map((row) => ({ id: row.id, name: row.title, row })),
     );
+    const opportunity = pick(rows.slice(0, 20), title, 'opportunity');
     if ('error' in opportunity) return opportunity;
     const stages = await this.crm.listStages(
       run.ctx,

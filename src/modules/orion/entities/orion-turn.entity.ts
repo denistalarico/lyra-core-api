@@ -17,12 +17,13 @@ export type OrionTurnStatus = 'reserved' | 'succeeded' | 'failed';
 
 /**
  * Tool name and outcome only: arguments and results never reach this row. The
- * one exception is `classification` (F7), two closed enums with no user text.
+ * one exception is `classification` (F7), closed enums with no user text (F9
+ * adds the action, so its tokens and cost can be measured).
  */
 export type OrionToolCallRecord = {
   name: string;
   outcome: 'ok' | 'denied' | 'invalid' | 'error';
-  classification?: { intent: string; period: string };
+  classification?: { intent: string; period: string; action?: string };
 };
 
 /**

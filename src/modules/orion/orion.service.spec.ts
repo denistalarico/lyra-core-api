@@ -171,6 +171,8 @@ describe('OrionService.runTurn', () => {
         requestText: 'quem está atendendo?',
         callKey: 'turn-1:0',
         surface: 'operations_room',
+        supportsActions: undefined,
+        agentId: 'agent-1',
       },
     );
     // The tool result reaches the model framed as untrusted data.

@@ -45,6 +45,13 @@ export type OrionToolRun = {
   callKey?: string;
   /** Proposals only exist where a card can be confirmed (the room). */
   surface?: OrionTurnSurface;
+  /**
+   * F9 — the screen confirms on the neutral Orion route, so a proposal asks
+   * for the action's own permission instead of the room's "configure agents".
+   */
+  supportsActions?: boolean;
+  /** The agent selected in the room: its proposals stay inside its channels. */
+  agentId?: string;
 };
 
 export type OrionToolExecution = {
@@ -124,8 +131,11 @@ export class OrionToolsService {
     )
       return fail('invalid', 'proposals_only_in_operations_room');
 
+    // The intent's permission is checked when proposing (and confirming).
+    const perAction = spec.name === 'propose_action' && run.supportsActions;
     if (
       spec.requirement &&
+      !perAction &&
       !(await this.access.allowed(run.access, spec.requirement))
     )
       return fail('denied', 'permission_denied');
@@ -172,6 +182,7 @@ export class OrionToolsService {
             access: run.access,
             requestText: run.requestText ?? '',
             idempotencyKey: `orion:${run.callKey ?? 'call'}`,
+            agentId: run.agentId,
           },
         );
     }

@@ -6,7 +6,14 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  In,
+  IsNull,
+  Raw,
+  Repository,
+} from 'typeorm';
 import { resolveCompanyAwareScope } from '../../../common/context/company-aware-scope';
 import type { RequestContext } from '../../../common/context/request-context.interface';
 import { LeadFlowClientSettingsEntity } from '../../leadflow-settings/entities';
@@ -31,6 +38,7 @@ import {
 } from './leadflow-operations-action-access.service';
 import {
   actionTitle,
+  agentChannelIds,
   agentScopeIssue,
   isDomainIntent,
   normalizeDomainAction,
@@ -42,6 +50,15 @@ import { LeadFlowAgentService } from './leadflow-agent.service';
 
 const AGENCY_CONNECTION = 'agency';
 const EXECUTABLE_INTENTS = RULE_INTENTS;
+
+/** Where a proposal was asked. `assistant` is the person's private chat. */
+export type LeadFlowActionSurface = 'assistant' | 'operations_room';
+
+/** A private chat proposal never shows in the room, to anybody (D13). */
+const notPrivate = () =>
+  Raw((column) => `${column} ->> 'surface' IS DISTINCT FROM 'assistant'`);
+const isPrivate = (action: LeadFlowOperationsActionEntity) =>
+  action.preview?.surface === 'assistant';
 
 type NormalizedAction = {
   targetType: LeadFlowOperationsActionTargetType | null;
@@ -73,11 +90,100 @@ export class LeadFlowOperationsActionService {
   ): Promise<LeadFlowOperationsActionListResponse> {
     const active = await this.resolveActiveSettings(ctx);
     const items = await this.actionsRepository.find({
-      where: this.scope(ctx, active.id),
+      where: { ...this.scope(ctx, active.id), preview: notPrivate() },
       order: { createdAt: 'DESC' },
       take: 30,
     });
     return { items: items.map((item) => this.mapResponse(item)) };
+  }
+
+  /** F9 — the caller's own proposals among these ids; other ids are ignored. */
+  async listOwn(
+    ctx: RequestContext,
+    ids: string[],
+  ): Promise<LeadFlowOperationsActionResponse[]> {
+    if (!ids.length || !ctx.userId) return [];
+    const active = await this.resolveActiveSettings(ctx);
+    const items = await this.actionsRepository.find({
+      where: {
+        ...this.scope(ctx, active.id),
+        createdById: ctx.userId,
+        id: In(ids),
+      },
+    });
+    return items.map((item) => this.mapResponse(item));
+  }
+
+  /** F9 — the caller's proposal of a retried request, if it was stored. */
+  async findByKey(
+    ctx: RequestContext,
+    idempotencyKey: string,
+  ): Promise<LeadFlowOperationsActionResponse | null> {
+    const active = await this.resolveActiveSettings(ctx);
+    const item = await this.actionsRepository.findOne({
+      where: { ...this.scope(ctx, active.id), idempotencyKey },
+    });
+    return item && item.createdById === ctx.userId
+      ? this.mapResponse(item)
+      : null;
+  }
+
+  /** F9 — one proposal of the caller, with the screen it was asked in. */
+  async findOwn(
+    ctx: RequestContext,
+    actionId: string,
+  ): Promise<{
+    action: LeadFlowOperationsActionResponse;
+    surface: LeadFlowActionSurface;
+  } | null> {
+    const active = await this.resolveActiveSettings(ctx);
+    const item = await this.actionsRepository.findOne({
+      where: { id: actionId, ...this.scope(ctx, active.id) },
+    });
+    if (!item || !ctx.userId || item.createdById !== ctx.userId) return null;
+    return {
+      action: this.mapResponse(item),
+      surface: isPrivate(item) ? 'assistant' : 'operations_room',
+    };
+  }
+
+  /**
+   * F9 (D24) — which of these records are tied to one of the channels: a
+   * record with no conversation on them belongs to no agent.
+   */
+  async agentReach(
+    ctx: RequestContext,
+    channelIds: string[],
+    kind: 'contact' | 'opportunity',
+    ids: string[],
+  ): Promise<Set<string>> {
+    if (!channelIds.length || !ids.length) return new Set();
+    const scope = resolveCompanyAwareScope(ctx);
+    const tie =
+      kind === 'contact'
+        ? `SELECT DISTINCT c.contact_id AS id FROM inbox_conversations c
+            WHERE c.contact_id = ANY($6::uuid[])`
+        : `SELECT DISTINCT o.id FROM crm_opportunities o
+             JOIN inbox_conversations c
+               ON (c.id = o.inbox_conversation_id OR c.opportunity_id = o.id)
+              AND c.tenant_id = o.tenant_id AND c.workspace_id = o.workspace_id
+            WHERE o.id = ANY($6::uuid[])`;
+    const rows: Array<{ id: string }> = await this.dataSource.query(
+      `${tie}
+          AND c.tenant_id = $1 AND c.workspace_id = $2
+          AND c.agency_client_id IS NOT DISTINCT FROM $3::uuid
+          AND c.company_context_id IS NOT DISTINCT FROM $4::uuid
+          AND c.channel_id = ANY($5::uuid[])`,
+      [
+        scope.tenantId,
+        scope.workspaceId,
+        scope.agencyClientId,
+        scope.companyContextId,
+        channelIds,
+        ids,
+      ],
+    );
+    return new Set(rows.map((row) => row.id));
   }
 
   /**
@@ -90,6 +196,7 @@ export class LeadFlowOperationsActionService {
     ctx: RequestContext,
     dto: CreateLeadFlowOperationsActionDto,
     access: LeadFlowActionAccess,
+    options: { surface?: LeadFlowActionSurface } = {},
   ): Promise<LeadFlowOperationsActionResponse> {
     const active = await this.resolveActiveSettings(ctx);
     const workspaceId = this.requireWorkspaceId(ctx);
@@ -102,7 +209,12 @@ export class LeadFlowOperationsActionService {
           idempotencyKey,
         },
       });
-      if (existing) return this.mapResponse(existing);
+      if (existing) {
+        // Somebody else's private request is never handed out by its key.
+        if (isPrivate(existing) && existing.createdById !== ctx.userId)
+          throw new ConflictException('Esta proposta já existe.');
+        return this.mapResponse(existing);
+      }
     }
 
     const agent = dto.agentId
@@ -111,6 +223,7 @@ export class LeadFlowOperationsActionService {
     if (agent) this.assertAgentScope(dto.intent, agent, dto.payload);
     const normalized = this.normalize(dto.intent, dto.payload);
     if (agent) normalized.preview.proposedToAgent = true;
+    if (options.surface) normalized.preview.surface = options.surface;
     if (isDomainIntent(dto.intent)) {
       if (
         (dto.intent === 'pause_agent' || dto.intent === 'activate_agent') &&
@@ -124,6 +237,14 @@ export class LeadFlowOperationsActionService {
         normalized.targetId,
         dto.payload,
       );
+      if (agent)
+        await this.assertAgentReach(
+          ctx,
+          agent.id,
+          dto.intent,
+          normalized.targetId,
+          dto.payload,
+        );
     }
     return this.dataSource.transaction(async (manager) => {
       const repository = manager.getRepository(LeadFlowOperationsActionEntity);
@@ -171,6 +292,7 @@ export class LeadFlowOperationsActionService {
     actionId: string,
     dto: ConfirmLeadFlowOperationsActionDto,
     access: LeadFlowActionAccess,
+    options: { own?: boolean } = {},
   ): Promise<LeadFlowOperationsActionResponse> {
     const active = await this.resolveActiveSettings(ctx);
     return this.dataSource.transaction(async (manager) => {
@@ -179,7 +301,8 @@ export class LeadFlowOperationsActionService {
         where: { id: actionId, ...this.scope(ctx, active.id) },
         lock: { mode: 'pessimistic_write' },
       });
-      if (!action) throw new NotFoundException('Proposta não encontrada.');
+      if (!action || !this.reachable(ctx, action, options.own))
+        throw new NotFoundException('Proposta não encontrada.');
       if (action.status === 'confirmed') return this.mapResponse(action);
       if (action.status !== 'pending_confirmation') {
         throw new ConflictException('Esta proposta não está mais pendente.');
@@ -206,7 +329,24 @@ export class LeadFlowOperationsActionService {
             });
           const agent = await this.agents.findScopedEntity(ctx, action.agentId);
           this.assertAgentScope(action.intent, agent, action.payload);
+          await this.assertAgentReach(
+            ctx,
+            agent.id,
+            action.intent,
+            action.targetId,
+            action.payload,
+          );
         }
+        // The card may have waited: a date that has passed no longer runs.
+        const { validationIssues } = normalizeDomainAction(
+          action.intent,
+          action.payload,
+        );
+        if (validationIssues.length)
+          throw new BadRequestException({
+            message: 'A proposta não vale mais. Peça de novo.',
+            validationIssues,
+          });
         await this.assertDomainPermission(
           ctx,
           access,
@@ -237,6 +377,7 @@ export class LeadFlowOperationsActionService {
     ctx: RequestContext,
     actionId: string,
     dto: ConfirmLeadFlowOperationsActionDto,
+    options: { own?: boolean } = {},
   ): Promise<LeadFlowOperationsActionResponse> {
     const active = await this.resolveActiveSettings(ctx);
     return this.dataSource.transaction(async (manager) => {
@@ -245,7 +386,8 @@ export class LeadFlowOperationsActionService {
         where: { id: actionId, ...this.scope(ctx, active.id) },
         lock: { mode: 'pessimistic_write' },
       });
-      if (!action) throw new NotFoundException('Proposta não encontrada.');
+      if (!action || !this.reachable(ctx, action, options.own))
+        throw new NotFoundException('Proposta não encontrada.');
       if (action.status === 'cancelled') return this.mapResponse(action);
       if (action.status !== 'pending_confirmation') {
         throw new ConflictException(
@@ -404,6 +546,56 @@ export class LeadFlowOperationsActionService {
           ? { stageId: payload.stageId ?? null }
           : null;
     await this.access.assert(access, requirement, body);
+  }
+
+  /**
+   * The neutral Orion routes reach only the requester's own proposal; the room
+   * routes reach the context's, except the private chat ones.
+   */
+  private reachable(
+    ctx: RequestContext,
+    action: LeadFlowOperationsActionEntity,
+    own: boolean | undefined,
+  ) {
+    return own
+      ? Boolean(ctx.userId) && action.createdById === ctx.userId
+      : !isPrivate(action);
+  }
+
+  /** D24 — the record an agent was asked to change is one of its channels'. */
+  private async assertAgentReach(
+    ctx: RequestContext,
+    agentId: string,
+    intent: LeadFlowOperationsActionIntent,
+    targetId: string | null,
+    payload: Record<string, unknown>,
+  ) {
+    const record =
+      intent === 'move_opportunity'
+        ? { kind: 'opportunity' as const, id: targetId }
+        : intent === 'update_contact_fields'
+          ? { kind: 'contact' as const, id: targetId }
+          : intent === 'create_appointment'
+            ? {
+                kind: 'contact' as const,
+                id: this.readString(payload.contactId),
+              }
+            : null;
+    // A new record (no id yet) reaches nothing that already exists.
+    if (!record?.id) return;
+    const { items } = await this.agents.list(ctx);
+    const agent = items.find((item) => item.id === agentId);
+    const reach = await this.agentReach(
+      ctx,
+      agent ? agentChannelIds(agent) : [],
+      record.kind,
+      [record.id],
+    );
+    if (!reach.has(record.id))
+      throw new ForbiddenException({
+        code: 'agent_scope_denied',
+        message: 'Este registro não é de um canal deste agente.',
+      });
   }
 
   private async resolveActiveSettings(ctx: RequestContext) {

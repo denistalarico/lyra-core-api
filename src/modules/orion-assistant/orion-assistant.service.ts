@@ -22,6 +22,10 @@ import { OrionLimitError, OrionProviderError } from '../orion/orion.errors';
 import { OrionProvider } from '../orion/orion.provider';
 import type { OrionPeriod } from '../orion/tools/orion-period';
 import type { OrionAccess } from '../orion/tools/orion-tool-access.service';
+import type { OrionProposal } from '../orion/orion.types';
+import type { OrionProposalIntent } from '../orion/tools/orion-proposal.service';
+import { OrionActionService } from './orion-action.service';
+import type { OrionActionRequest } from './orion-actions';
 import {
   OrionAnalysisService,
   type OrionAnalysisCard,
@@ -77,6 +81,8 @@ export type OrionAskInput = {
   requestKey: string;
   /** Room only: an agent answers, limited to its channels (D24). */
   agentId?: string;
+  /** F9 — the screen shows a proposal card and confirms it. */
+  supportsActions?: boolean;
 };
 
 export type OrionAskResult = {
@@ -95,6 +101,10 @@ export type OrionAskResult = {
   limit: 'daily_limit' | null;
   /** F8 — present when an analysis waits for the confirmation of a credit. */
   analysis?: OrionAnalysisCard;
+  /** F9 — a change waiting for the person's click; nothing was changed. */
+  proposal?: OrionProposal;
+  /** F9 — the action recognized, also when it was refused or incomplete. */
+  action?: OrionProposalIntent;
   responder:
     | { type: 'orion' }
     | { type: 'agent'; agentId: string; name: string };
@@ -123,6 +133,7 @@ export class OrionAssistantService {
     private readonly budget: OrionBudgetService,
     private readonly agents: LeadFlowAgentService,
     private readonly analyses: OrionAnalysisService,
+    private readonly actions: OrionActionService,
     @InjectDataSource('agency') private readonly dataSource: DataSource,
     @Optional() private readonly clientArea?: ClientAreaBridgeRegistry,
   ) {}
@@ -142,12 +153,10 @@ export class OrionAssistantService {
     const mayClassify =
       input.access.kind !== 'client_area' ||
       input.access.context.allowAiCostActions === true;
-    if (
-      understood.intent === 'unknown' &&
-      text &&
-      mayClassify &&
-      this.config.available
-    ) {
+    const canClassify = Boolean(text) && mayClassify && this.config.available;
+    let asked = false;
+    if (understood.intent === 'unknown' && canClassify) {
+      asked = true;
       const classified = await this.classify(input, text);
       if (classified === 'daily_limit') limited = true;
       else if (classified) {
@@ -178,13 +187,35 @@ export class OrionAssistantService {
     const passOn = () => reply('', { handled: false });
 
     if (limited) return reply(DAILY_LIMIT_TEXT, { limit: 'daily_limit' });
-    if (intent === 'action' && room) return passOn();
     if (channel && !isQueryIntent(intent)) return reply(PRIVATE_ONLY_TEXT);
 
     const firstName = await this.firstName(input).catch(() => null);
 
     if (intent === 'greeting') return reply(greetingText(firstName));
-    if (intent === 'action') return reply(ACTION_TEXT);
+    if (intent === 'action') {
+      const outcome = await this.actions.handle({
+        access: input.access,
+        ctx: input.ctx,
+        surface: room ? 'operations_room' : 'assistant',
+        text,
+        requestKey: input.requestKey,
+        firstName,
+        agent,
+        supportsActions: input.supportsActions === true,
+        understood: understood.request,
+        classify: () => this.readAction(input, text, canClassify && !asked),
+      });
+      if (outcome)
+        return reply(outcome.text, {
+          action: outcome.intent,
+          proposal: outcome.proposal,
+          links: outcome.links ?? [],
+          fromData: Boolean(outcome.proposal),
+          limit: outcome.limit ?? null,
+        });
+      // The room keeps its free turn and its operational rules.
+      return room ? passOn() : reply(ACTION_TEXT);
+    }
     if (intent === 'analysis') {
       // Nothing to offer here (provider off, or the agency's own people, who
       // have no quota): same answer as before, and the room keeps its turn.
@@ -265,6 +296,17 @@ export class OrionAssistantService {
     return reply(answer.text, { links: answer.links, fromData: true });
   }
 
+  /** Layer 2 for an order: which action and what was named, if anything. */
+  private async readAction(
+    input: OrionAskInput,
+    text: string,
+    may: boolean,
+  ): Promise<OrionActionRequest | null | 'daily_limit'> {
+    if (!may) return null;
+    const read = await this.classify(input, text);
+    return read === 'daily_limit' ? read : (read?.request ?? null);
+  }
+
   /**
    * Layer 2. `null` keeps the rules' answer (provider down or another limit:
    * direct questions still work without AI).
@@ -308,7 +350,8 @@ export class OrionAssistantService {
     let attempts = 0;
     try {
       const completion = await this.provider.classify({
-        system: ORION_CLASSIFIER_PROMPT,
+        // The date last, so the long part stays a cached prefix.
+        system: `${ORION_CLASSIFIER_PROMPT}\n${today(this.config.timeZone)}`,
         user: text,
         idempotencyKey: reservation.id,
       });
@@ -321,7 +364,19 @@ export class OrionAssistantService {
         attempts,
         latencyMs: Date.now() - started,
         // The two enums only, so a retried send can reuse them.
-        toolCalls: [{ name: 'classify', outcome: 'ok', classification }],
+        toolCalls: [
+          {
+            name: 'classify',
+            outcome: 'ok',
+            classification: {
+              intent: classification.intent,
+              period: classification.period,
+              ...(classification.request?.kind === 'action'
+                ? { action: classification.request.intent }
+                : {}),
+            },
+          },
+        ],
       });
       return classification;
     } catch (error) {
@@ -361,6 +416,16 @@ export class OrionAssistantService {
     // The directory's placeholder is not somebody's name.
     return first && first !== 'Usuário' ? first.slice(0, 40) : null;
   }
+}
+
+/** What "amanhã" and "sexta" count from. */
+function today(timeZone: string): string {
+  const now = new Intl.DateTimeFormat('pt-BR', {
+    timeZone,
+    dateStyle: 'full',
+    timeStyle: 'short',
+  }).format(new Date());
+  return `Agora é ${now}, fuso ${timeZone}.`;
 }
 
 /** The classification's scope, from the authenticated principal only. */

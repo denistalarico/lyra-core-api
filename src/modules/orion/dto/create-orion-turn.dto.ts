@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsIn,
   IsNotEmpty,
   IsOptional,
@@ -32,4 +33,9 @@ export class CreateOrionTurnDto {
   @IsOptional()
   @IsUUID()
   clientTurnId?: string;
+
+  /** F9 — the screen confirms proposals on the neutral Orion routes. */
+  @IsOptional()
+  @IsBoolean()
+  supportsActions?: boolean;
 }

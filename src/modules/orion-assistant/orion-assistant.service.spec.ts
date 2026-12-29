@@ -69,13 +69,18 @@ function build(options: { available?: boolean; permission?: string } = {}) {
       .fn()
       .mockResolvedValue({ text: 'cartão', card: { id: 'an-1' } }),
   };
+  const actions = { handle: jest.fn().mockResolvedValue(null) };
   const service = new OrionAssistantService(
     data as never,
-    { available: options.available ?? true } as never,
+    {
+      available: options.available ?? true,
+      timeZone: 'America/Sao_Paulo',
+    } as never,
     provider as never,
     budget as never,
     agents as never,
     analyses as never,
+    actions as never,
     { query: jest.fn().mockResolvedValue([]) } as never,
     {
       resolveActorNames: jest.fn().mockResolvedValue({ u: 'Ana Souza' }),
@@ -90,7 +95,7 @@ function build(options: { available?: boolean; permission?: string } = {}) {
       requestKey: 'k',
       ...extra,
     });
-  return { ask, data, provider, budget, agents, analyses };
+  return { ask, data, provider, budget, agents, analyses, actions };
 }
 
 describe('OrionAssistantService', () => {

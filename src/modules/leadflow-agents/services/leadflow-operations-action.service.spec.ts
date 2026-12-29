@@ -23,6 +23,7 @@ const OTHER_AGENT_ID = '00000000-0000-4000-8000-0000000000e2';
 const OPPORTUNITY_ID = '00000000-0000-4000-8000-0000000000f1';
 const STAGE_ID = '00000000-0000-4000-8000-0000000000f2';
 const PIPELINE_ID = '00000000-0000-4000-8000-0000000000f3';
+const CHANNEL_ID = '00000000-0000-4000-8000-0000000000f4';
 
 function createHarness() {
   const actions: LeadFlowOperationsActionEntity[] = [];
@@ -80,9 +81,18 @@ function createHarness() {
         ? actionRepository
         : eventRepository,
   };
+  // F9 (D24): which records have a conversation on the agent's channel.
+  const channelRecords = new Set([OPPORTUNITY_ID]);
   const dataSource = {
     transaction: <T>(run: (value: typeof manager) => Promise<T>) =>
       run(manager),
+    query: jest.fn((_sql: string, params: unknown[]) =>
+      Promise.resolve(
+        (params[5] as string[])
+          .filter((id) => channelRecords.has(id))
+          .map((id) => ({ id })),
+      ),
+    ),
   };
   const settingsRepository = {
     findOne: jest.fn().mockResolvedValue(settings),
@@ -115,6 +125,16 @@ function createHarness() {
         : Promise.reject(new NotFoundException('Agente não encontrado.'));
     }),
   };
+  Object.assign(agents, {
+    list: jest.fn(() =>
+      Promise.resolve({
+        items: [...agentRows.keys()].map((id) => ({
+          id,
+          channels: [{ externalRef: CHANNEL_ID, status: 'active' }],
+        })),
+      }),
+    ),
+  });
   const access = { assert: jest.fn().mockResolvedValue(undefined) };
   const executor = {
     execute: jest.fn((_ctx: unknown, action: LeadFlowOperationsActionEntity) =>
@@ -157,6 +177,7 @@ function createHarness() {
     executor,
     principal,
     agentRows,
+    channelRecords,
   };
 }
 
@@ -416,6 +437,91 @@ describe('LeadFlowOperationsActionService', () => {
       ).rejects.toBeInstanceOf(ForbiddenException);
       const allowed = await move(OTHER_AGENT_ID, PIPELINE_ID);
       expect(allowed.targetType).toBe('opportunity');
+
+      // D24: the card left her channels, at confirmation and when proposing.
+      harness.channelRecords.clear();
+      await expect(
+        harness.service.confirm(
+          harness.ctx,
+          allowed.id,
+          { expectedRevision: allowed.revision },
+          harness.principal,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'agent_scope_denied' } });
+      await expect(move(OTHER_AGENT_ID, PIPELINE_ID)).rejects.toMatchObject({
+        response: { code: 'agent_scope_denied' },
+      });
+      expect(harness.executor.execute).not.toHaveBeenCalled();
+    });
+
+    it('F9: only the requester reaches a private chat proposal, and the room never', async () => {
+      const harness = createHarness();
+      const asked = await harness.service.propose(
+        harness.ctx,
+        {
+          intent: 'create_contact',
+          requestText: 'cria o contato Ana',
+          payload: { displayName: 'Ana' },
+        },
+        harness.principal,
+        { surface: 'assistant' },
+      );
+      const revision = { expectedRevision: asked.revision };
+      const other = { ...harness.ctx, userId: 'someone-else' };
+      for (const attempt of [
+        harness.service.confirm(
+          harness.ctx,
+          asked.id,
+          revision,
+          harness.principal,
+        ),
+        harness.service.cancel(harness.ctx, asked.id, revision),
+        harness.service.confirm(other, asked.id, revision, harness.principal, {
+          own: true,
+        }),
+        harness.service.cancel(other, asked.id, revision, { own: true }),
+      ])
+        await expect(attempt).rejects.toBeInstanceOf(NotFoundException);
+      await expect(
+        harness.service.findOwn(other, asked.id),
+      ).resolves.toBeNull();
+      expect(harness.executor.execute).not.toHaveBeenCalled();
+      await expect(
+        harness.service.confirm(
+          harness.ctx,
+          asked.id,
+          revision,
+          harness.principal,
+          { own: true },
+        ),
+      ).resolves.toMatchObject({ status: 'confirmed' });
+      expect(harness.executor.execute).toHaveBeenCalledTimes(1);
+    });
+
+    it('F9: a card whose date passed while waiting no longer runs', async () => {
+      const harness = createHarness();
+      const proposed = await harness.service.propose(
+        harness.ctx,
+        {
+          intent: 'create_appointment',
+          requestText: 'marca reunião',
+          payload: { title: 'Reunião', startAt: '2099-01-05T13:00:00Z' },
+        },
+        harness.principal,
+      );
+      harness.actions[0].payload = {
+        title: 'Reunião',
+        startAt: '2020-01-05T13:00:00Z',
+      };
+      await expect(
+        harness.service.confirm(
+          harness.ctx,
+          proposed.id,
+          { expectedRevision: proposed.revision },
+          harness.principal,
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(harness.executor.execute).not.toHaveBeenCalled();
     });
 
     it('an agent from another context cannot receive a proposal', async () => {

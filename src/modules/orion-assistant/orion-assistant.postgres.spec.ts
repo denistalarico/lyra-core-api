@@ -25,6 +25,8 @@ import { ClientAreaAuthorizationService } from '../client-area/services/client-a
 import { ClientAreaMembershipService } from '../client-area/services/client-area-membership.service';
 import { ClientConversationOrionModule } from '../client-conversations/client-conversation-orion.module';
 import { ClientConversationsModule } from '../client-conversations/client-conversations.module';
+import { LeadFlowOperationsActionService } from '../leadflow-agents/services/leadflow-operations-action.service';
+import { LeadFlowClientAreaModule } from '../leadflow-client-area/leadflow-client-area.module';
 import { OrionBudgetService } from '../orion/orion-budget.service';
 import { OrionConfigService } from '../orion/orion-config.service';
 import { OrionProviderError } from '../orion/orion.errors';
@@ -148,6 +150,8 @@ run('F7 Orion private conversation (PostgreSQL, real guards)', () => {
         ClientConversationsModule,
         ClientConversationOrionModule,
         OrionAssistantModule,
+        // Registers the scope adapters a client's write is proved against (F9).
+        LeadFlowClientAreaModule,
       ],
       providers: [JwtStrategy, TenantContextAuthority],
     })
@@ -569,6 +573,309 @@ run('F7 Orion private conversation (PostgreSQL, real guards)', () => {
       intent: 'conversations',
     });
     expect(conversations?.text).toContain('0 conversas');
+  });
+
+  describe('F9 actions with a click', () => {
+    type Card = {
+      id: string;
+      status: string;
+      revision: number;
+      canConfirm: boolean;
+      summary: string;
+    };
+    type Reply = Message & { proposal?: Card };
+    let salesMembership = '';
+
+    const order = async (label: string, text: string) => {
+      const response = await http()
+        .post(`${orion(A)}/messages`)
+        .set('Authorization', `Bearer ${await token(label)}`)
+        .send({
+          text,
+          clientMessageId: randomUUID(),
+          supportsActions: true,
+        })
+        .expect(201);
+      return (response.body as { messages: Reply[] }).messages[1];
+    };
+    const act = async (
+      label: string,
+      card: Card,
+      verb: 'confirm' | 'cancel',
+      company = A,
+    ) =>
+      http()
+        .post(`${orion(company)}/actions/${card.id}/${verb}`)
+        .set('Authorization', `Bearer ${await token(label)}`)
+        .send({ expectedRevision: card.revision });
+    const contacts = async (name: string) =>
+      (
+        await db.query<Array<{ total: number }>>(
+          `SELECT count(*)::int AS total FROM contacts c
+             JOIN leadflow_contact_companies l ON l.contact_id = c.id
+            WHERE c.display_name = $1 AND l.company_context_id = $2`,
+          [name, A],
+        )
+      )[0].total;
+    const code = (response: { body: unknown }) =>
+      (response.body as { code?: string }).code;
+    const crm = (level: string | null) =>
+      level
+        ? db.query(
+            `INSERT INTO client_area_member_module_access (membership_id,module_key,level,granted_by_user_id,granted_by_surface)
+             VALUES ($1,'leadflow_crm',$2,$3,'agency')`,
+            [salesMembership, level, OP],
+          )
+        : db.query(
+            `DELETE FROM client_area_member_module_access WHERE membership_id = $1 AND module_key = 'leadflow_crm'`,
+            [salesMembership],
+          );
+
+    beforeAll(async () => {
+      salesMembership = memberMembership;
+      await db.query(
+        `UPDATE client_area_company_settings
+            SET module_settings = module_settings || '{"leadflow_crm":{"enabled":true}}'
+          WHERE company_context_id = $1`,
+        [A],
+      );
+      await db.query(
+        `INSERT INTO leadflow_client_settings (tenant_id,workspace_id,context_type,agency_client_id,company_context_id,business_mode_key)
+         VALUES ($1,$2,'client',$3,$4,'restaurants_food')`,
+        [T, W, clientX, A],
+      );
+      // LeadFlow ready for company A: product, entitlement and consent.
+      await db.query(
+        `INSERT INTO agency_client_company_products (tenant_id,workspace_id,agency_client_id,company_context_id,product_key,status)
+         VALUES ($1,$2,$3,$4,'leadflow','active')`,
+        [T, W, clientX, A],
+      );
+      await db.query(
+        `INSERT INTO tenant_product_entitlements (tenant_id,product_key,status,source) VALUES ($1,'leadflow','active','manual')`,
+        [MT],
+      );
+      const [notice] = await db.query<
+        Array<{ id: string; version: number; content_hash: string }>
+      >(
+        `INSERT INTO leadflow_telemetry_consent_notices (purpose_key,version,locale,title,body,content_hash,categories,retention_days,k_anonymity_threshold,legal_review_status,status,effective_at)
+         SELECT 'platform_essential_processing',COALESCE(max(version),0)+1,'pt-BR','F9 TEST NOTICE','TEST ONLY',$1,'[]',365,5,'approved','active',now()
+           FROM leadflow_telemetry_consent_notices WHERE purpose_key='platform_essential_processing'
+         RETURNING id,version,content_hash`,
+        ['9'.repeat(64)],
+      );
+      await db.query(
+        `INSERT INTO leadflow_telemetry_consents (tenant_id,workspace_id,agency_client_id,company_context_id,context_type,notice_id,purpose_key,status,actor_surface,notice_version,notice_content_hash,occurred_at)
+         VALUES ($1,$2,$3,$4,'client',$5,'platform_essential_processing','opted_in','client_area',$6,$7,now())`,
+        [T, W, clientX, A, notice.id, notice.version, notice.content_hash],
+      );
+      // A salesperson: the CRM, and nothing about configuring agents.
+      await crm('operator');
+    });
+
+    it('nothing changes without the click, and one click runs once', async () => {
+      const reply = await order('member-a', 'crie o contato Paula Vendas');
+      const card = reply.proposal!;
+      expect(card).toMatchObject({
+        status: 'pending_confirmation',
+        canConfirm: true,
+      });
+      expect(await contacts('Paula Vendas')).toBe(0);
+      // Nobody else's, of this company or another.
+      expect((await act('owner-a', card, 'confirm')).status).toBe(404);
+      expect((await act('owner-b', card, 'confirm', B)).status).toBe(404);
+
+      const done = await act('member-a', card, 'confirm');
+      expect(done.status).toBe(200);
+      expect(done.body).toMatchObject({ proposal: { status: 'confirmed' } });
+      expect((await act('member-a', card, 'confirm')).status).toBe(200);
+      expect(await contacts('Paula Vendas')).toBe(1);
+      expect(
+        (await history('member-a')).messages.find((m) => m.id === reply.id),
+      ).toMatchObject({ proposal: { status: 'confirmed' } });
+    });
+
+    it('the permission is checked again at the click', async () => {
+      const card = (await order('member-a', 'crie o contato Rui Revogado'))
+        .proposal!;
+      await crm(null);
+      const denied = await act('member-a', card, 'confirm');
+      expect(denied.status).toBe(403);
+      expect(code(denied)).toBe('orion_action_denied');
+      expect(await contacts('Rui Revogado')).toBe(0);
+
+      // And without the key there is no card at all.
+      const refused = await order('member-a', 'crie o contato Sem Acesso');
+      expect(refused.proposal).toBeUndefined();
+      expect(refused.text).toContain('não permite criar contatos');
+      expect(refused.text).toContain('não fiz nada');
+      await crm('operator');
+    });
+
+    it('edits the contact the person may edit, and refuses another’s as the screen does', async () => {
+      const create = async (label: string, name: string) => {
+        const card = (await order(label, `crie o contato ${name}`)).proposal!;
+        expect((await act(label, card, 'confirm')).status).toBe(200);
+      };
+      await create('member-a', 'Meu Lead');
+      await create('owner-a', 'Lead Alheio');
+
+      const edit = (
+        await order('member-a', 'mude o cargo de Meu Lead para Gerente')
+      ).proposal!;
+      expect((await act('member-a', edit, 'confirm')).status).toBe(200);
+
+      const refused = await order(
+        'member-a',
+        'mude o cargo de Lead Alheio para Gerente',
+      );
+      expect(refused.proposal).toBeUndefined();
+      expect(refused.text).toContain('não permite');
+      expect(refused.text).toContain('não fiz nada');
+    });
+
+    it('a viewer of the CRM gets the refusal, and forbidden never exists', async () => {
+      await crm(null);
+      await crm('viewer');
+      const viewer = await order('member-a', 'crie o contato Só Olho');
+      expect(viewer.proposal).toBeUndefined();
+      await crm(null);
+      await crm('operator');
+      const forbidden = await order('owner-a', 'paga a fatura');
+      expect(forbidden.proposal).toBeUndefined();
+      expect(forbidden.text).toContain('por segurança');
+    });
+
+    it('the room never lists a private proposal, and erasing cancels it', async () => {
+      const card = (await order('member-a', 'crie o contato Privado'))
+        .proposal!;
+      const actions = app.get(LeadFlowOperationsActionService, {
+        strict: false,
+      });
+      const room = {
+        tenantId: T,
+        workspaceId: W,
+        userId: OP,
+        managedContext: {
+          productKey: 'leadflow' as const,
+          operatingMode: 'client' as const,
+          clientId: clientX,
+          companyContextId: A,
+          managedTenantId: null,
+        },
+      };
+      const listed = await actions.list(room);
+      expect(listed.items.map((item) => item.id)).not.toContain(card.id);
+      await expect(
+        actions.cancel(room, card.id, { expectedRevision: card.revision }),
+      ).rejects.toMatchObject({ status: 404 });
+
+      await http()
+        .delete(`${orion(A)}/messages`)
+        .set('Authorization', `Bearer ${await token('member-a')}`)
+        .expect(200);
+      const [row] = await db.query<
+        Array<{ status: string; request_text: string; events: number }>
+      >(
+        `SELECT a.status, a.request_text,
+                (SELECT count(*)::int FROM leadflow_operations_action_events e WHERE e.action_id = a.id) AS events
+           FROM leadflow_operations_actions a WHERE a.id = $1`,
+        [card.id],
+      );
+      expect(row).toEqual({
+        status: 'cancelled',
+        request_text: '(apagado)',
+        events: 2,
+      });
+      expect((await act('member-a', card, 'confirm')).status).toBe(409);
+    });
+
+    it('an agent reaches only records with a conversation on its channels', async () => {
+      const one = async (sql: string, params: unknown[]) =>
+        (
+          await db.query<Array<{ id: string }>>(`${sql} RETURNING id`, params)
+        )[0].id;
+      const scope = [T, W];
+      const channel_ = await one(
+        `INSERT INTO inbox_channels (tenant_id,workspace_id,name,scope_kind) VALUES ($1,$2,'f9','agency')`,
+        scope,
+      );
+      const inside = await one(
+        `INSERT INTO contacts (tenant_id,workspace_id,type,display_name) VALUES ($1,$2,'person','Dentro')`,
+        scope,
+      );
+      const outside = await one(
+        `INSERT INTO contacts (tenant_id,workspace_id,type,display_name) VALUES ($1,$2,'person','Fora')`,
+        scope,
+      );
+      await one(
+        `INSERT INTO inbox_conversations (tenant_id,workspace_id,channel_id,contact_id,scope_kind) VALUES ($1,$2,$3,$4,'agency')`,
+        [...scope, channel_, inside],
+      );
+      const [{ id: opportunity }] = await db.query<Array<{ id: string }>>(
+        `SELECT o.id FROM crm_opportunities o WHERE o.tenant_id = $1 AND o.title = 'mine'`,
+        [T],
+      );
+      const [{ channel_id: mine }] = await db.query<
+        Array<{ channel_id: string }>
+      >(
+        `SELECT c.channel_id FROM crm_opportunities o JOIN inbox_conversations c ON c.id = o.inbox_conversation_id WHERE o.id = $1`,
+        [opportunity],
+      );
+      const actions = app.get(LeadFlowOperationsActionService, {
+        strict: false,
+      });
+      const ctx = { tenantId: T, workspaceId: W, userId: OP };
+      expect([
+        ...(await actions.agentReach(ctx, [channel_], 'contact', [
+          inside,
+          outside,
+        ])),
+      ]).toEqual([inside]);
+      expect([
+        ...(await actions.agentReach(ctx, [mine], 'opportunity', [
+          opportunity,
+        ])),
+      ]).toEqual([opportunity]);
+      expect(
+        await actions.agentReach(ctx, [channel_], 'opportunity', [opportunity]),
+      ).toEqual(new Set());
+    });
+
+    it('the tenant has a ceiling of turns at the same time', async () => {
+      const budget = app.get(OrionBudgetService, { strict: false });
+      const config = app.get(OrionConfigService, { strict: false });
+      const before = config.tenantConcurrentLimit;
+      Object.assign(config, { tenantConcurrentLimit: 1 });
+      const reserve = () =>
+        budget.reserve({
+          scope: {
+            tenantId: T,
+            workspaceId: W,
+            agencyClientId: null,
+            companyContextId: null,
+            userId: OP,
+            principal: 'agency',
+            surface: 'operations_room',
+          },
+          idempotencyKey: randomUUID(),
+          provider: 'mock',
+          model: 'mock',
+          promptVersion: 'test',
+        });
+      try {
+        const first = await reserve();
+        await expect(reserve()).rejects.toMatchObject({ code: 'orion_busy' });
+        await budget.succeed(first, {
+          usage: {},
+          rounds: 1,
+          attempts: 1,
+          latencyMs: 1,
+          toolCalls: [],
+        });
+      } finally {
+        Object.assign(config, { tenantConcurrentLimit: before });
+      }
+    });
   });
 
   describe('F8 analyses with credits', () => {

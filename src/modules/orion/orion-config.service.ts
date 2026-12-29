@@ -99,6 +99,14 @@ export class OrionConfigService implements OnModuleInit {
     10_000,
   );
 
+  /** F9 — turns of one tenant waiting on the provider at the same time. */
+  readonly tenantConcurrentLimit = boundedInteger(
+    'ORION_TENANT_CONCURRENT_LIMIT',
+    5,
+    1,
+    100,
+  );
+
   /** D-OR-1: LLM turns per user per rolling hour. */
   readonly userHourlyLimit = boundedInteger(
     'ORION_USER_HOURLY_LIMIT',

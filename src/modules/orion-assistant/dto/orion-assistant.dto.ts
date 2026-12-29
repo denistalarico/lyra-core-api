@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -23,6 +24,11 @@ export class AskOrionDto {
   @IsOptional()
   @IsUUID()
   clientTurnId?: string;
+
+  /** F9 — the screen shows the proposal card and confirms on the Orion routes. */
+  @IsOptional()
+  @IsBoolean()
+  supportsActions?: boolean;
 }
 
 /** A message of the private conversation with the Orion. */
@@ -37,4 +43,9 @@ export class SendOrionMessageDto {
   /** Client-generated: a retry never stores or pays twice. */
   @IsUUID()
   clientMessageId!: string;
+
+  /** F9 — the screen shows the proposal card and confirms it. */
+  @IsOptional()
+  @IsBoolean()
+  supportsActions?: boolean;
 }

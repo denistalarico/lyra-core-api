@@ -107,12 +107,17 @@ export class OrionBudgetService {
         MONTH_SPEND_SQL,
         [scope.tenantId],
       );
-      const [hour]: Array<{ turns: number }> = await manager.query(
-        `SELECT count(*)::int AS turns FROM orion_turns
-          WHERE tenant_id = $1 AND user_id = $2
-            AND created_at > now() - interval '1 hour'`,
-        [scope.tenantId, scope.userId],
-      );
+      // F9 — `running` is the tenant's simultaneous ceiling; a reservation
+      // older than any turn can last is a dead one.
+      const [hour]: Array<{ turns: number; running: number }> =
+        await manager.query(
+          `SELECT count(*) FILTER (WHERE user_id = $2)::int AS turns,
+                  count(*) FILTER (WHERE status = 'reserved'
+                    AND created_at > now() - interval '5 minutes')::int AS running
+             FROM orion_turns
+            WHERE tenant_id = $1 AND created_at > now() - interval '1 hour'`,
+          [scope.tenantId, scope.userId],
+        );
       // F7 — the hidden daily ceiling of the client side, per person and
       // per company; the agency keeps only the hourly one.
       const [day]: Array<{ user_turns: number; company_turns: number }> =
@@ -138,12 +143,14 @@ export class OrionBudgetService {
           userTurnsLastHour: Number(hour?.turns ?? 0),
           userTurnsToday: Number(day?.user_turns ?? 0),
           companyTurnsToday: Number(day?.company_turns ?? 0),
+          tenantTurnsRunning: Number(hour?.running ?? 0),
         },
         {
           monthlyBudgetUsd: this.config.tenantMonthlyBudgetUsd,
           userHourlyLimit: this.config.userHourlyLimit,
           userDailyLimit: this.config.userDailyLimit,
           companyDailyLimit: this.config.companyDailyLimit,
+          tenantConcurrentLimit: this.config.tenantConcurrentLimit,
           reserveUsd: reservedCostUsd,
         },
       );
@@ -362,12 +369,14 @@ export function assertOrionLimits(
     userTurnsLastHour: number;
     userTurnsToday?: number;
     companyTurnsToday?: number;
+    tenantTurnsRunning?: number;
   },
   limits: {
     monthlyBudgetUsd: number;
     userHourlyLimit: number;
     userDailyLimit?: number;
     companyDailyLimit?: number;
+    tenantConcurrentLimit?: number;
     reserveUsd: number;
   },
 ): void {
@@ -378,6 +387,11 @@ export function assertOrionLimits(
     throw new OrionLimitError('orion_daily_limit');
   if (snapshot.userTurnsLastHour >= limits.userHourlyLimit)
     throw new OrionLimitError('orion_rate_limited');
+  if (
+    (snapshot.tenantTurnsRunning ?? 0) >=
+    (limits.tenantConcurrentLimit ?? Infinity)
+  )
+    throw new OrionLimitError('orion_busy');
   if (
     snapshot.monthSpendUsd + limits.reserveUsd >
     limits.monthlyBudgetUsd + 0.000001
