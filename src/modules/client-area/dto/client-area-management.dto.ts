@@ -38,6 +38,7 @@ export class PatchClientAreaSettingsDto {
   defaultRole?: ClientAreaRole;
   @IsOptional() @IsBoolean() approvalsDefaultEnabled?: boolean;
   @IsOptional() @IsBoolean() conversationsDefaultEnabled?: boolean;
+  @IsOptional() @IsBoolean() anonymizeTeam?: boolean;
   @IsOptional() @IsIn(['default', 'custom']) domainMode?: 'default' | 'custom';
   @IsOptional() @IsString() @MaxLength(253) customDomain?: string | null;
 }

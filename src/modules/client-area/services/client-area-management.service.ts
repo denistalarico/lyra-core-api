@@ -169,6 +169,7 @@ export class ClientAreaManagementService {
         defaultRole: 'client_viewer',
         approvalsDefaultEnabled: false,
         conversationsDefaultEnabled: false,
+        anonymizeTeam: false,
         domainMode: 'default',
         domainVerificationStatus: 'not_configured',
       })
@@ -239,6 +240,7 @@ export class ClientAreaManagementService {
               ? 'not_configured'
               : current.domainVerificationStatus,
         displayName: trimOrNull(dto.displayName ?? current.displayName),
+        anonymizeTeam: dto.anonymizeTeam ?? current.anonymizeTeam,
         loginHeading: trimOrNull(dto.loginHeading ?? current.loginHeading),
         loginSupportingText: trimOrNull(
           dto.loginSupportingText ?? current.loginSupportingText,
@@ -640,6 +642,19 @@ export class ClientAreaManagementService {
         backgroundColor: settings.loginBackgroundColor,
         imageUrl: settings.loginImageUrl ?? null,
       },
+    };
+  }
+
+  /** F6 (D15) — how the agency's people are shown to the client. */
+  async teamIdentity(tenantId: string, workspaceId: string) {
+    const [settings, brand] = await Promise.all([
+      this.getSettings(tenantId, workspaceId),
+      this.branding(tenantId, workspaceId),
+    ]);
+    return {
+      anonymized: settings.anonymizeTeam === true,
+      teamName: `Equipe ${brand.displayName}`,
+      avatarUrl: brand.markLightUrl ?? brand.logoLightUrl,
     };
   }
 

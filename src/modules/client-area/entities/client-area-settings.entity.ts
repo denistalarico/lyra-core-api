@@ -121,6 +121,12 @@ export class ClientAreaSettingsEntity {
   })
   conversationsDefaultEnabled!: boolean;
   /**
+   * F6 (D15) — shows every agency person to the client as "Equipe [Agência]".
+   * Applied when conversations are read, so it covers the history too.
+   */
+  @Column({ name: 'anonymize_team', type: 'boolean', default: false })
+  anonymizeTeam!: boolean;
+  /**
    * PD3 — the agency consumes its own Client Area as a second surface. A
    * separate switch from `enabled` so the agency can run the Client Area for
    * its clients without opening a self-context, and so turning the

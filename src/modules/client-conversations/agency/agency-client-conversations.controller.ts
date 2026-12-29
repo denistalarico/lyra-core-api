@@ -653,7 +653,13 @@ export class AgencyClientConversationsController {
       userId: user.sub,
       lastReadAt: state.lastReadAt,
     };
-    this.clientRealtime.broadcastReadUpdated(payload);
+    // D15 — an anonymized operator's id never reaches the client's room.
+    this.clientRealtime.broadcastReadUpdated({
+      ...payload,
+      userId: (await this.conversations.teamAnonymized(scope))
+        ? null
+        : user.sub,
+    });
     this.agencyRealtime.broadcastReadUpdated(payload);
 
     return state;

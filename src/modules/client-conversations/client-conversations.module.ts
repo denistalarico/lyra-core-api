@@ -103,6 +103,7 @@ const AGENCY_CONNECTION = 'agency';
     ClientConversationTimelineService,
     ClientConversationApprovalsRegistry,
     ClientConversationAssistantRegistry,
+    ClientConversationNotificationPublisher,
     AgencyClientConversationAccessService,
     ClientConversationsGateway,
     AgencyClientConversationsGateway,

@@ -11,6 +11,7 @@ import { AgencyClient } from '../../clients/entities/agency-client.entity';
 import { AgencyClientCompanyContext } from '../../clients/entities/agency-client-company-context.entity';
 import { AgencyClientStatus } from '../../clients/enums';
 import { ClientAreaMembershipEntity } from '../../client-area/entities/client-area-membership.entity';
+import { ClientAreaManagementService } from '../../client-area/services/client-area-management.service';
 import {
   AgencyUserProfileEntity,
   AgencyWorkspaceUserEntity,
@@ -22,6 +23,7 @@ import {
   isUuid,
   timelineSourceRank,
   type ClientConversationApprovalCard,
+  type ClientConversationMeetingCard,
   type ClientConversationSettingsRequestCard,
   type ClientConversationCursor,
   type ClientConversationMessageKind,
@@ -44,6 +46,12 @@ import {
   setPinned,
   toggleReaction,
 } from './client-conversation-message-actions';
+import {
+  AGENCY_TEAM_MENTION,
+  AGENCY_TEAM_PARTICIPANT_ID,
+  maskAgencyMentions,
+  maskAgencyMetadata,
+} from './client-conversation-team-mask';
 
 const AGENCY_CONNECTION = 'agency';
 
@@ -124,6 +132,8 @@ export type ConversationSenderView = {
   avatarUrl: string | null;
   /** True when the reader wrote it (aligns the bubble per person, not side). */
   isReader: boolean;
+  /** F6 (D15) — "Equipe [Agência]", on agency authors read by the client. */
+  teamName?: string;
 };
 
 /** F9 — who reads a projection, so identity is shaped for their surface. */
@@ -180,6 +190,19 @@ export type ConversationParticipantView = {
   joinedAt: Date;
 };
 
+/** F6 — one entry of the channel's participants as the Client Area sees it. */
+export type ClientConversationMemberView = {
+  id: string;
+  displayName: string;
+  surface: 'agency' | 'client_area';
+  avatarUrl: string | null;
+  isReader: boolean;
+  /** Agency entries only (D15). */
+  teamName?: string;
+  /** Anonymized team only: what `@` inserts instead of `displayName`. */
+  mentionName?: string;
+};
+
 /** TC-CL1 — someone who could be seated, and whether they already are. */
 export type ConversationMemberCandidateView = {
   surface: 'agency' | 'client_area';
@@ -222,7 +245,17 @@ export class ClientConversationsService {
     private readonly workspaceUsers: Repository<AgencyWorkspaceUserEntity>,
     @InjectRepository(AgencyUserProfileEntity, AGENCY_CONNECTION)
     private readonly profiles: Repository<AgencyUserProfileEntity>,
+    private readonly management: ClientAreaManagementService,
   ) {}
+
+  private teamIdentity(scope: ClientConversationScope) {
+    return this.management.teamIdentity(scope.tenantId, scope.workspaceId);
+  }
+
+  /** F6 (D15) — whether agency people are hidden from this workspace's clients. */
+  async teamAnonymized(scope: ClientConversationScope): Promise<boolean> {
+    return (await this.teamIdentity(scope)).anonymized;
+  }
 
   /**
    * Validates that the scope names a real, active Company Context of a real,
@@ -752,6 +785,13 @@ export class ClientConversationsService {
       where: { id: participantId, conversationId: conversation.id },
     });
     if (!seat) throw conversationNotFound();
+    // D15 — this route is the Client Area's: an agency photo is not served.
+    if (
+      seat.participantSurface === 'agency' &&
+      (await this.teamAnonymized(scope))
+    ) {
+      throw conversationNotFound();
+    }
     const profile = await this.profiles.findOne({
       where: { tenantId: scope.tenantId, userId: seat.userId },
     });
@@ -768,6 +808,9 @@ export class ClientConversationsService {
    * avatar is a facade URL by seat id and `senderUserId` is kept only when it
    * is the id of a live seat — the client never learns the id of somebody
    * who is not in the room.
+   *
+   * F6 (D15) — every Client Area projection of a message goes through here, so
+   * this is also where an anonymized team loses name, photo and ids.
    */
   async withSenders(
     scope: ClientConversationScope,
@@ -775,21 +818,45 @@ export class ClientConversationsService {
     messages: ConversationMessageView[],
     reader: ConversationReader,
   ): Promise<ConversationMessageView[]> {
+    if (!messages.length) return [];
+    const forClient = reader.surface === 'client_area';
+    const team = forClient ? await this.teamIdentity(scope) : null;
+    const hidden = team?.anonymized ? team : null;
     const authored = messages.filter((message) => message.senderUserId);
-    if (!authored.length) {
+    // A card has no author, but can still carry agency reactions and pins.
+    if (!authored.length && !hidden) {
       return messages.map((message) => ({ ...message, sender: null }));
     }
     const seats = await this.participants.find({ where: { conversationId } });
     const seatBy = new Map(
       seats.map((seat) => [`${seat.participantSurface}:${seat.userId}`, seat]),
     );
-    const identity = await this.identities(
-      scope,
-      authored.map((message) => message.senderUserId as string),
+    const agencySeats = seats.filter(
+      (seat) => seat.participantSurface === 'agency',
     );
-    const forClient = reader.surface === 'client_area';
+    const identity = await this.identities(scope, [
+      ...authored.map((message) => message.senderUserId as string),
+      ...(hidden ? agencySeats.map((seat) => seat.userId) : []),
+    ]);
 
-    return messages.map((message) => {
+    const projected = messages.map((message) => {
+      if (
+        hidden &&
+        message.senderSurface === 'agency' &&
+        message.senderUserId
+      ) {
+        return {
+          ...message,
+          senderUserId: null,
+          sender: {
+            participantId: AGENCY_TEAM_PARTICIPANT_ID,
+            displayName: hidden.teamName,
+            avatarUrl: hidden.avatarUrl,
+            isReader: false,
+            teamName: hidden.teamName,
+          },
+        };
+      }
       const seat = message.senderUserId
         ? seatBy.get(`${message.senderSurface}:${message.senderUserId}`)
         : undefined;
@@ -823,9 +890,140 @@ export class ClientConversationsService {
           isReader:
             message.senderSurface === reader.surface &&
             message.senderUserId === reader.userId,
+          ...(team && message.senderSurface === 'agency'
+            ? { teamName: team.teamName }
+            : {}),
         },
       };
     });
+
+    if (!hidden) return projected;
+    return this.hideAgencyContent(
+      conversationId,
+      projected,
+      new Set(agencySeats.map((seat) => seat.id)),
+      // The e-mail too: it is what `@` inserted for a profile with no name.
+      agencySeats.flatMap((seat) => {
+        const who = identity.get(seat.userId);
+        return [who?.displayName ?? '', who?.email ?? ''];
+      }),
+      hidden.teamName,
+    );
+  }
+
+  /** D15 — mentions, quotes, reactions and pins of an anonymized team. */
+  private async hideAgencyContent(
+    conversationId: string,
+    messages: ConversationMessageView[],
+    agencySeatIds: ReadonlySet<string>,
+    agencyNames: string[],
+    teamName: string,
+  ): Promise<ConversationMessageView[]> {
+    const quotedId = (message: ConversationMessageView) => {
+      const id = (message.metadata?.replyTo as { id?: unknown } | undefined)
+        ?.id;
+      return isUuid(id) ? id : null;
+    };
+    const ids = [
+      ...new Set(messages.flatMap((message) => quotedId(message) ?? [])),
+    ];
+    const targets = ids.length
+      ? await this.messages.find({
+          where: { conversationId, id: In(ids) },
+          select: {
+            id: true,
+            senderSurface: true,
+            senderUserId: true,
+            body: true,
+          },
+        })
+      : [];
+    const targetBy = new Map(targets.map((target) => [target.id, target]));
+
+    return messages.map((message) => {
+      const id = quotedId(message);
+      const target = id ? targetBy.get(id) : undefined;
+      const stored = message.metadata?.replyTo as
+        | { body?: unknown }
+        | undefined;
+      // Cut from the whole original, so a name truncated by the excerpt
+      // cannot slip past the mention mask.
+      const original =
+        target?.body?.trim() ||
+        (typeof stored?.body === 'string' ? stored.body : '');
+      const quote = id
+        ? {
+            body: replyQuote(
+              {
+                id,
+                body: maskAgencyMentions(original, agencyNames),
+                hasAttachments: false,
+              },
+              null,
+            ).body,
+            ...(target?.senderSurface === 'agency' && target.senderUserId
+              ? { senderDisplayName: teamName }
+              : {}),
+          }
+        : null;
+      return {
+        ...message,
+        body: maskAgencyMentions(message.body, agencyNames),
+        metadata: maskAgencyMetadata(message.metadata, agencySeatIds, quote),
+      };
+    });
+  }
+
+  /**
+   * F9 — the channel's participants for the Client Area. With the team
+   * anonymized (D15) all agency seats collapse into one "Equipe [Agência]".
+   */
+  async listClientMembers(
+    scope: ClientConversationScope,
+    conversationId: string,
+    readerUserId: string,
+  ): Promise<ClientConversationMemberView[]> {
+    const [members, team] = await Promise.all([
+      this.listParticipants(scope, conversationId),
+      this.teamIdentity(scope),
+    ]);
+    const views = members
+      .filter((member) => !team.anonymized || member.surface !== 'agency')
+      .map((member): ClientConversationMemberView => {
+        const agency = member.surface === 'agency';
+        return {
+          id: member.id,
+          // An agency e-mail never stands in for a missing name here.
+          displayName:
+            agency && member.displayName === member.email
+              ? 'Equipe da agência'
+              : member.displayName,
+          surface: member.surface,
+          avatarUrl: member.avatarVersion
+            ? clientSeatAvatarUrl(
+                scope,
+                conversationId,
+                member.id,
+                member.avatarVersion,
+              )
+            : null,
+          isReader:
+            member.surface === 'client_area' && member.userId === readerUserId,
+          ...(agency ? { teamName: team.teamName } : {}),
+        };
+      });
+    if (team.anonymized && members.some((m) => m.surface === 'agency')) {
+      views.unshift({
+        id: AGENCY_TEAM_PARTICIPANT_ID,
+        displayName: team.teamName,
+        surface: 'agency',
+        avatarUrl: team.avatarUrl,
+        isReader: false,
+        teamName: team.teamName,
+        mentionName: AGENCY_TEAM_MENTION,
+      });
+    }
+    return views;
   }
 
   /** TC-CL1 — live seats with identity, for the Agency members panel. */
@@ -1462,7 +1660,8 @@ export class ClientConversationsService {
       scope,
       conversationId,
       [toMessageView(target)],
-      { surface: seat.participantSurface, userId: seat.userId },
+      // Stored with the real name whoever replies; D15 masks it on read.
+      { surface: 'agency', userId: seat.userId },
     );
     const name =
       projected?.sender?.displayName ??
@@ -1701,7 +1900,8 @@ export class ClientConversationsService {
     scope: ClientConversationScope,
     card:
       | ClientConversationApprovalCard
-      | ClientConversationSettingsRequestCard,
+      | ClientConversationSettingsRequestCard
+      | ClientConversationMeetingCard,
     dedupeKey: string,
   ): Promise<{
     status: 'posted' | 'duplicate' | 'skipped';
@@ -1712,7 +1912,9 @@ export class ClientConversationsService {
       scope,
       card.kind === 'approval_card'
         ? approvalCardBody(card.title, card.version)
-        : card.title,
+        : card.kind === 'meeting_card'
+          ? `Convite para reunião: ${card.title}`
+          : card.title,
       { card, dedupeKey },
       dedupeKey,
     );
@@ -1740,6 +1942,19 @@ export class ClientConversationsService {
     );
   }
 
+  /** The platform line already published under this key, or null. */
+  async findPlatformLine(
+    conversationId: string,
+    dedupeKey: string,
+  ): Promise<ConversationMessageView | null> {
+    const row = await this.messages
+      .createQueryBuilder('m')
+      .where('m.conversation_id = :conversationId', { conversationId })
+      .andWhere("m.metadata ->> 'dedupeKey' = :dedupeKey", { dedupeKey })
+      .getOne();
+    return row ? toMessageView(row) : null;
+  }
+
   private async publishPlatformLine(
     scope: ClientConversationScope,
     body: string,
@@ -1763,19 +1978,12 @@ export class ClientConversationsService {
 
     if (!conversation) return { status: 'skipped' };
 
-    const existing = await this.messages
-      .createQueryBuilder('m')
-      .where('m.conversation_id = :conversationId', {
-        conversationId: conversation.id,
-      })
-      .andWhere("m.metadata ->> 'dedupeKey' = :dedupeKey", { dedupeKey })
-      .getOne();
-
+    const existing = await this.findPlatformLine(conversation.id, dedupeKey);
     if (existing) {
       return {
         status: 'duplicate',
         conversationId: conversation.id,
-        message: toMessageView(existing),
+        message: existing,
       };
     }
 

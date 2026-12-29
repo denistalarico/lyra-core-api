@@ -30,7 +30,6 @@ import {
 } from '../../client-area/guards/client-area.guards';
 import { ClientConversationAttachmentsService } from '../services/client-conversation-attachments.service';
 import {
-  clientSeatAvatarUrl,
   ClientConversationsService,
   type ConversationMessageView,
 } from '../services/client-conversations.service';
@@ -149,26 +148,12 @@ export class ClientAreaConversationsController {
   ) {
     const scope = this.scope(context);
     await this.conversations.detail(scope, this.actor(context), conversationId);
-    const members = await this.conversations.listParticipants(
-      scope,
-      conversationId,
-    );
     return {
-      members: members.map((member) => ({
-        id: member.id,
-        displayName: member.displayName,
-        surface: member.surface,
-        avatarUrl: member.avatarVersion
-          ? clientSeatAvatarUrl(
-              scope,
-              conversationId,
-              member.id,
-              member.avatarVersion,
-            )
-          : null,
-        isReader:
-          member.surface === 'client_area' && member.userId === context.userId,
-      })),
+      members: await this.conversations.listClientMembers(
+        scope,
+        conversationId,
+        context.userId,
+      ),
     };
   }
 

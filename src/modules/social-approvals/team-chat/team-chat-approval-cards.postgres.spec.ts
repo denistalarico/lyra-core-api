@@ -292,6 +292,7 @@ run('AR5 conversations and Team Chat (real PostgreSQL)', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
     );
     await db.getRepository(ClientConversationEntity).save({
       tenantId,

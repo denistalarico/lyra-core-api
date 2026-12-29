@@ -96,6 +96,7 @@ export type ClientConversationAttachmentKind =
 export const CLIENT_CONVERSATION_CARD_KINDS = [
   'approval_card',
   'settings_request',
+  'meeting_card',
 ] as const;
 export type ClientConversationCardKind =
   (typeof CLIENT_CONVERSATION_CARD_KINDS)[number];
@@ -106,6 +107,20 @@ export interface ClientConversationSettingsRequestCard {
   title: string;
   requestedByUserId: string;
   request: ClientAreaSettingsRequest;
+  [key: string]: unknown;
+}
+
+/**
+ * F6 (D14) — an invitation to a meeting room. Carries the guest link only: no
+ * host or participant, so there is no agency identity to hide in it.
+ */
+export interface ClientConversationMeetingCard {
+  kind: 'meeting_card';
+  meetingRoomId: string;
+  title: string;
+  /** Relative path of the public guest page (`/meet/{slug}`). */
+  publicPath: string;
+  startsAt: string | null;
   [key: string]: unknown;
 }
 
@@ -177,6 +192,11 @@ export const CLIENT_CONVERSATION_ERROR_CODES = {
   messageEmpty: 'client_conversation_message_empty',
   /** F9 (D-09) — on the Client Area only the Client Owner edits the channel. */
   editRequiresOwner: 'client_conversation_edit_requires_owner',
+  /** F6 — neither or both of an existing room and a new room's title. */
+  meetingInputInvalid: 'client_conversation_meeting_input_invalid',
+  /** F6 — the room does not accept external guests. */
+  meetingNoGuestLink: 'client_conversation_meeting_no_guest_link',
+  meetingClosed: 'client_conversation_meeting_closed',
 } as const;
 
 /**

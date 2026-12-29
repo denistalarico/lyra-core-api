@@ -315,7 +315,7 @@ export class ClientConversationsGateway
     companyContextId: string;
     conversationId: string;
     surface: string;
-    userId: string;
+    userId: string | null;
     lastReadAt: Date;
   }): void {
     const room = conversationRoom(

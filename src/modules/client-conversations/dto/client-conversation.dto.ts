@@ -112,6 +112,29 @@ export class AddClientConversationMembersDto {
   members!: ClientConversationMemberRefDto[];
 }
 
+/**
+ * F6 (D14) — "Convidar para reunião": either an existing room or the title of a
+ * new one. `requestId` is one per dialog, so a retry publishes one card.
+ */
+export class CreateClientConversationMeetingDto {
+  @IsUUID()
+  requestId!: string;
+
+  @IsOptional()
+  @IsUUID()
+  meetingRoomId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(180)
+  title?: string;
+
+  /** Only for a new room; an existing one keeps its own date. */
+  @IsOptional()
+  @IsISO8601()
+  startsAt?: string;
+}
+
 /** TC-CL1 — the reader's own mute; null turns notifications back on. */
 export class UpdateClientConversationNotificationsDto {
   @ValidateIf((_object: unknown, value: unknown) => value !== null)

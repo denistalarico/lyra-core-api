@@ -26,7 +26,9 @@ import { ClientAreaMembershipService } from '../client-area/services/client-area
 import { EmailModule } from '../email/email.module';
 import { EmailService } from '../email/email.service';
 import { FilesService } from '../../common/files/files.service';
+import { AgencyClientConversationsController } from './agency/agency-client-conversations.controller';
 import { ClientConversationsModule } from './client-conversations.module';
+import { ClientConversationsGateway } from './gateways/client-conversations.gateway';
 import { ClientConversationsService } from './services/client-conversations.service';
 import { TenantContextAuthority } from '../../common/context/tenant-context-authority.service';
 
@@ -976,6 +978,247 @@ run(
         await authed(owner)
           .post(`${conversationsPath(A)}/${channelB}/clear`)
           .expect(404);
+      });
+    });
+
+    describe('F6 — anonymized agency team (D15) and meeting card (D14)', () => {
+      const scopeA = () => ({
+        tenantId: T,
+        workspaceId: W,
+        agencyClientId: clientX,
+        companyContextId: A,
+      });
+      const op = { surface: 'agency' as const, userId: OP };
+      const operator = () => ({
+        sub: OP,
+        tenantId: T,
+        workspaceId: W,
+        role: 'owner',
+        email: email('op'),
+      });
+      const anonymize = (value: boolean) =>
+        db.query(
+          `UPDATE client_area_settings SET anonymize_team = $3 WHERE tenant_id = $1 AND workspace_id = $2`,
+          [T, W, value],
+        );
+      /** Everything that would give the operator away. */
+      let secrets: string[] = [];
+      let opSeatId = '';
+      let ownMessageId = '';
+      const leaks = (payload: unknown) => {
+        const text = JSON.stringify(payload);
+        return secrets.filter((secret) => text.includes(secret));
+      };
+
+      beforeAll(async () => {
+        const service = app.get(ClientConversationsService);
+        // Not inherited from the legacy-role cases above: this block only uses
+        // the current access model (owner-a).
+        conversationA = (await service.ensureConversation(scopeA())).id;
+        await service.addParticipants(
+          scopeA(),
+          conversationA,
+          [
+            { surface: 'agency', userId: OP },
+            { surface: 'client_area', userId: OWNER_A },
+          ],
+          OP,
+        );
+        opSeatId = (
+          await service.listParticipants(scopeA(), conversationA)
+        ).find((seat) => seat.userId === OP)!.id;
+        secrets = [OP, opSeatId, 'Ana Operadora', email('op'), 'users/op/'];
+
+        const fromAgency = await service.createMessage(
+          scopeA(),
+          op,
+          conversationA,
+          { body: 'Deixa comigo. Assinado: @Ana Operadora' },
+        );
+        const token = await tokenFor(email('owner-a'));
+        const reply = await authed(token)
+          .post(`${conversationsPath(A)}/${conversationA}/messages`)
+          .send({
+            body: 'Obrigado, @Ana Operadora!',
+            replyToMessageId: fromAgency.id,
+          })
+          .expect(201);
+        ownMessageId = (reply.body as { message: { id: string } }).message.id;
+        await service.reactToMessage(
+          scopeA(),
+          op,
+          conversationA,
+          ownMessageId,
+          '👍',
+        );
+        await service.pinMessage(
+          scopeA(),
+          op,
+          conversationA,
+          ownMessageId,
+          true,
+        );
+        await anonymize(true);
+      });
+
+      afterAll(async () => {
+        await anonymize(false);
+      });
+
+      it('no conversation response names, shows or identifies the operator', async () => {
+        const token = await tokenFor(email('owner-a'));
+        const base = `${conversationsPath(A)}/${conversationA}`;
+        for (const path of [
+          base,
+          `${base}/messages`,
+          `${base}/timeline`,
+          `${base}/pinned`,
+          `${base}/members`,
+        ]) {
+          const response = await authed(token).get(path).expect(200);
+          expect({ path, leaks: leaks(response.body) }).toEqual({
+            path,
+            leaks: [],
+          });
+        }
+      });
+
+      it('shows the team instead, keeping quotes, mentions, reactions and pins', async () => {
+        const token = await tokenFor(email('owner-a'));
+        const base = `${conversationsPath(A)}/${conversationA}`;
+        const listed = await authed(token).get(`${base}/messages`).expect(200);
+        const messages = (
+          listed.body as {
+            messages: Array<{
+              id: string;
+              body: string;
+              senderUserId: string | null;
+              metadata: Record<string, unknown> | null;
+              sender: { participantId: string; displayName: string } | null;
+            }>;
+          }
+        ).messages;
+        expect(
+          messages.find((m) => m.body.startsWith('Deixa comigo')),
+        ).toMatchObject({
+          body: 'Deixa comigo. Assinado: @Equipe',
+          senderUserId: null,
+          sender: {
+            participantId: 'agency-team',
+            displayName: 'Equipe Lyra',
+          },
+        });
+        const own = messages.find((m) => m.id === ownMessageId)!;
+        expect(own.body).toBe('Obrigado, @Equipe!');
+        expect(own.metadata).toMatchObject({
+          reactions: { '👍': 1 },
+          reactionUsers: { 'agency-team-1': '👍' },
+          pinnedBySeatId: 'agency-team',
+          replyTo: {
+            senderDisplayName: 'Equipe Lyra',
+            body: 'Deixa comigo. Assinado: @Equipe',
+          },
+        });
+
+        const members = await authed(token).get(`${base}/members`).expect(200);
+        expect(
+          (
+            members.body as { members: Array<Record<string, unknown>> }
+          ).members.filter((member) => member.surface === 'agency'),
+        ).toEqual([
+          expect.objectContaining({
+            id: 'agency-team',
+            displayName: 'Equipe Lyra',
+            mentionName: 'Equipe',
+          }),
+        ]);
+        await authed(token)
+          .get(`${base}/participants/${opSeatId}/avatar`)
+          .expect(404);
+      });
+
+      it('the client room receives no operator identity either', async () => {
+        const gateway = app.get(ClientConversationsGateway);
+        const controller = app.get(AgencyClientConversationsController);
+        const created = jest.spyOn(gateway, 'broadcastMessageCreated');
+        const updated = jest.spyOn(gateway, 'broadcastMessageUpdated');
+        const read = jest.spyOn(gateway, 'broadcastReadUpdated');
+
+        await controller.send(operator() as never, A, conversationA, {
+          body: 'Novo prazo, @Ana Operadora confere.',
+        });
+        await controller.react(
+          operator() as never,
+          A,
+          conversationA,
+          ownMessageId,
+          { emoji: '🎉' },
+        );
+        await controller.read(operator() as never, A, conversationA);
+
+        expect(created).toHaveBeenCalled();
+        expect(updated).toHaveBeenCalled();
+        expect(read).toHaveBeenCalledWith(
+          expect.objectContaining({ surface: 'agency', userId: null }),
+        );
+        expect(
+          leaks([created.mock.calls, updated.mock.calls, read.mock.calls]),
+        ).toEqual([]);
+        jest.restoreAllMocks();
+      });
+
+      it('publishes a meeting card the client reads with its guest link, once per key', async () => {
+        const service = app.get(ClientConversationsService);
+        const card = {
+          kind: 'meeting_card' as const,
+          meetingRoomId: randomUUID(),
+          title: 'Alinhamento mensal',
+          publicPath: '/meet/abc123',
+          startsAt: null,
+        };
+        const key = `client_conversation.meeting:${conversationA}:${randomUUID()}`;
+        expect((await service.publishCard(scopeA(), card, key)).status).toBe(
+          'posted',
+        );
+        expect((await service.publishCard(scopeA(), card, key)).status).toBe(
+          'duplicate',
+        );
+
+        const token = await tokenFor(email('owner-a'));
+        const timeline = await authed(token)
+          .get(`${conversationsPath(A)}/${conversationA}/timeline`)
+          .expect(200);
+        const items = (
+          timeline.body as {
+            items: Array<{ body: string; metadata?: Record<string, unknown> }>;
+          }
+        ).items.filter((item) => item.body.startsWith('Convite para reunião'));
+        expect(items).toHaveLength(1);
+        expect(items[0]).toMatchObject({
+          body: 'Convite para reunião: Alinhamento mensal',
+          metadata: { card: { publicPath: '/meet/abc123' } },
+        });
+      });
+
+      it('turning the switch off brings the names back, with the team label', async () => {
+        await anonymize(false);
+        const token = await tokenFor(email('owner-a'));
+        const listed = await authed(token)
+          .get(`${conversationsPath(A)}/${conversationA}/messages`)
+          .expect(200);
+        const fromAgency = (
+          listed.body as {
+            messages: Array<{ body: string; sender: unknown }>;
+          }
+        ).messages.find((m) => m.body.startsWith('Deixa comigo'));
+        expect(fromAgency).toMatchObject({
+          body: 'Deixa comigo. Assinado: @Ana Operadora',
+          sender: {
+            participantId: opSeatId,
+            displayName: 'Ana Operadora',
+            teamName: 'Equipe Lyra',
+          },
+        });
       });
     });
 
