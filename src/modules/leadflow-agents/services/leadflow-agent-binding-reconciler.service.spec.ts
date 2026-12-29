@@ -12,25 +12,33 @@ describe('LeadFlowAgentBindingReconcilerService', () => {
       aiEnabled: true,
       lifecycleVersion: 3,
     };
-    const execute = jest.fn().mockResolvedValue({ affected: 1 });
-    const queryBuilder = {
-      update: jest.fn(),
-      set: jest.fn(),
-      where: jest.fn(),
-      andWhere: jest.fn(),
-      execute,
-    };
-    for (const method of ['update', 'set', 'where', 'andWhere'] as const) {
-      queryBuilder[method].mockReturnValue(queryBuilder);
-    }
     const channelsRepository = {
       find: jest.fn().mockResolvedValue([channel]),
       save: jest.fn().mockImplementation(async (value) => value),
     };
+    const binding = {
+      agentId: 'agent-1',
+      status: LeadFlowAgentChannelStatus.Active,
+      config: { channelId: 'channel-1', isDefault: true },
+    };
+    const queryBuilder = {
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue([binding]),
+    };
+    const bindingsRepository = {
+      createQueryBuilder: jest.fn().mockReturnValue(queryBuilder),
+      save: jest.fn().mockImplementation(async (value) => value),
+    };
     const manager = {
       query: jest.fn().mockResolvedValue([]),
-      getRepository: jest.fn().mockReturnValue(channelsRepository),
-      createQueryBuilder: jest.fn().mockReturnValue(queryBuilder),
+      getRepository: jest
+        .fn()
+        .mockImplementation((entity) =>
+          entity.name === 'LeadFlowAgentChannelBindingEntity'
+            ? bindingsRepository
+            : channelsRepository,
+        ),
     };
     const dataSource = {
       transaction: jest.fn().mockImplementation(async (work) => work(manager)),
@@ -61,7 +69,10 @@ describe('LeadFlowAgentBindingReconcilerService', () => {
     });
     expect(channel.defaultAgentId).toBeNull();
     expect(channel.aiEnabled).toBe(false);
-    expect(execute).toHaveBeenCalledTimes(1);
+    expect(binding).toMatchObject({
+      status: LeadFlowAgentChannelStatus.Disabled,
+      config: { isDefault: false, linked: false },
+    });
     expect(channelsRepository.save).toHaveBeenCalledWith(channel);
   });
 

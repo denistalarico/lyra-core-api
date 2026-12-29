@@ -305,8 +305,31 @@ export class InboxService {
     this.applyContextualChannelScope(qb, ctx);
 
     const channels = await qb.getMany();
+    if (!channels.length) return [];
+    const links: Array<{ channelId: string; agentId: string }> =
+      await this.channelsRepository.manager.query(
+        `SELECT config->>'channelId' AS "channelId", agent_id AS "agentId"
+           FROM leadflow_agent_channel_bindings
+          WHERE tenant_id = $1 AND workspace_id = $2
+            AND config->>'linked' = 'true' AND config->>'channelId' = ANY($3)`,
+        [
+          ctx.tenantId,
+          this.getWorkspaceId(ctx),
+          channels.map((channel) => channel.id),
+        ],
+      );
 
-    return channels.map(mapInboxChannel);
+    return channels.map((channel) => ({
+      ...mapInboxChannel(channel),
+      agentIds: [
+        ...new Set([
+          ...(channel.defaultAgentId ? [channel.defaultAgentId] : []),
+          ...links
+            .filter((link) => link.channelId === channel.id)
+            .map((link) => link.agentId),
+        ]),
+      ],
+    }));
   }
 
   async listForwardTargets(ctx: RequestContext) {

@@ -103,7 +103,10 @@ function buildService(agent: ReturnType<typeof buildAgent>) {
     { isCustomBusinessMode: jest.fn().mockReturnValue(false) } as never,
     new LeadFlowAgentRuntimeConfigService() as never,
     { can: jest.fn().mockResolvedValue(true) } as never,
-    { reconcile: jest.fn().mockResolvedValue([]) } as never,
+    {
+      reconcile: jest.fn().mockResolvedValue([]),
+      assertRouting: jest.fn().mockResolvedValue(undefined),
+    } as never,
     { recordTransition: jest.fn().mockResolvedValue(undefined) } as never,
   );
 

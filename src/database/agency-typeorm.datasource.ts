@@ -342,6 +342,7 @@ import { AddClientAreaAnonymizeTeam1807700000000 } from './migrations/1807700000
 import { AddOrionAssistantConversations1807800000000 } from './migrations/1807800000000-add-orion-assistant-conversations';
 import { AddOrionAnalyses1807900000000 } from './migrations/1807900000000-add-orion-analyses';
 import { AddOrionWorkActions1808000000000 } from './migrations/1808000000000-add-orion-work-actions';
+import { AllowAgentBindingPerChannel1808100000000 } from './migrations/1808100000000-allow-agent-binding-per-channel';
 import { CreateSocialTrendSnapshots1803600000000 } from './migrations/1803600000000-create-social-trend-snapshots';
 import { AddSocialApprovalCardCustomization1803300000000 } from './migrations/1803300000000-add-social-approval-card-customization';
 import { CreateSocialAnalyticsDashboards1794600000000 } from './migrations/1794600000000-create-social-analytics-dashboards';
@@ -714,5 +715,6 @@ export const AgencyDataSource = new DataSource({
     AddOrionAssistantConversations1807800000000,
     AddOrionAnalyses1807900000000,
     AddOrionWorkActions1808000000000,
+    AllowAgentBindingPerChannel1808100000000,
   ],
 });

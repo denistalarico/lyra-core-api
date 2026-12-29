@@ -10,7 +10,7 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash, randomUUID } from 'crypto';
 import { Readable } from 'stream';
-import { DataSource, EntityManager, IsNull } from 'typeorm';
+import { DataSource, EntityManager, IsNull, Not } from 'typeorm';
 import { FilesService } from '../../../common/files/files.service';
 import { agentServesCompany } from '../inbox-company-scope';
 import type { RequestContext } from '../../../common/context/request-context.interface';
@@ -3653,9 +3653,35 @@ export class InboxAgentRuntimeService {
       });
     }
     // A binding alone is not enough: the conversation's company must match.
-    const agents = await qb.orderBy('agent.updated_at', 'DESC').getMany();
+    const agents = (
+      await qb.orderBy('agent.updated_at', 'DESC').getMany()
+    ).filter((agent) => agentServesCompany(agent, conversation));
+    if (agents.length < 2) return agents[0] ?? null;
+    // L3/D10: a shared channel and no agent recorded (a person handed the
+    // conversation back). Whoever answered last keeps it; else the primary.
+    const scope = {
+      tenantId: batch.tenantId,
+      workspaceId: batch.workspaceId,
+    };
+    const last = await this.dataSource
+      .getRepository(InboxMessageEntity)
+      .findOne({
+        select: { id: true, senderAgentId: true },
+        where: {
+          ...scope,
+          conversationId: conversation.id,
+          direction: 'outbound',
+          senderAgentId: Not(IsNull()),
+        },
+        order: { occurredAt: 'DESC' },
+      });
+    const channel = await this.dataSource
+      .getRepository(InboxChannelEntity)
+      .findOneBy({ ...scope, id: batch.channelId });
     return (
-      agents.find((agent) => agentServesCompany(agent, conversation)) ?? null
+      agents.find((agent) => agent.id === last?.senderAgentId) ??
+      agents.find((agent) => agent.id === channel?.defaultAgentId) ??
+      agents[0]
     );
   }
 }

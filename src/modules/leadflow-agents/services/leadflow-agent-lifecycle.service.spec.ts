@@ -84,6 +84,7 @@ function buildService(agent: ReturnType<typeof buildAgent>) {
   };
   const bindingReconciler = {
     reconcile: jest.fn().mockResolvedValue([]),
+    assertRouting: jest.fn().mockResolvedValue(undefined),
   };
   const operationsRoomState = {
     recordTransition: jest.fn().mockResolvedValue(undefined),

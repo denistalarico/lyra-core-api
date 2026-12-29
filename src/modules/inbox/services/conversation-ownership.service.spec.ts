@@ -445,7 +445,9 @@ describe('ConversationOwnershipService "not spam" (§8B.3)', () => {
         };
       }),
     };
-    const evaluate = jest.fn().mockResolvedValue({ wouldActivate });
+    const evaluate = jest
+      .fn()
+      .mockResolvedValue({ wouldActivate, resolved: { agentId: null } });
     const service = new ConversationOwnershipService(
       {
         transaction: jest.fn(

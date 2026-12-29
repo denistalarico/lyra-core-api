@@ -43,6 +43,8 @@ export type InboxChannelResponse = {
   hasAccessToken: boolean;
   defaultAssignedUserId: string | null;
   defaultAgentId: string | null;
+  /** L3/D10: every agent on the channel, filled by the channel list. */
+  agentIds?: string[];
   defaultPipelineId: string | null;
   aiEnabled: boolean;
   settings: Record<string, unknown>;

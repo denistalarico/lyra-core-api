@@ -262,11 +262,17 @@ export class LeadFlowClientAreaScopeService implements OnModuleInit {
     )
       return null;
     if (route.path === '/inbox/channels/bindings/reconcile') {
-      // Never the workspace-wide sweep: one company channel, one explicit agent or null.
+      // Never the workspace-wide sweep: one company channel, and either one
+      // explicit default (or null) or one agent to put on / take off (L3).
+      const byAgent = 'agentId' in body || 'linked' in body;
       if (
         !isUuid(body.channelId) ||
-        !('defaultAgentId' in body) ||
-        (body.defaultAgentId !== null && !isUuid(body.defaultAgentId))
+        (byAgent
+          ? 'defaultAgentId' in body ||
+            !isUuid(body.agentId) ||
+            typeof body.linked !== 'boolean'
+          : !('defaultAgentId' in body) ||
+            (body.defaultAgentId !== null && !isUuid(body.defaultAgentId)))
       )
         return null;
     }
@@ -311,6 +317,13 @@ export class LeadFlowClientAreaScopeService implements OnModuleInit {
       );
       if (!modes[0] || modes[0].mode !== query.businessMode) return null;
     }
+    // L3: the agent put on a company channel must be one of this company's.
+    if (
+      route.path === '/inbox/channels/bindings/reconcile' &&
+      body.agentId !== undefined &&
+      !(await load('agent', body.agentId))
+    )
+      return null;
     // OR4: the agent selected in the room must be one of this company's.
     if (
       route.kind === 'orion' &&

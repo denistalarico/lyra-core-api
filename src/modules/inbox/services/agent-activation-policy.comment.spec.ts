@@ -39,6 +39,7 @@ describe('AgentActivationPolicyService.evaluateComment', () => {
         where: jest.fn().mockReturnThis(),
         andWhere: jest.fn().mockReturnThis(),
         getOne: jest.fn().mockResolvedValue(binding),
+        getMany: jest.fn().mockResolvedValue([]),
       }),
     });
     return new AgentActivationPolicyService({

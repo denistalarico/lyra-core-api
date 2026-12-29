@@ -301,6 +301,76 @@ run('LeadFlow default binding reconciliation PostgreSQL', () => {
     expect((await resolveAgent(agencyChannel, {}))?.id).toBe(agencyAgent);
   });
 
+  it('shares a channel between two agents and routes by rule (L3/D10)', async () => {
+    const all = await insertAgent();
+    const exam = await insertAgent();
+    const channelId = await insertChannel();
+    const rule = (id: string, trigger: string, keywords: string[] = []) =>
+      AgencyDataSource.query(
+        `UPDATE leadflow_agents
+            SET channel_policy = channel_policy || $1::jsonb WHERE id = $2`,
+        [JSON.stringify({ activationPolicy: { trigger, keywords } }), id],
+      );
+    const link = (agentId: string, linked = true) =>
+      service.reconcile(ctx, {
+        channelId,
+        link: { agentId, linked },
+        trigger: 'default_changed',
+      });
+    await rule(all, 'every_eligible');
+    await rule(exam, 'every_eligible');
+    await link(all);
+    await expect(link(exam)).rejects.toThrow('toda conversa elegível');
+
+    await rule(exam, 'keywords', ['exame']);
+    const [result] = await link(exam);
+    expect(result).toMatchObject({ status: 'active', defaultAgentId: all });
+
+    const activation = new AgentActivationPolicyService(AgencyDataSource);
+    const route = async (messageText: string) =>
+      (
+        await activation.evaluate({
+          tenantId,
+          workspaceId,
+          channelId,
+          messageText,
+        })
+      ).resolved.agentId;
+    expect(await route('quero um exame')).toBe(exam);
+    expect(await route('oi')).toBe(all);
+
+    const runtime = InboxAgentRuntimeService.prototype as unknown as {
+      resolveAgent(
+        this: { dataSource: typeof AgencyDataSource },
+        batch: unknown,
+        conversation: unknown,
+      ): Promise<{ id: string } | null>;
+    };
+    const answering = async (assignedAgentId: string | null) =>
+      (
+        await runtime.resolveAgent.call(
+          { dataSource: AgencyDataSource },
+          { tenantId, workspaceId, channelId },
+          { id: randomUUID(), assignedAgentId },
+        )
+      )?.id;
+    // The conversation stays with whoever took it; without one, the primary.
+    expect(await answering(exam)).toBe(exam);
+    expect(await answering(null)).toBe(all);
+
+    await link(all, false);
+    expect(await route('oi')).toBe(exam);
+
+    // Swapping the default with one call still replaces the other agent.
+    const [swapped] = await service.reconcile(ctx, {
+      channelId,
+      preferredAgentId: all,
+      trigger: 'default_changed',
+    });
+    expect(swapped).toMatchObject({ status: 'active', defaultAgentId: all });
+    expect(await answering(null)).toBe(all);
+  });
+
   it('clears the default after the only agent becomes inactive', async () => {
     const agentId = await insertAgent();
     const channelId = await insertChannel();

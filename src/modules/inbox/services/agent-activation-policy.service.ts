@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, In } from 'typeorm';
 import { LeadFlowAgentEntity } from '../../leadflow-agents/entities/leadflow-agent.entity';
 import { LeadFlowAgentChannelBindingEntity } from '../../leadflow-agents/entities/leadflow-agent-channel-binding.entity';
 import { LeadFlowAgentStatus } from '../../leadflow-agents/enums/leadflow-agent-status.enum';
@@ -11,6 +11,17 @@ import {
   ContactRelationship,
 } from '../../leadflow-agents/catalog/contact-relationship.catalog';
 import { resolveServiceAudience } from '../../leadflow-agents/enums/leadflow-service-audience.enum';
+import {
+  answersComments,
+  asRecord,
+  channelActivationRule,
+  commentActivationRule,
+  matchActivationRule,
+  normalize,
+  pickByActivation,
+} from '../../leadflow-agents/catalog/channel-routing';
+
+export { normalize };
 
 export type ActivationReasonCode =
   | 'already_active'
@@ -99,32 +110,32 @@ export class AgentActivationPolicyService {
       );
     }
 
-    const agent = await this.channelAgent(channel);
-    if (
-      !agent ||
-      agent.status !== LeadFlowAgentStatus.Active ||
-      !agent.publishedVersionId
-    )
-      exclusions.push('agent_unpublished');
-    const binding = agent
-      ? await this.dataSource
-          .getRepository(LeadFlowAgentChannelBindingEntity)
-          .createQueryBuilder('binding')
-          .where(
-            'binding.tenant_id = :tenantId AND binding.workspace_id = :workspaceId AND binding.agent_id = :agentId',
-            {
-              tenantId: input.tenantId,
-              workspaceId: input.workspaceId,
-              agentId: agent.id,
-            },
+    let { agent, binding } = await this.primaryAgent(input, channel);
+    const others = await this.otherChannelAgents(channel);
+    if (others.length) {
+      // L3/D10: ad, then keyword, then every eligible conversation. An agent
+      // that does not serve this relationship does not block one that does.
+      const pool = [
+        ...(isPublished(agent) && binding ? [{ agent: agent!, binding }] : []),
+        ...others,
+      ];
+      const relationship = input.contactRelationship;
+      const audience = relationship
+        ? pool.filter((candidate) =>
+            audienceServesRelationship(
+              resolveServiceAudience(candidate.agent.behaviorConfig),
+              relationship,
+            ),
           )
-          .andWhere("binding.status = 'active'")
-          .andWhere(
-            "(binding.external_ref = :channelId OR binding.config->>'channelId' = :channelId)",
-            { channelId: input.channelId },
-          )
-          .getOne()
-      : null;
+        : pool;
+      ({ agent, binding } = pickByActivation(
+        audience.length ? audience : pool,
+        (candidate) =>
+          channelActivationRule(candidate.agent.channelPolicy, input.channelId),
+        input,
+      ));
+    }
+    if (!isPublished(agent)) exclusions.push('agent_unpublished');
     if (!binding) exclusions.push('binding_ineligible');
 
     // Audience filtering: an agent only serves the relationships its
@@ -146,32 +157,10 @@ export class AgentActivationPolicyService {
     // dedicado pode assumir toda conversa elegível enquanto o mesmo agente, no
     // Instagram, só entra por palavra-chave. Sem regra própria, o canal usa a
     // regra padrão do agente.
-    const channelPolicies = asRecord(
-      agent?.channelPolicy?.channelActivationPolicies,
+    const { trigger, matched, reason } = matchActivationRule(
+      channelActivationRule(agent?.channelPolicy, input.channelId),
+      input,
     );
-    const policy = asRecord(channelPolicies?.[input.channelId]) ??
-      asRecord(agent?.channelPolicy?.activationPolicy) ?? { trigger: 'manual' };
-    const trigger =
-      typeof policy.trigger === 'string' ? policy.trigger : 'manual';
-    let matched = false;
-    let reason: ActivationReasonCode = 'manual_required';
-    if (trigger === 'every_eligible') {
-      matched = true;
-      reason = 'eligible_channel';
-    }
-    if (trigger === 'keywords') {
-      matched = matchesActivationKeywords(policy, input.messageText ?? '');
-      reason = matched ? 'keyword_match' : 'keyword_missing';
-    }
-    if (trigger === 'ad_referral') {
-      matched = Boolean(
-        input.referralTrusted &&
-        this.matchesReferralFilters(policy, input.referral ?? {}),
-      );
-      reason = matched
-        ? 'trusted_ad_referral'
-        : 'ad_referral_missing_or_untrusted';
-    }
     const wouldActivate = matched && exclusions.length === 0;
     return this.result(
       wouldActivate,
@@ -228,32 +217,15 @@ export class AgentActivationPolicyService {
     if (input.internalContact) exclusions.push('internal_contact');
     if (input.contactOptOut) exclusions.push('contact_opt_out');
 
-    const agent = await this.channelAgent(channel);
-    if (
-      !agent ||
-      agent.status !== LeadFlowAgentStatus.Active ||
-      !agent.publishedVersionId
-    )
-      exclusions.push('agent_unpublished');
-    const binding = agent
-      ? await this.dataSource
-          .getRepository(LeadFlowAgentChannelBindingEntity)
-          .createQueryBuilder('binding')
-          .where(
-            'binding.tenant_id = :tenantId AND binding.workspace_id = :workspaceId AND binding.agent_id = :agentId',
-            {
-              tenantId: input.tenantId,
-              workspaceId: input.workspaceId,
-              agentId: agent.id,
-            },
-          )
-          .andWhere("binding.status = 'active'")
-          .andWhere(
-            "(binding.external_ref = :channelId OR binding.config->>'channelId' = :channelId)",
-            { channelId: input.channelId },
-          )
-          .getOne()
-      : null;
+    let { agent, binding } = await this.primaryAgent(input, channel);
+    // Comments belong to one agent per channel: the one with a comment rule.
+    if (!answersComments(commentActivationRule(agent?.channelPolicy))) {
+      const commenter = (await this.otherChannelAgents(channel)).find((other) =>
+        answersComments(commentActivationRule(other.agent.channelPolicy)),
+      );
+      if (commenter) ({ agent, binding } = commenter);
+    }
+    if (!isPublished(agent)) exclusions.push('agent_unpublished');
     if (!binding) exclusions.push('binding_ineligible');
 
     const policy = asRecord(agent?.channelPolicy?.commentActivationPolicy) ?? {
@@ -266,11 +238,17 @@ export class AgentActivationPolicyService {
     if (trigger === 'every_eligible') {
       reason = 'comment_trigger_refused';
     } else if (trigger === 'keywords') {
-      matched = matchesActivationKeywords(policy, input.text ?? '');
+      matched = matchActivationRule(policy, {
+        messageText: input.text ?? '',
+      }).matched;
       reason = matched ? 'keyword_match' : 'keyword_missing';
     } else if (trigger === 'ad_referral') {
       matched = Boolean(
-        input.adId && this.matchesReferralFilters(policy, { adId: input.adId }),
+        input.adId &&
+        matchActivationRule(policy, {
+          referralTrusted: true,
+          referral: { adId: input.adId },
+        }).matched,
       );
       reason = matched ? 'trusted_ad_referral' : 'ad_comment_missing';
     }
@@ -308,28 +286,72 @@ export class AgentActivationPolicyService {
     return agent && agentServesCompany(agent, channel) ? agent : null;
   }
 
-  private matchesReferralFilters(
-    policy: Record<string, unknown>,
-    referral: Record<string, unknown>,
+  private async primaryAgent(
+    input: { tenantId: string; workspaceId: string; channelId: string },
+    channel: InboxChannelEntity | null,
   ) {
-    const filters =
-      policy.adFilters &&
-      typeof policy.adFilters === 'object' &&
-      !Array.isArray(policy.adFilters)
-        ? (policy.adFilters as Record<string, unknown>)
-        : {};
-    return ['accountId', 'campaignId', 'adId'].every((key) => {
-      const allowed = Array.isArray(filters[key])
-        ? (filters[key] as unknown[]).filter(
-            (item): item is string => typeof item === 'string',
-          )
-        : [];
-      const referralValue = referral[key];
-      return (
-        allowed.length === 0 ||
-        (typeof referralValue === 'string' && allowed.includes(referralValue))
+    const agent = await this.channelAgent(channel);
+    const binding = agent
+      ? await this.activeBindings(input)
+          .andWhere('binding.agent_id = :agentId', { agentId: agent.id })
+          .getOne()
+      : null;
+    return { agent, binding };
+  }
+
+  /**
+   * L3/D10: the other agents a person put on this channel that can answer now.
+   * Empty for a channel with a single agent, which then behaves as always.
+   */
+  private async otherChannelAgents(channel: InboxChannelEntity | null) {
+    if (!channel) return [];
+    const bindings = (
+      await this.activeBindings({
+        tenantId: channel.tenantId,
+        workspaceId: channel.workspaceId,
+        channelId: channel.id,
+      })
+        .andWhere("binding.config->>'linked' = 'true'")
+        .getMany()
+    ).filter((binding) => binding.agentId !== channel.defaultAgentId);
+    if (!bindings.length) return [];
+    const agents = await this.dataSource
+      .getRepository(LeadFlowAgentEntity)
+      .find({
+        where: {
+          id: In(bindings.map((binding) => binding.agentId)),
+          tenantId: channel.tenantId,
+          workspaceId: channel.workspaceId,
+        },
+        order: { createdAt: 'ASC' },
+      });
+    return agents
+      .filter(
+        (agent) => isPublished(agent) && agentServesCompany(agent, channel),
+      )
+      .map((agent) => ({
+        agent,
+        binding: bindings.find((binding) => binding.agentId === agent.id)!,
+      }));
+  }
+
+  private activeBindings(input: {
+    tenantId: string;
+    workspaceId: string;
+    channelId: string;
+  }) {
+    return this.dataSource
+      .getRepository(LeadFlowAgentChannelBindingEntity)
+      .createQueryBuilder('binding')
+      .where(
+        'binding.tenant_id = :tenantId AND binding.workspace_id = :workspaceId',
+        { tenantId: input.tenantId, workspaceId: input.workspaceId },
+      )
+      .andWhere("binding.status = 'active'")
+      .andWhere(
+        "(binding.external_ref = :channelId OR binding.config->>'channelId' = :channelId)",
+        { channelId: input.channelId },
       );
-    });
   }
 
   private result(
@@ -358,37 +380,8 @@ export class AgentActivationPolicyService {
   }
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-/** Whole-word (default) or phrase match of the policy keywords; no regex. */
-function matchesActivationKeywords(
-  policy: Record<string, unknown>,
-  value: string,
-): boolean {
-  const text = normalize(value);
-  const keywords = Array.isArray(policy.keywords)
-    ? policy.keywords.filter((item): item is string => typeof item === 'string')
-    : [];
-  const mode =
-    policy.keywordMode === 'phrase_contains' ? 'phrase_contains' : 'word';
-  const words = text.split(/[^\p{L}\p{N}_]+/u).filter(Boolean);
-  return keywords.some((keyword) => {
-    const target = normalize(keyword);
-    return mode === 'phrase_contains'
-      ? text.includes(target)
-      : words.includes(target);
-  });
-}
-
-export function normalize(value: string) {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLocaleLowerCase('pt-BR')
-    .trim()
-    .replace(/\s+/g, ' ');
+function isPublished(agent: LeadFlowAgentEntity | null): boolean {
+  return Boolean(
+    agent?.status === LeadFlowAgentStatus.Active && agent.publishedVersionId,
+  );
 }

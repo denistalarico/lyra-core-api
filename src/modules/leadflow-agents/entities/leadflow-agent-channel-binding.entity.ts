@@ -21,7 +21,7 @@ import type { LeadFlowJsonObject } from '../types/leadflow-agent.types';
 ])
 @Index(
   'IDX_lf_agent_channel_bindings_agent_channel',
-  ['agentId', 'channelKey'],
+  ['agentId', 'channelKey', 'externalRef'],
   { unique: true },
 )
 @Entity('leadflow_agent_channel_bindings')
@@ -44,7 +44,12 @@ export class LeadFlowAgentChannelBindingEntity {
   @Column({ type: 'varchar', length: 60, nullable: true })
   provider!: string | null;
 
-  @Column({ name: 'external_ref', type: 'varchar', length: 200, nullable: true })
+  @Column({
+    name: 'external_ref',
+    type: 'varchar',
+    length: 200,
+    nullable: true,
+  })
   externalRef!: string | null;
 
   @Column({

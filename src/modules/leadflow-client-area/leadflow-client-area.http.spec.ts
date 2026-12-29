@@ -472,6 +472,22 @@ describe('CA11 actual product controllers through the real HTTP bridge', () => {
     await call(reconcile, company, own, { defaultAgentId: 'any' }).expect(404);
     expect(calls).toHaveLength(0);
     await call(reconcile, company, own, { defaultAgentId: null }).expect(201);
+    // L3/D10: one agent on or off; `undefined` drops the legacy field.
+    const link = (agentId: unknown, linked: unknown = true) =>
+      call(reconcile, company, own, {
+        defaultAgentId: undefined,
+        agentId,
+        linked,
+      });
+    calls.length = 0;
+    await link(foreign).expect(404);
+    await link(own, 'yes').expect(404);
+    await call(reconcile, company, own, {
+      agentId: own,
+      linked: true,
+    }).expect(404);
+    expect(calls).toHaveLength(0);
+    await link(own).expect(201);
     level = 'operator';
     calls.length = 0;
     await call(reconcile).expect(403);

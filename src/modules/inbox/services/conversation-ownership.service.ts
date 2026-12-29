@@ -203,7 +203,8 @@ export class ConversationOwnershipService {
     conversation.ownershipChangedAt = occurredAt;
     conversation.ownershipReason = 'not_spam_confirmed';
     conversation.aiEnabled = true;
-    conversation.assignedAgentId = channel.defaultAgentId;
+    conversation.assignedAgentId =
+      activation.resolved.agentId ?? channel.defaultAgentId;
     const windowOpen =
       inbound &&
       (conversation.source === 'sms' ||

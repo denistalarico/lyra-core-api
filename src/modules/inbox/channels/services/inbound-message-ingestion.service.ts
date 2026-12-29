@@ -426,6 +426,11 @@ export class InboundMessageIngestionService {
               exclusions: [] as string[],
             };
 
+      // L3/D10: with several agents on the channel, the rules picked one.
+      const activatedAgentId =
+        ('resolved' in activation ? activation.resolved.agentId : null) ??
+        channel.defaultAgentId;
+
       if (!conversation) {
         const aiActive =
           qualification.status === 'qualified' && activation.wouldActivate;
@@ -443,7 +448,7 @@ export class InboundMessageIngestionService {
           status: 'new',
           priority: 'normal',
           assignedUserId: null,
-          assignedAgentId: aiActive ? channel.defaultAgentId : null,
+          assignedAgentId: aiActive ? activatedAgentId : null,
           source: input.channelType,
           businessMode: 'general',
           lastMessagePreview: this.createPreview(input.content),
@@ -557,7 +562,7 @@ export class InboundMessageIngestionService {
           conversation.ownershipVersion += 1;
           conversation.ownershipChangedAt = new Date();
           conversation.aiEnabled = true;
-          conversation.assignedAgentId = channel.defaultAgentId;
+          conversation.assignedAgentId = activatedAgentId;
         }
       }
 
@@ -577,7 +582,7 @@ export class InboundMessageIngestionService {
             : activation.reasonCode;
         conversation.aiEnabled = aiActive;
         conversation.assignedUserId = null;
-        conversation.assignedAgentId = aiActive ? channel.defaultAgentId : null;
+        conversation.assignedAgentId = aiActive ? activatedAgentId : null;
         // A lead who comes back after the conversation ended starts a fresh
         // cycle: the earlier "stop contacting" no longer applies to it.
         conversation.metadata = clearLeadFlowOutreachStopped(

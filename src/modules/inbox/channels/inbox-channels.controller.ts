@@ -44,6 +44,23 @@ export class InboxChannelsController {
     if (dto.channelId) {
       await this.inboxService.assertChannelInContext(ctx, dto.channelId);
     }
+    if (dto.agentId !== undefined || dto.linked !== undefined) {
+      if (
+        !dto.channelId ||
+        !dto.agentId ||
+        typeof dto.linked !== 'boolean' ||
+        dto.defaultAgentId !== undefined
+      ) {
+        throw new BadRequestException(
+          'channelId, agentId and linked are required together.',
+        );
+      }
+      return this.bindingReconciler.reconcile(ctx, {
+        channelId: dto.channelId,
+        link: { agentId: dto.agentId, linked: dto.linked },
+        trigger: 'default_changed',
+      });
+    }
     return this.bindingReconciler.reconcile(ctx, {
       channelId: dto.channelId,
       preferredAgentId: dto.defaultAgentId ?? undefined,

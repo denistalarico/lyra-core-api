@@ -441,6 +441,7 @@ export class LeadFlowAgentService {
       };
     }
     if (dto.crmPolicy !== undefined) agent.crmPolicy = dto.crmPolicy;
+    const routingBefore = routingRules(agent);
     if (dto.channelPolicy !== undefined) {
       agent.channelPolicy = {
         ...dto.channelPolicy,
@@ -475,6 +476,15 @@ export class LeadFlowAgentService {
         ...agent.promptConfig,
         developerOverrides: dto.developerOverrides,
       };
+    }
+
+    // L3/D10: a draft keeps any choice; an agent already answering cannot take
+    // a rule that collides with another on a shared channel.
+    if (
+      agent.status === LeadFlowAgentStatus.Active &&
+      routingRules(agent) !== routingBefore
+    ) {
+      await this.bindingReconciler.assertRouting(agent);
     }
 
     agent.updatedById = ctx.userId ?? null;
@@ -1158,6 +1168,7 @@ export class LeadFlowAgentService {
           });
         }
       }
+      await this.bindingReconciler.assertRouting(agent);
     }
 
     agent.status = status;
@@ -1993,6 +2004,15 @@ function stableValue(value: unknown, isRoot = false): unknown {
     return result;
   }
   return value;
+}
+
+/** The parts of the channel policy that decide who takes a conversation. */
+function routingRules(agent: LeadFlowAgentEntity): string {
+  return comparableSnapshot({
+    activation: agent.channelPolicy?.activationPolicy ?? null,
+    channels: agent.channelPolicy?.channelActivationPolicies ?? null,
+    comments: agent.channelPolicy?.commentActivationPolicy ?? null,
+  });
 }
 
 function telemetryErrorCode(error: unknown) {
