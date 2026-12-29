@@ -143,6 +143,8 @@ describe('InboxAgentSimulationService scope by role', () => {
   ) =>
     (await service.simulate(ctx, 'agent-1', {
       messages: [{ from: 'lead', text }],
+      // D11: a named contact, so a transfer is not held for the name.
+      leadName: 'Maria Souza',
       ...extra,
     })) as unknown as Turn;
 
@@ -322,11 +324,56 @@ describe('InboxAgentSimulationService scope by role', () => {
       promptOnly: true,
     })) as unknown as { prompt: { systemPolicy: string } };
     const policy = turn.prompt.systemPolicy;
-    expect(policy).toContain('platform-system-policy-v28');
+    expect(policy).toContain('platform-system-policy-v30');
     expect(policy).toContain('Preencha sempre intent');
     expect(policy).toContain('Escopo: você atende support_request');
     expect(policy).toContain('- sales_interest (');
     expect(policy).toContain('scope_insisting');
     expect(policy).not.toContain(CHANNEL_TEXT);
+  });
+
+  it('D11: asks for the name before transferring, and transfers on the next message', async () => {
+    const decide = jest
+      .fn()
+      .mockResolvedValue(
+        answer(decision({ handoff: true, handoff_reason: 'human_requested' })),
+      );
+    const held = await simulate(build('sales', decide), 'Quero uma pessoa', {
+      leadName: undefined,
+    });
+    expect(held.decision).toMatchObject({ handoff: false });
+    expect(held.decision?.reply).toContain('como você se chama');
+
+    decide.mockResolvedValue(answer(decision({ handoff: false })));
+    const released = (await build('sales', decide).simulate(ctx, 'agent-1', {
+      messages: [
+        { from: 'lead', text: 'Quero uma pessoa' },
+        { from: 'agent', text: held.decision?.reply as string },
+        { from: 'lead', text: 'Prefiro não dizer' },
+      ],
+    })) as unknown as Turn;
+    expect(released.decision).toMatchObject({
+      handoff: true,
+      handoff_reason: 'contact_data_requested',
+    });
+  });
+
+  it('D11: a risk or emergency is transferred at once', async () => {
+    const decide = jest.fn().mockResolvedValue(
+      answer(
+        decision({
+          handoff: true,
+          handoff_reason: 'emergency',
+          urgency: 'urgent',
+        }),
+      ),
+    );
+    const turn = await simulate(build('sales', decide), 'Cheiro de gás!', {
+      leadName: undefined,
+    });
+    expect(turn.decision).toMatchObject({
+      handoff: true,
+      handoff_reason: 'emergency',
+    });
   });
 });

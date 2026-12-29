@@ -22,7 +22,7 @@ export class LeadFlowBriefingExtractionConfigService implements OnModuleInit {
     process.env.LEADFLOW_BRIEFING_EXTRACTION_MODEL ?? 'gpt-6.1-terra';
   readonly timeoutMs = boundedNumber(
     'LEADFLOW_BRIEFING_EXTRACTION_TIMEOUT_MS',
-    20_000,
+    60_000,
     1_000,
     60_000,
   );

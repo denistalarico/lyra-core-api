@@ -84,6 +84,13 @@ import {
 } from '../../appointments/agent-appointment-booking';
 import { InboxProviderService } from '../runtime/inbox-provider.service';
 import {
+  applyHandoffMinimum,
+  handoffContactData,
+  type HandoffMinimumOutcome,
+  isHandoffAskText,
+  resolveHandoffMinimum,
+} from '../runtime/agent-handoff-minimum';
+import {
   InboxProviderError,
   type AgentDecisionResult,
   type AgentDecisionV1,
@@ -694,6 +701,41 @@ export class InboxAgentSimulationService {
       decision = applySupportOutcome(
         decision,
         supportOutcome,
+        farewellLanguageOf(agentProfile),
+      );
+    // D11, as the live runtime: the simulated contact is a WhatsApp one (the
+    // phone is known), and the server's question in the last reply is what
+    // says the transfer is waiting.
+    const lastAgentText = lastAgent?.content ?? '';
+    const handoffOutcome: HandoffMinimumOutcome =
+      !decision || inboundSuppresses(inboundOutcome)
+        ? { kind: 'none' }
+        : resolveHandoffMinimum(decision, {
+            data: handoffContactData({
+              channelType: 'whatsapp',
+              names: [dto.leadName, dto.flowState?.knownValues?.lead_name],
+              contacts: [],
+              inboundTexts: [],
+              facts: decision.extracted_facts
+                .filter((fact) => fact.evidence_refs.length > 0)
+                .map((fact) => ({ key: fact.field_key, value: fact.value })),
+            }),
+            pending: isHandoffAskText(lastAgentText)
+              ? {
+                  reason: null,
+                  routeId: null,
+                  inboundRef: null,
+                  ownershipVersion: ownership.version,
+                }
+              : null,
+            inboundRef: lastLead?.evidenceRef ?? null,
+            ownershipVersion: ownership.version,
+            disposition: dispositionOutcome,
+          });
+    if (decision)
+      decision = applyHandoffMinimum(
+        decision,
+        handoffOutcome,
         farewellLanguageOf(agentProfile),
       );
     const actionPlan =

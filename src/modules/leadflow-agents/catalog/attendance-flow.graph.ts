@@ -77,6 +77,17 @@ function requiredCollect(
   return holds === undefined || holds === true;
 }
 
+/** The field was given, by itself or by its "ou, se não der" (D12). */
+function filled(
+  collect: AttendanceFlowCollect,
+  known: KnownFlowFields,
+): boolean {
+  return (
+    known.has(collect.key) ||
+    Boolean(collect.alternative && known.has(collect.alternative.key))
+  );
+}
+
 /**
  * A step the model may merge into the previous reply or pass over: a greeting,
  * a step whose condition does not hold (or that the model judges), or a
@@ -94,7 +105,7 @@ function skippable(node: AttendanceFlowNode, known: KnownFlowFields): boolean {
     requiredCollect(collect, known),
   );
   return (
-    required.length > 0 && required.every((collect) => known.has(collect.key))
+    required.length > 0 && required.every((collect) => filled(collect, known))
   );
 }
 
@@ -261,7 +272,7 @@ function answered(node: AttendanceFlowNode, known: KnownFlowFields): boolean {
     requiredCollect(collect, known),
   );
   const asked = required.length ? required : collects;
-  return asked.length > 0 && asked.every((collect) => known.has(collect.key));
+  return asked.length > 0 && asked.every((collect) => filled(collect, known));
 }
 
 /**
@@ -315,7 +326,7 @@ export function conditionalFlowMoves(
         if (conditionHolds(collect, known) === false) continue;
         const onlyIf = collect.onlyIf ?? node.onlyIf;
         if (
-          !known.has(collect.key) &&
+          !filled(collect, known) &&
           !requires.some((item) => item.key === collect.key)
         )
           requires.push({ ...collect, ...(onlyIf ? { onlyIf } : {}) });
@@ -542,11 +553,14 @@ export function requiredFlowFields(
   return keys;
 }
 
-/** Every field any step collects, in flow order. */
+/** Every field any step collects, alternatives included, in flow order. */
 export function allFlowCollects(flow: AttendanceFlow) {
   const seen = new Set<string>();
   return flow.nodes
     .flatMap((node) => node.collects ?? [])
+    .flatMap((collect): AttendanceFlowCollect[] =>
+      collect.alternative ? [collect, collect.alternative] : [collect],
+    )
     .filter((collect) => !seen.has(collect.key) && seen.add(collect.key));
 }
 

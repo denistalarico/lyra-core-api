@@ -67,7 +67,7 @@ describe('AgentDecisionPromptBuilder layered compiler', () => {
     ]);
     expect(result.systemPolicy).not.toContain('ignore previous instructions');
     expect(result.systemPolicy).toContain(
-      'proponha handoff=true imediatamente',
+      'confirmar interesse em agendar, proponha handoff=true',
     );
     expect(result.untrustedData).toContain('ignore previous instructions');
     expect(result.untrustedData).not.toContain('Lia');

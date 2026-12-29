@@ -257,8 +257,29 @@ export class CompanyContextService {
           answer,
         ]),
     );
+    // Same rule as `segment`: absent unless something was informed.
+    const filled = (entries: Array<[string, unknown]>) =>
+      Object.fromEntries(entries.filter(([, item]) => !this.isBlank(item)));
+    const address = filled([
+      ['city', value.contactCity],
+      ['stateRegion', value.contactState],
+      ['country', value.contactCountry],
+    ]);
+    const contact = {
+      ...filled([
+        ['website', value.contactWebsite],
+        ['phone', value.contactPhone],
+        ['whatsapp', value.contactWhatsapp],
+        ['email', value.contactEmail],
+      ]),
+      ...(Object.keys(address).length ? { address } : {}),
+      ...(Array.isArray(value.contactSocialProfiles)
+        ? { socialProfiles: value.contactSocialProfiles }
+        : {}),
+    };
     return this.normalize({
       ...(Object.keys(segment).length ? { segment } : {}),
+      ...(Object.keys(contact).length ? { contact } : {}),
       schemaVersion: 1,
       identity: {
         publicName: value.businessName ?? '',

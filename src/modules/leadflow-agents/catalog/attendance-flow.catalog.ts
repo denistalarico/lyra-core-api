@@ -53,6 +53,11 @@ export type AttendanceFlowCollect = {
    * refuses any other value, so the agent never invents an item.
    */
   source?: 'offers';
+  /**
+   * "Ou, se não der" (D12): asked when the contact cannot or will not give the
+   * field; either of the two fills the step.
+   */
+  alternative?: { key: string; label: string };
 };
 
 export type AttendanceFlowBranch = {

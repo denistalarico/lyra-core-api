@@ -165,6 +165,13 @@ export function playbookForFlow(
       requiredContextFields: required,
       minimumContextFields: required.length,
       maxAgentRepliesWithoutCta: null,
+      alternativeFields: Object.fromEntries(
+        flow.nodes
+          .flatMap((node) => node.collects ?? [])
+          .flatMap((collect) =>
+            collect.alternative ? [[collect.key, collect.alternative.key]] : [],
+          ),
+      ),
     },
   };
 }

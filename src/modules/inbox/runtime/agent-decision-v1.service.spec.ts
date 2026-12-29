@@ -198,8 +198,8 @@ describe('AgentDecision v1 schema and policy', () => {
     const on = build(true);
     expect(on.systemPolicy).toContain('Preencha sempre support');
     expect(on.systemPolicy).toContain('duas tentativas de solução');
-    expect(on.systemPolicy).toContain('platform-system-policy-v28');
-    expect(on.promptVersion).toBe('leadflow-prompt-compiler-v21');
+    expect(on.systemPolicy).toContain('platform-system-policy-v30');
+    expect(on.promptVersion).toBe('leadflow-prompt-compiler-v22');
     const off = build(false);
     expect(off.systemPolicy).not.toContain('Preencha sempre support');
     expect(on.promptHash).not.toBe(off.promptHash);
@@ -262,7 +262,7 @@ describe('AgentDecision v1 schema and policy', () => {
       'Nunca diga que o horário está agendado',
     );
     expect(open.systemPolicy).not.toContain(
-      'proponha handoff=true imediatamente',
+      'confirmar interesse em agendar, proponha handoff=true',
     );
     expect(open.layers.map((layer) => layer.key)).toContain(
       'agenda_availability',

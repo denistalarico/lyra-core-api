@@ -370,11 +370,18 @@ function describeFlowNode(
       collect.source === 'offers'
         ? ' (valor: exatamente um item de companyContext.offers; se a lista estiver vazia ou o contato quiser algo fora dela, não registre o campo: diga que não tem essa opção, mostre as da lista ou chame uma pessoa)'
         : '';
-    return `${clean(collect.label, 80)} [${collect.key}]${onlyIf ? ` (só se ${onlyIf})` : ''}${fromOffers}`;
+    const orElse = collect.alternative
+      ? ` (ou, se não der: ${clean(collect.alternative.label, 80)} [${collect.alternative.key}])`
+      : '';
+    return `${clean(collect.label, 80)} [${collect.key}]${orElse}${onlyIf ? ` (só se ${onlyIf})` : ''}${fromOffers}`;
   });
   if (collects.length)
     parts.push(
       `Campos (registre cada um em extracted_facts com o field_key entre colchetes): ${collects.join('; ')}`,
+    );
+  if (node.collects?.some((collect) => collect.alternative))
+    parts.push(
+      'Onde houver "ou, se não der": peça o primeiro; só se o contato não quiser ou não puder informar, peça a alternativa. Um dos dois basta.',
     );
   if (node.type === 'handoff' && node.handoff?.reason)
     parts.push(`Motivo: ${clean(node.handoff.reason, 120)}`);
@@ -450,7 +457,10 @@ export function compileAttendanceFlowBlock(
     const node = flowNodeById(flow, move.nodeId) as AttendanceFlowNode;
     const fields = requires.map((collect) => {
       const onlyIf = clean(collect.onlyIf, ATTENDANCE_FLOW_LIMITS.onlyIf);
-      return `${collect.key}${onlyIf ? ` (só se ${onlyIf})` : ''}`;
+      const orElse = collect.alternative
+        ? ` ou ${collect.alternative.key}`
+        : '';
+      return `${collect.key}${orElse}${onlyIf ? ` (só se ${onlyIf})` : ''}`;
     });
     const branch = flowBranchSource(flow, state?.nodeId, move.branchId)?.branch;
     const ramo = branch?.rule

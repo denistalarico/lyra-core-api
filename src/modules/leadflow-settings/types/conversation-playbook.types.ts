@@ -38,6 +38,8 @@ export type ConversationPlaybook = {
     allowed: string[];
     minimumContextFields: number;
     requiredContextFields?: string[];
+    /** Field → the one that stands for it ("ou, se não der" of the flow). */
+    alternativeFields?: Record<string, string>;
     /** null: the acting agent's role never requires a CTA (support, orders). */
     maxAgentRepliesWithoutCta: number | null;
     requiresOperationalCapability: Record<string, string>;

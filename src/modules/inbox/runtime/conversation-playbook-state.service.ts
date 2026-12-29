@@ -320,6 +320,11 @@ export class ConversationPlaybookStateService {
         availableFacts.add(fact.field_key);
       }
     }
+    // "Ou, se não der" (D12): the alternative stands for the field.
+    for (const [key, other] of Object.entries(
+      input.playbook.ctaPolicy.alternativeFields ?? {},
+    ))
+      if (availableFacts.has(other)) availableFacts.add(key);
     const requiredContextFields =
       input.playbook.ctaPolicy.requiredContextFields ?? [];
     const missingContextFields = requiredContextFields.filter(
@@ -414,8 +419,12 @@ export class ConversationPlaybookStateService {
       };
     }
     const essentialFields = phase?.essentialFields ?? [];
+    const collected = (key: string | undefined) =>
+      Boolean(key && facts[key] && !facts[key].requiresConfirmation);
     const collectedEssentialFields = essentialFields.filter(
-      (key) => facts[key] && !facts[key].requiresConfirmation,
+      (key) =>
+        collected(key) ||
+        collected(input.playbook.ctaPolicy.alternativeFields?.[key]),
     );
     const missingEssentialFields = essentialFields.filter(
       (key) => !collectedEssentialFields.includes(key),

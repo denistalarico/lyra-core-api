@@ -295,7 +295,7 @@ export class AgentDecisionV1Service {
 @Injectable()
 export class AgentDecisionPromptBuilder {
   private readonly logger = new Logger(AgentDecisionPromptBuilder.name);
-  readonly version = 'leadflow-prompt-compiler-v21';
+  readonly version = 'leadflow-prompt-compiler-v22';
   /**
    * The fixed instructions alone take 18,000 to 26,000 characters; what is left
    * is the company's registration and the conversation.
@@ -386,6 +386,8 @@ export class AgentDecisionPromptBuilder {
       'Quando agent_operator trouxer um fluxo de atendimento, preencha sempre o campo flow com um dos movimentos permitidos ali e conduza somente a etapa em flow.node_id. Nunca invente etapa, ramo ou transição; sem fluxo, flow deve ser null.',
       'Com fluxo, handoff=true somente com flow.transition="handoff" (e o inverso). Não afirme na conversa que a etapa mudou nem cite o fluxo ao contato.',
       'Em handoff, informe apenas que uma pessoa da equipe continuará por este mesmo canal.',
+      // D11: the server enforces it (`agent-handoff-minimum`); this says why.
+      'Mínimo antes de transferir, que vale sobre qualquer outra instrução de handoff: nome do contato e um telefone ou e-mail (o número do WhatsApp já conta como telefone). Registre o que o contato informar em extracted_facts com field_key lead_name, phone ou email, com evidence_refs. Quando precisar transferir, proponha handoff=true normalmente e não faça você o pedido desses dados: se faltar algo, o servidor segura a transferência, pede uma única vez e transfere na resposta seguinte, informada ou não. Em risco ou emergência use urgency="urgent": a transferência é imediata.',
       PHYSICAL_RISK_GUIDANCE,
       ...(process.env.LEADFLOW_HEALTH_RISK_GUIDANCE_ENABLED === 'true'
         ? [HEALTH_RISK_GUIDANCE]
@@ -421,8 +423,8 @@ export class AgentDecisionPromptBuilder {
       !input.appointmentRequest &&
       !input.appointmentSchedule
         ? [
-            'Este Business Mode atende agendamentos de diagnóstico, orçamento ou reunião, e o papel deste agente encaminha agendamentos. Quando o lead confirmar interesse em agendar, proponha handoff=true imediatamente, com handoff_reason curto e não vazio.',
-            'Para esse handoff bastam uma necessidade ou interesse identificável e o canal atual utilizável. Não bloqueie a passagem por falta de orçamento, autoridade decisória ou questionário completo.',
+            'Este Business Mode atende agendamentos de diagnóstico, orçamento ou reunião, e o papel deste agente encaminha agendamentos. Quando o lead confirmar interesse em agendar, proponha handoff=true, com handoff_reason curto e não vazio.',
+            'Para esse handoff bastam uma necessidade ou interesse identificável e o mínimo antes de transferir. Não bloqueie a passagem por falta de orçamento, autoridade decisória ou questionário completo.',
             'Não afirme que data ou horário já foram confirmados; diga somente que uma pessoa da equipe continuará neste mesmo canal.',
           ]
         : []),
@@ -458,8 +460,8 @@ export class AgentDecisionPromptBuilder {
     const platformLayer = this.layer(
       'platform_policy',
       input.farewellOnClose
-        ? 'platform-system-policy-v29'
-        : 'platform-system-policy-v28',
+        ? 'platform-system-policy-v31'
+        : 'platform-system-policy-v30',
       'trusted',
       platformPolicy,
     );

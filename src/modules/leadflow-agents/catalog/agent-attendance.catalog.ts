@@ -584,6 +584,36 @@ export function assertAttendanceFlowComplete(flow: AttendanceFlow): void {
 const FLOW_ID = /^[a-z][a-z0-9_]*$/;
 const FLOW_KEY = /^[A-Za-z][A-Za-z0-9_]*$/;
 
+/** The "ou, se não der" of a field (D12); absent when there is no label. */
+function parseAlternative(
+  value: unknown,
+  ownKey: string,
+): { key: string; label: string } | undefined {
+  if (value === undefined || value === null) return undefined;
+  const fail = (message: string): never => {
+    throw new AgentAttendanceInvalidError(
+      `flow: field ${ownKey} alternative ${message}`,
+    );
+  };
+  if (typeof value !== 'object' || Array.isArray(value))
+    return fail('must be an object.');
+  const input = value as Record<string, unknown>;
+  const label = boundedText(
+    input.label,
+    ATTENDANCE_FLOW_LIMITS.collectLabel,
+    'flow.collects.alternative.label',
+  );
+  if (!label) return undefined;
+  const key =
+    typeof input.key === 'string' && input.key.trim()
+      ? input.key.trim()
+      : attendanceFieldKey(label);
+  if (!FLOW_KEY.test(key) || key.length > 48)
+    return fail('has an invalid key.');
+  if (key === ownKey) return fail('must be another field.');
+  return { key, label };
+}
+
 /**
  * Shape of a structured condition. Whether the field and the option exist is
  * checked once the whole flow is read (`assertFlowRulesExist`), since a rule
@@ -794,12 +824,19 @@ export function normalizeAttendanceFlow(
           collect.source !== 'offers'
         )
           fail(`field ${key} has an unknown source.`);
+        const alternative = parseAlternative(collect.alternative, key);
+        if (alternative) {
+          if (collectKeys.has(alternative.key))
+            fail(`field key ${alternative.key} repeats in the flow.`);
+          collectKeys.add(alternative.key);
+        }
         collects.push({
           key,
           label,
           ...(collectOnlyIf ? { onlyIf: collectOnlyIf } : {}),
           ...(collectRule ? { rule: collectRule } : {}),
           ...(collect.source === 'offers' ? { source: 'offers' as const } : {}),
+          ...(alternative ? { alternative } : {}),
         });
       }
       if (collects.length) node.collects = collects;

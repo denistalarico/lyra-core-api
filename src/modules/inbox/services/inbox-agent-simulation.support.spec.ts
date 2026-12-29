@@ -138,6 +138,8 @@ describe('InboxAgentSimulationService support (AG9)', () => {
   ) =>
     (await service.simulate(ctx, 'agent-1', {
       messages,
+      // D11: a named contact, so a transfer is not held for the name.
+      leadName: 'Maria Souza',
       ...extra,
     })) as unknown as Turn;
 

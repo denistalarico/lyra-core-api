@@ -355,3 +355,23 @@ describe('CompanyContextService.withDefaults', () => {
     ).toThrow(BadRequestException);
   });
 });
+
+describe('contact in the legacy form', () => {
+  const service = new CompanyContextService();
+
+  it('keeps collected contact data and stays absent when nothing was informed', () => {
+    expect(
+      service.fromLegacy({
+        contactWhatsapp: '+55 11 99999-0000',
+        contactCity: 'Campinas',
+        contactPhone: ' ',
+      }).contact,
+    ).toEqual({
+      whatsapp: '+55 11 99999-0000',
+      address: { city: 'Campinas' },
+    });
+    expect(service.fromLegacy({ businessName: 'Pizzaria' })).not.toHaveProperty(
+      'contact',
+    );
+  });
+});

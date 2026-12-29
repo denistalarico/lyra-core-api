@@ -179,6 +179,15 @@ import {
   knownFlowFieldsFrom,
   PLAYBOOK_PROGRESS_METADATA_KEY,
 } from '../runtime/conversation-playbook-state.service';
+import {
+  applyHandoffMinimum,
+  handoffContactData,
+  type HandoffMinimumOutcome,
+  personName,
+  readHandoffMinimum,
+  recordHandoffMinimum,
+  resolveHandoffMinimum,
+} from '../runtime/agent-handoff-minimum';
 
 export type AgentDecisionProposal = AgentDecisionV1;
 
@@ -186,18 +195,10 @@ export function canonicalConversationFacts(input: {
   conversationTitle?: string | null;
   opportunityContactName?: string | null;
 }): Record<string, CanonicalConversationFact> {
-  const candidate = (
-    input.opportunityContactName ??
-    input.conversationTitle ??
-    ''
-  )
-    .trim()
-    .replace(/\s+/g, ' ');
-  const isGeneric =
-    !candidate ||
-    /^\+?\d[\d\s()-]+$/.test(candidate) ||
-    /^(contato( do whatsapp)?|whatsapp|sem nome)$/i.test(candidate);
-  if (isGeneric) return {};
+  const candidate = personName(
+    input.opportunityContactName ?? input.conversationTitle,
+  );
+  if (!candidate) return {};
   return {
     lead_name: {
       value: candidate.slice(0, 160),
@@ -1248,6 +1249,65 @@ export class InboxAgentRuntimeService {
         supportOutcome,
         farewellLanguageOf(agentProfile),
       );
+      // D11: no transfer without a name and a way to reach the contact. Runs
+      // last, so every transfer the agent or the server asked for is covered.
+      const handoffState = readHandoffMinimum(conversation.metadata);
+      const inboundTexts = [
+        ...messageProjection
+          .filter((message) => message.direction === 'inbound')
+          .map((message) => String(message.content ?? '')),
+        ...projectedEvidence.transcriptions.map((item) => String(item.text)),
+      ];
+      const handoffData = handoffContactData({
+        channelType: conversation.source,
+        names: [
+          conversation.title,
+          opportunity?.contactName,
+          conversation.metadata?.contactName,
+          currentProgress?.facts.lead_name?.value,
+        ],
+        contacts: [
+          conversation.metadata?.contactPhone,
+          conversation.metadata?.contactEmail,
+          currentProgress?.facts.phone?.value,
+          currentProgress?.facts.email?.value,
+          ...(proposal.handoff
+            ? await this.contactReachValues(conversation)
+            : []),
+        ],
+        inboundTexts,
+        facts: proposal.extracted_facts
+          .filter((fact) => fact.evidence_refs.length > 0)
+          .map((fact) => ({ key: fact.field_key, value: fact.value })),
+        stored: handoffState.have,
+      });
+      let handoffOutcome: HandoffMinimumOutcome = suppressed
+        ? { kind: 'none' }
+        : resolveHandoffMinimum(proposal, {
+            data: handoffData,
+            pending: handoffState.pending,
+            inboundRef: lastInboundMessage?.evidenceRef ?? null,
+            ownershipVersion: conversation.ownershipVersion,
+            disposition: dispositionOutcome,
+          });
+      // A question that could not be sent would leave the contact with neither
+      // an answer nor a person: then the transfer goes on as it is.
+      if (
+        handoffOutcome.kind === 'hold' &&
+        (detectsSensitiveTopic(lastInboundMessage?.content ?? '') ||
+          detectsPromptInjection(lastInboundMessage?.content ?? '') ||
+          (!this.config.autoReplyEnabled && this.config.autoHandoffEnabled))
+      )
+        handoffOutcome = { kind: 'none' };
+      const modelHandoff = {
+        handoff_reason: proposal.handoff_reason,
+        handoff_route_id: proposal.handoff_route_id,
+      };
+      proposal = applyHandoffMinimum(
+        proposal,
+        handoffOutcome,
+        farewellLanguageOf(agentProfile),
+      );
       const holdsBack = inboundHoldsBack(inboundOutcome);
       const atAgendar = atScheduleStep(
         attendanceFlow,
@@ -1533,6 +1593,16 @@ export class InboxAgentRuntimeService {
             decisionId,
             inboundRef,
           );
+          lockedConversation.metadata = recordHandoffMinimum(
+            lockedConversation.metadata,
+            {
+              data: handoffData,
+              outcome: handoffOutcome,
+              original: modelHandoff,
+              inboundRef,
+              ownershipVersion: conversation.ownershipVersion,
+            },
+          );
         }
         const refusalConfirmed = refusalReview === 'confirmed';
         const refusalClosed = refusalConfirmed;
@@ -1599,6 +1669,7 @@ export class InboxAgentRuntimeService {
             ? []
             : this.evaluateGovernedActions({
                 replyOnly: closedNow,
+                serverReply: handoffOutcome.kind !== 'none',
                 decisionId,
                 batch,
                 conversation: lockedConversation,
@@ -1722,6 +1793,9 @@ export class InboxAgentRuntimeService {
                 ? { disposition: dispositionAuditRecord }
                 : {}),
               ...(supportAuditRecord ? { support: supportAuditRecord } : {}),
+              ...(handoffOutcome.kind !== 'none'
+                ? { handoffMinimum: handoffOutcome.kind }
+                : {}),
               ...(scopeRedirectedIntent
                 ? {
                     scope: {
@@ -1859,6 +1933,21 @@ export class InboxAgentRuntimeService {
         'processing_finished',
       );
     }
+  }
+
+  /** Phones and e-mails the CRM already has for the conversation's contact. */
+  private async contactReachValues(
+    conversation: InboxConversationEntity,
+  ): Promise<string[]> {
+    if (!conversation.contactId) return [];
+    const rows = await this.dataSource.query<Array<{ value: string }>>(
+      `SELECT value FROM contact_methods
+        WHERE tenant_id = $1 AND workspace_id = $2 AND contact_id = $3
+          AND type IN ('phone', 'whatsapp', 'email')
+        LIMIT 1`,
+      [conversation.tenantId, conversation.workspaceId, conversation.contactId],
+    );
+    return (rows ?? []).map((row) => row.value);
   }
 
   /**
@@ -2335,6 +2424,8 @@ export class InboxAgentRuntimeService {
     holdOpportunity?: boolean;
     /** The conversation just ended: only the goodbye `reply` may go out. */
     replyOnly?: boolean;
+    /** The reply is one of the server's fixed texts: nothing to fact-check. */
+    serverReply?: boolean;
   }) {
     const actions: Array<{
       type: InboxGovernedActionType;
@@ -2492,6 +2583,7 @@ export class InboxAgentRuntimeService {
         sensitiveTopicDetected: detectsSensitiveTopic(inboundText),
         factualClaimsSupported:
           action.type !== 'reply' ||
+          input.serverReply ||
           factualReplyIsSupported(action.value ?? '', contextText),
         canonicalTargetResolved: action.resolved,
         transitionAllowed:

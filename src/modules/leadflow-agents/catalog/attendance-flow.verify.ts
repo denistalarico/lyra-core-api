@@ -2,7 +2,11 @@ import {
   businessModeFieldSet,
   playbookKeyOf,
 } from '../../leadflow-settings/catalog/business-mode-fields.catalog';
-import { attendanceFlowWarnings, flowNodeById } from './attendance-flow.graph';
+import {
+  allFlowCollects,
+  attendanceFlowWarnings,
+  flowNodeById,
+} from './attendance-flow.graph';
 import type {
   AttendanceFlow,
   AttendanceFlowNode,
@@ -291,9 +295,7 @@ export function verifyAttendanceFlow(
       });
 
   // Rules: the field and the option have to exist.
-  const collectKeys = new Set(
-    flow.nodes.flatMap((node) => node.collects ?? []).map((item) => item.key),
-  );
+  const collectKeys = new Set(allFlowCollects(flow).map((item) => item.key));
   const catalog = new Map(
     (businessMode ? (businessModeFieldSet(businessMode)?.fields ?? []) : [])
       .filter((spec) => spec.agentExtractable)
@@ -306,7 +308,8 @@ export function verifyAttendanceFlow(
   const collectedAt = new Map<string, string>();
   for (const node of flow.nodes)
     for (const collect of node.collects ?? [])
-      if (!collectedAt.has(collect.key)) collectedAt.set(collect.key, node.id);
+      for (const key of [collect.key, collect.alternative?.key])
+        if (key && !collectedAt.has(key)) collectedAt.set(key, node.id);
   for (const site of ruleSites(flow)) {
     const { rule } = site;
     const base = { nodeId: site.nodeId, field: rule.field };
