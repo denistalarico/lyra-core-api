@@ -81,6 +81,7 @@ import {
 import { ClientAreaEligibilityService } from './client-area-eligibility.service';
 import {
   ensureClientAreaInviteeContact,
+  invitableContactIds,
   inviteeUnavailable,
   parseClientAreaInvitee,
 } from './client-area-invitee-contact';
@@ -615,6 +616,13 @@ export class ClientAreaInvitationService {
         existingAccount = await this.assertInvitable(
           manager,
           ref.company,
+          contact.emailNormalized,
+        );
+        await this.assertContactInvitable(
+          actor,
+          manager,
+          ref.company,
+          contact.contactId,
           contact.emailNormalized,
         );
       }
@@ -1202,6 +1210,19 @@ export class ClientAreaInvitationService {
         previous.emailNormalized,
       );
 
+      const contactId = await this.assertStoredInvitationContact(
+        manager,
+        ref.company,
+        previous,
+      );
+      // An expired invitation may have been overtaken by one to another email.
+      await this.assertContactInvitable(
+        actor,
+        manager,
+        ref.company,
+        contactId,
+        previous.emailNormalized,
+      );
       await invitations.update(
         { id: previous.id, status: 'pending' },
         {
@@ -1212,11 +1233,7 @@ export class ClientAreaInvitationService {
       );
       const invitation = await this.insertInvitation(manager, {
         company: tupleOf(ref.company),
-        contactId: await this.assertStoredInvitationContact(
-          manager,
-          ref.company,
-          previous,
-        ),
+        contactId,
         email: previous.email,
         emailNormalized: previous.emailNormalized,
         role: previous.role,
@@ -1892,6 +1909,34 @@ export class ClientAreaInvitationService {
         throw inviteeUnavailable();
       throw error;
     }
+  }
+
+  private async assertContactInvitable(
+    actor: ClientAreaInvitationActor,
+    manager: EntityManager,
+    company: AgencyClientCompanyContext,
+    contactId: string,
+    emailNormalized: string,
+  ) {
+    const [identity] = await this.findIdentitiesByEmail(manager, {
+      tenantId: company.tenantId,
+      emailNormalized,
+    });
+    const free = await invitableContactIds(
+      manager,
+      company.tenantId,
+      [contactId],
+      emailNormalized,
+      identity?.userId ?? null,
+    );
+    if (free.has(contactId)) return;
+    if (isClientActor(actor)) throw inviteeUnavailable();
+    throw clientAreaCodedError(
+      ConflictException,
+      409,
+      CLIENT_AREA_ERROR_CODES.identityContactConflict,
+      'This CRM person already has a login or a pending invitation with another email.',
+    );
   }
 
   private async assertStoredInvitationContact(

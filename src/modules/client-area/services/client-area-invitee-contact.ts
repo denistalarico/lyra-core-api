@@ -47,7 +47,11 @@ export function parseClientAreaInvitee(input: {
   jobTitle?: unknown;
 }): ClientAreaInvitee {
   const email = typeof input.email === 'string' ? input.email.trim() : '';
-  if (!EMAIL_PATTERN.test(email) || email.length > 160) {
+  if (
+    !EMAIL_PATTERN.test(email) ||
+    /\p{Cc}/u.test(email) ||
+    email.length > 160
+  ) {
     throw clientAreaCodedError(
       BadRequestException,
       400,
@@ -59,6 +63,9 @@ export function parseClientAreaInvitee(input: {
   const lastName = text(input.lastName);
   const jobTitle = text(input.jobTitle);
   if (
+    // PostgreSQL rejects NUL only where a value is written, i.e. only for a new
+    // person: refused here so the answer never depends on the CRM (D12).
+    [firstName, lastName, jobTitle].some((value) => /\p{Cc}/u.test(value)) ||
     !firstName ||
     !lastName ||
     firstName.length > 80 ||
@@ -69,7 +76,7 @@ export function parseClientAreaInvitee(input: {
       BadRequestException,
       400,
       CLIENT_AREA_ERROR_CODES.inviteeInvalid,
-      'First name and last name are required.',
+      'Invalid name or job title.',
     );
   }
   return {
@@ -79,6 +86,44 @@ export function parseClientAreaInvitee(input: {
     lastName,
     jobTitle: jobTitle || null,
   };
+}
+
+/**
+ * One CRM person has one Client Area login. Returns the persons that can be
+ * invited through this email: not bound to another identity and without a live
+ * invitation to another address — either one would make an acceptance fail or
+ * a second login appear. The per-person lock serializes invitations sent to
+ * different emails of the same person (the email lock does not).
+ *
+ * `identityUserId` is the existing login of the email, if any.
+ */
+export async function invitableContactIds(
+  manager: EntityManager,
+  tenantId: string,
+  contactIds: string[],
+  emailNormalized: string,
+  identityUserId: string | null,
+): Promise<Set<string>> {
+  // Sorted, so transactions sharing persons never deadlock.
+  for (const id of [...contactIds].sort()) {
+    await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+      `client_area_contact:${tenantId}:${id}`,
+    ]);
+  }
+  // A single statement: a concurrent acceptance is seen either as the pending
+  // invitation or as the identity link it becomes.
+  const taken = await manager.query<Array<{ id: string }>>(
+    `SELECT contact_id AS id FROM client_area_identity_contacts
+      WHERE tenant_id = $1 AND contact_id = ANY($2::uuid[]) AND status = 'active'
+        AND user_id IS DISTINCT FROM $4::uuid
+     UNION
+     SELECT contact_id FROM client_area_invitations
+      WHERE tenant_id = $1 AND contact_id = ANY($2::uuid[]) AND status = 'pending'
+        AND expires_at > now() AND email_normalized <> $3`,
+    [tenantId, contactIds, emailNormalized, identityUserId],
+  );
+  const refused = new Set(taken.map((row) => row.id));
+  return new Set(contactIds.filter((id) => !refused.has(id)));
 }
 
 /**
@@ -130,21 +175,17 @@ export async function ensureClientAreaInviteeContact(
     return own.contactId;
   }
 
-  // A person already bound to another login cannot be bound to this one.
-  const [found] = await manager.query<Array<{ id: string }>>(
+  const matches = await manager.query<Array<{ id: string }>>(
     `SELECT c.id FROM contacts c
-       JOIN contact_methods m ON m.contact_id = c.id
-         AND m.tenant_id = c.tenant_id AND m.workspace_id = c.workspace_id
        LEFT JOIN contact_company_links l ON l.person_contact_id = c.id
          AND l.company_contact_id = $4 AND l.status = 'active'
       WHERE c.tenant_id = $1 AND c.workspace_id = $2
         AND c.type = 'person' AND c.status = 'active'
-        AND m.type = 'email' AND LOWER(BTRIM(m.value)) = $3
-        AND NOT EXISTS (SELECT 1 FROM client_area_identity_contacts i
-          WHERE i.tenant_id = c.tenant_id AND i.contact_id = c.id
-            AND i.status = 'active')
-      ORDER BY (l.id IS NULL), c.created_at, c.id
-      LIMIT 1`,
+        AND EXISTS (SELECT 1 FROM contact_methods m
+          WHERE m.contact_id = c.id AND m.tenant_id = c.tenant_id
+            AND m.workspace_id = c.workspace_id AND m.type = 'email'
+            AND LOWER(BTRIM(m.value)) = $3)
+      ORDER BY (l.id IS NULL), c.created_at, c.id`,
     [
       company.tenantId,
       company.workspaceId,
@@ -152,7 +193,18 @@ export async function ensureClientAreaInviteeContact(
       company.companyContactId,
     ],
   );
-  if (found) {
+  if (matches.length) {
+    const free = await invitableContactIds(
+      manager,
+      company.tenantId,
+      matches.map((row) => row.id),
+      invitee.emailNormalized,
+      identityUserId,
+    );
+    const found = matches.find((row) => free.has(row.id));
+    // The person already signs in (or was invited) with another email: a
+    // second person here would be a duplicate.
+    if (!found) throw inviteeUnavailable();
     await linkToCompany(manager, company, found.id, false);
     return found.id;
   }

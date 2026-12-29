@@ -1720,6 +1720,78 @@ run(
           expect(await persons(address)).toEqual(before);
         }
       });
+
+      it('#F3-5 control characters are refused alike for new and known emails', async () => {
+        const known = email('f3-nul-known');
+        await ensureCrmPerson(known, B);
+        for (const address of [known, email('f3-nul-new')])
+          for (const field of ['firstName', 'lastName', 'jobTitle']) {
+            const refused = await inviteNew(address, {
+              [field]: 'A\u0000B',
+            }).expect(400);
+            expect(bodyOf(refused).code).toBe('client_area_invitee_invalid');
+          }
+      });
+
+      const addEmail = (contactId: string, address: string) =>
+        db.query(
+          `INSERT INTO contact_methods (id,tenant_id,workspace_id,contact_id,type,value,is_primary)
+           VALUES (gen_random_uuid(),$1,$2,$3,'email',$4,false)`,
+          [T, W, contactId, address],
+        );
+
+      it('#F3-6 a person who already signs in is not duplicated through a second email', async () => {
+        const address = email('f3-login');
+        await inviteNew(address).expect(201);
+        await signup(lastTokenFor(address, 'invitation')).expect(200);
+        const [person] = await persons(address);
+        const secondary = email('f3-login-alt');
+        await addEmail(person.id, secondary);
+        const refused = await inviteNew(secondary).expect(409);
+        expect(bodyOf(refused).code).toBe('client_area_invitee_unavailable');
+        expect((await persons(secondary)).map((row) => row.id)).toEqual([
+          person.id,
+        ]);
+      });
+
+      it('#F3-7 one person never has live invitations to two emails, from either surface', async () => {
+        const first = email('f3-two');
+        const second = email('f3-two-alt');
+        const contactId = await ensureCrmPerson(first, D);
+        await addEmail(contactId, second);
+
+        const both = await Promise.all([inviteNew(first), inviteNew(second)]);
+        expect(both.map((response) => response.status).sort()).toEqual([
+          201, 409,
+        ]);
+        await db.query(
+          `UPDATE client_area_invitations SET status='revoked', revoked_at=now() WHERE contact_id=$1`,
+          [contactId],
+        );
+
+        const sentTo = await inviteNew(second).expect(201);
+        const agencyRefused = await admin()
+          .post(`${base(X, D)}/invitations`, {
+            contactId,
+            role: 'client_viewer',
+          })
+          .expect(409);
+        expect(bodyOf(agencyRefused).code).toBe(
+          'client_area_identity_contact_conflict',
+        );
+
+        // Once expired it no longer holds the person; resending it would.
+        const oldId = bodyOf(sentTo).invitation!.invitationId!;
+        await db.query(
+          `UPDATE client_area_invitations SET created_at=now() - interval '2 minutes', expires_at=now() - interval '1 minute' WHERE id=$1`,
+          [oldId],
+        );
+        await inviteNew(first).expect(201);
+        const resend = await as(ownerToken)
+          .post(`${path}/${oldId}/resend`)
+          .expect(409);
+        expect(bodyOf(resend).code).toBe('client_area_invitee_unavailable');
+      });
     });
 
     describe('password reset (CA2 §35–38)', () => {
