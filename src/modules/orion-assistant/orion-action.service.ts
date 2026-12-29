@@ -14,7 +14,7 @@ import {
   type LeadFlowActionSurface,
 } from '../leadflow-agents/services/leadflow-operations-action.service';
 import { OrionConfigService } from '../orion/orion-config.service';
-import type { OrionProposal } from '../orion/orion.types';
+import type { OrionDraft, OrionProposal } from '../orion/orion.types';
 import {
   OrionProposalService,
   toOrionProposal,
@@ -26,6 +26,7 @@ import {
   missingArgs,
   ORION_ACTIONS,
   parseAction,
+  type OrionActionIntent,
   type OrionActionRequest,
 } from './orion-actions';
 import {
@@ -40,6 +41,9 @@ import {
   OrionAssistantDataService,
   type OrionAgentScope,
 } from './orion-assistant-data.service';
+import { isWorkIntent, type OrionWorkIntent } from './orion-work-rules';
+import { FIELD_NAMES, type OrionWorkRow } from './orion-work-view';
+import { OrionWorkService, type OrionWorkProblem } from './orion-work.service';
 
 export type OrionActionInput = {
   access: OrionAccess;
@@ -52,6 +56,8 @@ export type OrionActionInput = {
   agent?: OrionAgentScope;
   /** The screen can show a card; refusals are answered either way. */
   supportsActions: boolean;
+  /** F10 — the screen holds a file for a new piece; it never comes here. */
+  hasAttachment?: boolean;
   /** What the classifier already read, when the rules did not know the order. */
   understood?: OrionActionRequest;
   /**
@@ -64,7 +70,7 @@ export type OrionActionInput = {
 export type OrionActionReply = {
   text: string;
   proposal?: OrionProposal;
-  intent?: OrionProposalIntent;
+  intent?: OrionActionIntent;
   links?: OrionLink[];
   limit?: 'daily_limit';
 };
@@ -75,7 +81,15 @@ const WHO = {
   agency: 'um administrador da agência',
 } as const;
 
-const TARGETS: Partial<Record<OrionProposalIntent, OrionLink['target']>> = {
+const TARGETS: Partial<Record<OrionActionIntent, OrionLink['target']>> = {
+  create_task: 'tasks',
+  complete_task: 'tasks',
+  reschedule_appointment: 'appointments',
+  create_content: 'planner',
+  send_for_approval: 'planner',
+  schedule_publication: 'planner',
+  approve: 'approvals',
+  request_changes: 'approvals',
   create_contact: 'crm',
   update_contact_fields: 'crm',
   move_opportunity: 'crm',
@@ -97,13 +111,17 @@ export class OrionActionService {
     private readonly proposals: OrionProposalService,
     private readonly actions: LeadFlowOperationsActionService,
     private readonly config: OrionConfigService,
+    private readonly work: OrionWorkService,
   ) {}
 
   /** `null`: not something this engine does; the screen's previous path. */
   async handle(input: OrionActionInput): Promise<OrionActionReply | null> {
     const { access, firstName } = input;
     let request =
-      parseAction(input.text, { timeZone: this.config.timeZone }) ??
+      parseAction(input.text, {
+        timeZone: this.config.timeZone,
+        hasAttachment: input.hasAttachment,
+      }) ??
       input.understood ??
       null;
     const say = (text: string, extra: Partial<OrionActionReply> = {}) => ({
@@ -115,13 +133,23 @@ export class OrionActionService {
       if (request?.kind === 'forbidden')
         return say(forbiddenText(request.area, access.kind));
       if (request?.kind !== 'action') return null;
-      const company =
-        resolveCompanyAwareScope(input.ctx).companyContextId !== null;
-      const permission = await this.data.actionPermission(
-        access,
-        request.intent,
-        company,
-      );
+      const { intent } = request;
+      // D24: of the F10 actions an agent only reschedules.
+      if (
+        input.agent &&
+        isWorkIntent(intent) &&
+        intent !== 'reschedule_appointment'
+      )
+        return say(NOT_MY_AREA_TEXT, { intent });
+      const permission = await this.permission(access, input.ctx, intent);
+      if (permission === 'unsupported')
+        return say(
+          greet(
+            firstName,
+            'aprovar e pedir alteração são decisões da empresa, na tela de Aprovações.',
+          ),
+          { intent, links: [{ target: 'approvals' }] },
+        );
       if (permission === 'inactive') return say(INACTIVE_TEXT);
       return permission === 'denied'
         ? say(this.denied(firstName, request.intent, access.kind))
@@ -133,6 +161,11 @@ export class OrionActionService {
     if (request?.kind === 'later' || !input.supportsActions) return null;
 
     const key = `orion-action:${principalId(access)}:${input.requestKey}`;
+    const made = await this.work.findByKey(input.ctx, access, key);
+    if (made)
+      return (await this.allowed(access, input.ctx, made.intent))
+        ? this.card(firstName, this.work.view(made))
+        : say(this.denied(firstName, made.intent, access.kind));
     let stored: Awaited<
       ReturnType<LeadFlowOperationsActionService['findByKey']>
     > = null;
@@ -169,7 +202,12 @@ export class OrionActionService {
     }
     if (request?.kind !== 'action') return null;
 
-    const { intent } = request;
+    if (isWorkIntent(request.intent))
+      return this.proposeWork(input, request.intent, request.args, key);
+
+    const { intent } = request as typeof request & {
+      intent: OrionProposalIntent;
+    };
     // "pausa" asked to an agent means itself.
     if (
       input.agent &&
@@ -217,22 +255,45 @@ export class OrionActionService {
     ctx: RequestContext,
     actionId: string,
   ): Promise<{ proposal: OrionProposal }> {
+    const row = await this.ownWork(access, ctx, actionId);
+    if (row) {
+      if (!(await this.allowed(access, ctx, row.intent)))
+        throw new ForbiddenException({
+          code: 'orion_action_denied',
+          message: 'Seu acesso não permite mais esta ação.',
+        });
+      return { proposal: this.work.view(row) };
+    }
     const { action } = await this.own(access, ctx, actionId, access);
     return { proposal: toOrionProposal(action) };
   }
 
   /**
    * The click. The person's permission for the screen's route and the agent's
-   * scope are checked again by the operations action service.
+   * scope are checked again by the service that runs it.
    */
   async confirm(
     access: LeadFlowActionAccess,
     ctx: RequestContext,
     actionId: string,
     expectedRevision: number,
+    draft?: OrionDraft,
   ): Promise<{ proposal: OrionProposal }> {
-    await this.own(access, ctx, actionId);
+    const row = await this.ownWork(access, ctx, actionId);
+    if (!row) await this.own(access, ctx, actionId);
     try {
+      if (row)
+        return {
+          proposal: this.work.view(
+            await this.work.confirm(
+              access,
+              ctx,
+              actionId,
+              expectedRevision,
+              draft,
+            ),
+          ),
+        };
       const action = await this.actions.confirm(
         ctx,
         actionId,
@@ -252,8 +313,15 @@ export class OrionActionService {
     actionId: string,
     expectedRevision: number,
   ): Promise<{ proposal: OrionProposal }> {
-    await this.own(access, ctx, actionId);
+    const row = await this.ownWork(access, ctx, actionId);
+    if (!row) await this.own(access, ctx, actionId);
     try {
+      if (row)
+        return {
+          proposal: this.work.view(
+            await this.work.cancel(access, ctx, actionId, expectedRevision),
+          ),
+        };
       const action = await this.actions.cancel(
         ctx,
         actionId,
@@ -276,22 +344,101 @@ export class OrionActionService {
     const rows = await this.actions
       .listOwn(ctx, access, ids)
       .catch(missingSettings);
-    return new Map(
+    const cards = new Map(
       (rows ?? []).map((row) => [row.id, toOrionProposal(row)] as const),
     );
+    for (const row of await this.work.list(ctx, access, ids))
+      if (await this.allowed(access, ctx, row.intent))
+        cards.set(row.id, this.work.view(row));
+    return cards;
   }
 
   /** Whether the person still may do what a stored card names. */
   async allowed(
     access: OrionAccess,
     ctx: RequestContext,
-    intent: OrionProposalIntent,
+    intent: OrionActionIntent,
   ): Promise<boolean> {
-    const company = resolveCompanyAwareScope(ctx).companyContextId !== null;
-    return (await this.data.actionPermission(access, intent, company)) === 'ok';
+    return (await this.permission(access, ctx, intent)) === 'ok';
   }
 
-  /** Each screen keeps its own gate, as for the analyses (F8). */
+  private permission(
+    access: OrionAccess,
+    ctx: RequestContext,
+    intent: OrionActionIntent,
+  ) {
+    if (isWorkIntent(intent)) return this.work.permission(access, ctx, intent);
+    const company = resolveCompanyAwareScope(ctx).companyContextId !== null;
+    return this.data.actionPermission(access, intent, company);
+  }
+
+  private async proposeWork(
+    input: OrionActionInput,
+    intent: OrionWorkIntent,
+    args: Record<string, unknown>,
+    requestKey: string,
+  ): Promise<OrionActionReply> {
+    const outcome = await this.work
+      .propose(
+        {
+          access: input.access,
+          ctx: input.ctx,
+          surface: input.surface,
+          agent: input.agent,
+          requestText: input.text,
+          requestKey,
+        },
+        intent,
+        args,
+      )
+      .catch((error: unknown) => {
+        // Class name only: messages may carry data.
+        this.logger.warn(
+          `orion work proposal failed intent=${intent} error=${(error as Error)?.constructor?.name ?? 'unknown'}`,
+        );
+        return null;
+      });
+    if (!outcome) return { text: UNAVAILABLE_TEXT, intent };
+    return 'row' in outcome
+      ? this.card(input.firstName, this.work.view(outcome.row))
+      : { text: this.explain(input, intent, outcome.problem), intent };
+  }
+
+  private explain(
+    input: OrionActionInput,
+    intent: OrionWorkIntent,
+    problem: OrionWorkProblem,
+  ): string {
+    switch (problem.kind) {
+      case 'ask':
+        return greet(input.firstName, ORION_ACTIONS[intent].ask);
+      case 'text':
+        return greet(input.firstName, problem.text);
+      case 'denied':
+        return this.denied(input.firstName, intent, input.access.kind);
+      case 'not_my_area':
+        return NOT_MY_AREA_TEXT;
+      case 'ambiguous':
+        return greet(
+          input.firstName,
+          `encontrei mais de um: ${problem.names.join(', ')}. Peça de novo com o nome completo.`,
+        );
+      case 'not_found':
+        return notFoundText(problem.term, Boolean(input.agent));
+    }
+  }
+
+  /** The caller's F10 card, behind the same screen gate as the others. */
+  private async ownWork(
+    access: LeadFlowActionAccess,
+    ctx: RequestContext,
+    actionId: string,
+  ): Promise<OrionWorkRow | null> {
+    const [row] = await this.work.list(ctx, access, [actionId]);
+    if (row) assertScreen(access, row.surface);
+    return row ?? null;
+  }
+
   private async own(
     access: LeadFlowActionAccess,
     ctx: RequestContext,
@@ -306,16 +453,7 @@ export class OrionActionService {
         code: 'orion_action_not_found',
         message: 'Não encontrei essa proposta.',
       });
-    if (
-      access.kind === 'client_area' &&
-      !(found.surface === 'assistant'
-        ? access.context.permissions.has('client_area.conversations.send')
-        : access.context.memberAccess?.leadflow_agents?.available)
-    )
-      throw new ForbiddenException({
-        code: 'client_area_permission_denied',
-        message: 'Seu acesso não permite ver ou confirmar esta proposta.',
-      });
+    assertScreen(access, found.surface);
     return found;
   }
 
@@ -323,14 +461,17 @@ export class OrionActionService {
     firstName: string | null,
     proposal: OrionProposal,
   ): OrionActionReply {
-    const intent = proposal.intent as OrionProposalIntent;
+    const intent = proposal.intent as OrionActionIntent;
     const target = TARGETS[intent];
+    const missing = proposal.missing?.map((field) => FIELD_NAMES[field]);
     return {
       text: greet(
         firstName,
         proposal.validationIssues.length
           ? `ainda não dá para confirmar. ${proposal.validationIssues.join(' ')} Peça de novo com os dados corrigidos.`
-          : `confira e confirme no cartão: ${proposal.summary}`,
+          : missing?.length
+            ? `falta ${missing.join(' e ')}. Complete no cartão: ${proposal.summary}`
+            : `confira e confirme no cartão: ${proposal.summary}`,
       ),
       proposal,
       intent,
@@ -340,7 +481,7 @@ export class OrionActionService {
 
   private denied(
     firstName: string | null,
-    intent: OrionProposalIntent,
+    intent: OrionActionIntent,
     principal: OrionAccess['kind'],
   ): string {
     return greet(
@@ -372,10 +513,7 @@ export class OrionActionService {
       );
     if (kind && error.endsWith('_not_found')) {
       const term = typeof args[kind] === 'string' ? args[kind] : '';
-      // Outside the access (or the channels) reads as not existing.
-      return input.agent
-        ? `Não encontrei '${term}' nos meus canais. O Orion pode te ajudar.`
-        : `Não encontrei '${term}' entre o que você pode ver. Pode me dizer o nome completo?`;
+      return notFoundText(term, Boolean(input.agent));
     }
     return UNAVAILABLE_TEXT;
   }
@@ -385,6 +523,26 @@ const principalId = (access: OrionAccess) =>
   access.kind === 'client_area'
     ? access.context.userId
     : access.permission.userId;
+
+/** Outside the access (or the channels) reads as not existing. */
+const notFoundText = (term: string, agent: boolean) =>
+  agent
+    ? `Não encontrei '${term}' nos meus canais. O Orion pode te ajudar.`
+    : `Não encontrei '${term}' entre o que você pode ver. Pode me dizer o nome completo?`;
+
+/** Each screen keeps its own gate, as for the analyses (F8). */
+function assertScreen(access: LeadFlowActionAccess, surface: string): void {
+  if (
+    access.kind === 'client_area' &&
+    !(surface === 'assistant'
+      ? access.context.permissions.has('client_area.conversations.send')
+      : access.context.memberAccess?.leadflow_agents?.available)
+  )
+    throw new ForbiddenException({
+      code: 'client_area_permission_denied',
+      message: 'Seu acesso não permite ver ou confirmar esta proposta.',
+    });
+}
 
 /** A context without LeadFlow settings has no proposals yet. */
 function missingSettings(error: unknown): null {
@@ -423,6 +581,12 @@ function confirmationError(
   error: unknown,
   principal: OrionAccess['kind'],
 ): unknown {
+  // Already in the screen's words (incomplete card, domain refusal).
+  if (
+    error instanceof BadRequestException &&
+    (error.getResponse() as { code?: string }).code?.startsWith('orion_')
+  )
+    return error;
   if (error instanceof ForbiddenException)
     return new ForbiddenException({
       code: 'orion_action_denied',

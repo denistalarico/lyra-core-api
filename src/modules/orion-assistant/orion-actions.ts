@@ -1,11 +1,30 @@
 import {
-  addDays,
-  zonedDay,
-  zonedInstant,
-  type OrionCalendarDay,
-} from '../orion/tools/orion-period';
+  clean,
+  cut,
+  drop,
+  group,
+  PREFIX,
+  readWhen,
+  sentence,
+  type Clock,
+  type Sentence,
+} from './orion-sentence';
 // Type only: this file is read at boot by the intent rules and stays a leaf.
 import type { OrionProposalIntent } from '../orion/tools/orion-proposal.service';
+import {
+  authoredRequest,
+  contentRequest,
+  isWorkIntent,
+  ORION_CHANNELS,
+  ORION_FORMATS,
+  parseWork,
+  type OrionWorkArgs,
+  type OrionWorkIntent,
+  type OrionWorkRequest,
+} from './orion-work-rules';
+
+/** F9 changes plus the F10 ones (`orion-work-rules.ts`). */
+export type OrionActionIntent = OrionProposalIntent | OrionWorkIntent;
 
 /**
  * F9 — the actions of the Orion: what each one is called, what it needs from
@@ -17,7 +36,7 @@ import type { OrionProposalIntent } from '../orion/tools/orion-proposal.service'
  * What D22 forbids has no entry here, so nothing can run it.
  */
 export const ORION_ACTIONS: Record<
-  OrionProposalIntent,
+  OrionActionIntent,
   {
     /** "seu acesso não permite {label}". */
     label: string;
@@ -56,11 +75,51 @@ export const ORION_ACTIONS: Record<
     required: ['title', 'startAt'],
     ask: 'para marcar, diga com quem, o dia e a hora: "marque uma reunião com Ana Souza amanhã às 15h".',
   },
+  create_task: {
+    label: 'criar tarefas',
+    required: ['title'],
+    ask: 'para criar a tarefa, diga o que é: "crie a tarefa revisar o orçamento para sexta".',
+  },
+  complete_task: {
+    label: 'concluir tarefas',
+    required: ['task'],
+    ask: 'para concluir, diga o nome da tarefa: "conclua a tarefa revisar o orçamento".',
+  },
+  reschedule_appointment: {
+    label: 'remarcar compromissos',
+    required: [],
+    ask: 'para remarcar, diga qual compromisso e o novo horário: "remarque a reunião com Ana para sexta às 15h".',
+  },
+  create_content: {
+    label: 'criar peças no Planner',
+    required: [],
+    ask: 'para criar a peça, diga a rede, o dia e a legenda: "criar post no Instagram para sexta às 10h: sua legenda".',
+  },
+  send_for_approval: {
+    label: 'enviar peças para aprovação',
+    required: [],
+    ask: 'para enviar, diga qual peça: "envie o post Promoção de verão para aprovação".',
+  },
+  schedule_publication: {
+    label: 'programar publicações',
+    required: [],
+    ask: 'para programar, diga qual peça, o dia e a hora: "programe o post Promoção de verão para sexta às 10h".',
+  },
+  approve: {
+    label: 'aprovar peças',
+    required: [],
+    ask: 'para aprovar, diga qual peça: "aprove a peça Promoção de verão".',
+  },
+  request_changes: {
+    label: 'pedir alteração em peças',
+    required: [],
+    ask: 'para pedir alteração, diga a peça e o que mudar: "peça alteração na peça Promoção de verão: trocar a foto".',
+  },
 };
 
 export const ORION_ACTION_INTENTS = Object.keys(
   ORION_ACTIONS,
-) as OrionProposalIntent[];
+) as OrionActionIntent[];
 
 /** D22 — where the person does it, in the Client Area and in the Agency. */
 export const ORION_FORBIDDEN = {
@@ -91,11 +150,11 @@ export type OrionActionArgs = Record<string, unknown>;
 
 export type OrionActionRequest =
   | { kind: 'forbidden'; area: OrionForbiddenArea }
-  /** Recognized, not available by chat yet (tasks, Planner, approvals). */
+  /** Recognized, never available by chat (cancelling), so no model is spent. */
   | { kind: 'later' }
   | {
       kind: 'action';
-      intent: OrionProposalIntent;
+      intent: OrionActionIntent;
       args: OrionActionArgs;
       /** Said but not understood: never guessed. */
       unclear?: string[];
@@ -111,58 +170,6 @@ export function missingArgs(
   });
   return [...new Set([...absent, ...(request.unclear ?? [])])];
 }
-
-/**
- * The sentence without accents and in lower case, position by position the
- * same as the original, so a name is cut from what the person typed.
- */
-type Sentence = { raw: string; folded: string };
-
-function sentence(text: string): Sentence {
-  const raw = text
-    .normalize('NFC')
-    .replace(/@orion\b[,:;!?]?/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .replace(/[\s.!?]+$/, '')
-    .replace(/[,;]? por favor$/i, '')
-    .trim();
-  const folded = raw.replace(/./gsu, (char) =>
-    char.length > 1 ? char : char.normalize('NFD')[0].toLowerCase()[0],
-  );
-  return { raw, folded };
-}
-
-const cut = (s: Sentence, from: number, to = s.raw.length): Sentence => ({
-  raw: s.raw.slice(from, to),
-  folded: s.folded.slice(from, to),
-});
-
-/** Removes a match, leaving one space where it was. */
-function drop(s: Sentence, match: RegExpExecArray): Sentence {
-  const end = match.index + match[0].length;
-  return {
-    raw: `${s.raw.slice(0, match.index)} ${s.raw.slice(end)}`,
-    folded: `${s.folded.slice(0, match.index)} ${s.folded.slice(end)}`,
-  };
-}
-
-/** A name as typed: no surrounding punctuation, quotes or filler. */
-function clean(value: string): string | undefined {
-  const text = value
-    .replace(/\s+/g, ' ')
-    .replace(/^[\s,;:.\-"'“”]+|[\s,;:.\-"'“”]+$/g, '')
-    .trim();
-  return text ? text.slice(0, 160) : undefined;
-}
-
-/** The raw text of a capture group (the regex carries the `d` flag). */
-function group(s: Sentence, match: RegExpExecArray, index: number): Sentence {
-  const range = match.indices?.[index];
-  return range ? cut(s, range[0], range[1]) : cut(s, 0, 0);
-}
-
-const PREFIX =
-  /^(?:(?:por favor|orion|oi|ola|bom dia|boa tarde|boa noite)[,! ]+)*(?:(?:(?:voce|vc) )?(?:pode|poderia|consegue) (?:me )?|(?:eu )?(?:quero|preciso|gostaria|queria) (?:de |que (?:(?:voce|vc) )?)?)?/;
 
 const CREATE_VERB =
   '(?:criar|crie|cria|adicionar|adicione|adiciona|cadastrar|cadastre|cadastra|salvar|salve|salva|incluir|inclua|inclui|registrar|registre|registra)';
@@ -195,7 +202,7 @@ const FORBIDDEN: ReadonlyArray<readonly [OrionForbiddenArea, RegExp]> = [
   ],
   [
     'messages',
-    /^(?:responder|responda|responde|disparar|dispare|dispara)\b|^(?:enviar|envie|envia|mandar|mande|manda|escrever|escreva|escreve)\b(?!.*\baprovac).*\b(?:mensage(?:m|ns)|whatsapp|e-?mail|leads?|clientes?|contatos?)\b/,
+    /^(?:responder|responda|responde|disparar|dispare|dispara)\b|^(?:enviar|envie|envia|mandar|mande|manda|escrever|escreva|escreve)\b(?!.*\baprov).*\b(?:mensage(?:m|ns)|whatsapp|e-?mail|leads?|clientes?|contatos?)\b/,
   ],
   [
     'deletions',
@@ -203,9 +210,13 @@ const FORBIDDEN: ReadonlyArray<readonly [OrionForbiddenArea, RegExp]> = [
   ],
 ];
 
-/** F10: known requests that are not available yet, so no model is spent. */
-const LATER =
-  /^(?:criar|crie|cria|concluir|conclua|conclui|finalizar|finalize|finaliza|remarcar|remarque|remarca|reagendar|reagende|reagenda|cancelar|cancele|cancela|desmarcar|desmarque|desmarca|aprovar|aprove|aprova|reprovar|reprove|reprova|programar|programe|programa|publicar|publique|publica|postar|poste|posta|pedir|peca|pede|enviar|envie|envia|mandar|mande|manda)\b.*\b(?:tarefa|peca|post|publicac\w+|aprovac\w+|alterac\w+|conteudo|compromisso|reuniao|agendamento)\b|^(?:aprovar|aprove|aprova|reprovar|reprove|reprova|programar|programe|programa|publicar|publique|publica|postar|poste|posta|remarcar|remarque|remarca|reagendar|reagende|reagenda|cancelar|cancele|cancela|desmarcar|desmarque|desmarca|concluir|conclua|conclui)\b/;
+const LATER = /^(?:cancelar|cancele|cancela|desmarcar|desmarque|desmarca)\b/;
+
+const work = ({ intent, args }: OrionWorkRequest): OrionActionRequest => ({
+  kind: 'action',
+  intent,
+  args: args as OrionActionArgs,
+});
 
 /**
  * Layer 1 — what an order asks, by rule. `null`: not an order this module
@@ -214,11 +225,17 @@ const LATER =
  */
 export function parseAction(
   text: string,
-  options: { timeZone: string; now?: Date } = {
+  options: { timeZone: string; now?: Date; hasAttachment?: boolean } = {
     timeZone: 'America/Sao_Paulo',
   },
 ): OrionActionRequest | null {
-  const full = sentence(text);
+  const clock = {
+    now: options.now ?? new Date(),
+    timeZone: options.timeZone,
+  };
+  // What the person wrote for a piece is not read as an order.
+  const authored = authoredRequest(text, clock);
+  const full = sentence(authored ? authored.head : text);
   const s = cut(full, PREFIX.exec(full.folded)?.[0].length ?? 0);
   // "manda o pix" asks for information.
   if (
@@ -229,10 +246,18 @@ export function parseAction(
     return null;
   const forbidden = FORBIDDEN.find(([, pattern]) => pattern.test(s.folded));
   if (forbidden) return { kind: 'forbidden', area: forbidden[0] };
-  const clock = {
-    now: options.now ?? new Date(),
-    timeZone: options.timeZone,
-  };
+  if (authored) return work(authored);
+  const found = parseWork(text, clock);
+  // An attached file is a new piece, unless the order names an existing one.
+  if (
+    options.hasAttachment &&
+    (!found ||
+      ((found.intent === 'send_for_approval' ||
+        found.intent === 'schedule_publication') &&
+        !found.args.content))
+  )
+    return work(contentRequest(text, clock));
+  if (found) return work(found);
   return (
     createContact(s) ??
     updateContact(s) ??
@@ -244,7 +269,7 @@ export function parseAction(
 }
 
 const action = (
-  intent: OrionProposalIntent,
+  intent: OrionActionIntent,
   args: OrionActionArgs,
   unclear: string[] = [],
 ): OrionActionRequest => ({
@@ -355,8 +380,6 @@ function moveOpportunity(s: Sentence): OrionActionRequest | null {
     stage: clean(group(s, match, 6).raw),
   });
 }
-
-type Clock = { now: Date; timeZone: string };
 
 const APPOINTMENT_NOUNS: Record<string, [type: string, label: string]> = {
   reuniao: ['meeting', 'Reunião'],
@@ -495,173 +518,6 @@ function agentSwitch(s: Sentence, clock: Clock): OrionActionRequest | null {
   );
 }
 
-const WEEKDAYS = [
-  'domingo',
-  'segunda',
-  'terca',
-  'quarta',
-  'quinta',
-  'sexta',
-  'sabado',
-];
-const AT = '(?:(?:^| )(?:no |na |em |para |pra |nesta |neste |essa |esta )?)';
-
-type When = {
-  start?: Date;
-  end?: Date;
-  rest: Sentence;
-  unclear: string[];
-};
-
-/**
- * Day and time of a sentence, in the company's zone; what was read is taken
- * out. A day without a time is left incomplete (`startAt` missing) unless the
- * caller wants the end of that day ("até sexta").
- */
-export function readWhen(
-  input: Sentence,
-  clock: Clock,
-  options: { endOfDay?: boolean } = {},
-): When {
-  let rest = input;
-  const today = zonedDay(clock.now, clock.timeZone);
-  const take = (pattern: RegExp): RegExpExecArray | null => {
-    const found = pattern.exec(rest.folded);
-    if (found) rest = drop(rest, found);
-    return found;
-  };
-
-  let day: OrionCalendarDay | undefined;
-  const relative = take(
-    new RegExp(`${AT}(depois de amanha|amanha|hoje)(?![a-z])`),
-  );
-  const date = relative
-    ? null
-    : take(
-        new RegExp(
-          `${AT}(?:dia )?(\\d{1,2})\\/(\\d{1,2})(?:\\/(\\d{2,4}))?(?![\\d/])`,
-        ),
-      );
-  const weekday =
-    relative || date
-      ? null
-      : take(
-          new RegExp(
-            `${AT}(?:proxim[oa] )?(${WEEKDAYS.join('|')})(?:[ -]feira)?(?: que vem)?(?![a-z])`,
-          ),
-        );
-  const monthDay =
-    relative || date || weekday
-      ? null
-      : take(new RegExp(`${AT}dia (\\d{1,2})(?![\\d/h:])`));
-  const ymd = (y: number, m: number, d: number) => {
-    const value = addDays({ y, m, d: 1 }, d - 1);
-    // "31/02" is not a day.
-    return value.d === d ? value : undefined;
-  };
-  const past = (value: OrionCalendarDay) =>
-    Date.UTC(value.y, value.m - 1, value.d) <
-    Date.UTC(today.y, today.m - 1, today.d);
-  if (relative)
-    day = addDays(
-      today,
-      relative[1] === 'hoje' ? 0 : relative[1] === 'amanha' ? 1 : 2,
-    );
-  else if (date) {
-    const year = date[3] ? Number(date[3]) : undefined;
-    const full = year !== undefined && year < 100 ? 2000 + year : year;
-    day = ymd(full ?? today.y, Number(date[2]), Number(date[1]));
-    if (day && !full && past(day))
-      day = ymd(today.y + 1, Number(date[2]), Number(date[1]));
-  } else if (weekday) {
-    const current = new Date(
-      Date.UTC(today.y, today.m - 1, today.d),
-    ).getUTCDay();
-    const ahead = (WEEKDAYS.indexOf(weekday[1]) - current + 7) % 7 || 7;
-    day = addDays(today, ahead);
-  } else if (monthDay) {
-    day = ymd(today.y, today.m, Number(monthDay[1]));
-    if (day && past(day))
-      day = addDays(
-        { y: today.y, m: today.m + 1, d: 1 },
-        Number(monthDay[1]) - 1,
-      );
-  }
-
-  const clockTime =
-    '(\\d{1,2})(?:(?::|h)(\\d{2})|h| horas?)?( da (?:manha|tarde|noite))?';
-  // "das 14h às 15h" and "às 14h até as 15h".
-  const range = take(
-    new RegExp(
-      `(?:^| )(?:das |de )${clockTime} (?:as|a|ate(?: as| a)?) ${clockTime}(?![\\d/])`,
-    ),
-  );
-  const single = range
-    ? null
-    : (take(
-        new RegExp(
-          `(?:^| )(?:as|a partir das|para as|pras) ${clockTime}(?![\\d/a-z])`,
-        ),
-      ) ??
-      take(
-        /(?:^| )(\d{1,2})(?::|h)(\d{2})?( da (?:manha|tarde|noite))?(?![\da-z/])/,
-      ));
-  const noon =
-    range || single ? null : take(/(?:^| )(?:ao )?meio[ -]dia(?![a-z])/);
-  const until = range
-    ? null
-    : take(new RegExp(`(?:^| )ate (?:as |a )?${clockTime}(?![\\d/a-z])`));
-  const duration = take(
-    /(?:^| )(?:por|durante|com duracao de|de) (\d{1,3}|uma|um|meia) (hora|horas|minutos|min)(?![a-z])/,
-  );
-
-  const time = (hour: string, minute?: string, part?: string) => {
-    let h = Number(hour);
-    if (part && !part.includes('manha') && h < 12) h += 12;
-    const m = Number(minute ?? 0);
-    return h < 24 && m < 60 ? { h, m } : null;
-  };
-  const begins = range
-    ? time(range[1], range[2], range[3])
-    : single
-      ? time(single[1], single[2], single[3])
-      : noon
-        ? { h: 12, m: 0 }
-        : null;
-  const ends = range
-    ? time(range[4], range[5], range[6])
-    : until
-      ? time(until[1], until[2], until[3])
-      : null;
-  const at = (value: { h: number; m: number }) =>
-    day && zonedInstant(day, value.h, value.m, clock.timeZone);
-  let start = begins
-    ? at(begins)
-    : options.endOfDay
-      ? at({ h: 23, m: 59 })
-      : undefined;
-  let end = ends ? at(ends) : undefined;
-  if (start && duration) {
-    const count =
-      duration[1] === 'meia'
-        ? 0.5
-        : (({ um: 1, uma: 1 } as Record<string, number>)[duration[1]] ??
-          Number(duration[1]));
-    end = new Date(
-      start.getTime() +
-        count * (duration[2].startsWith('h') ? 3_600_000 : 60_000),
-    );
-  }
-  const unclear: string[] = [];
-  // A day or a time that does not exist is asked again, never adjusted.
-  if (((date || monthDay) && !day) || ((range || single) && !begins)) {
-    unclear.push('startAt');
-    start = undefined;
-    end = undefined;
-  }
-  return { start, end, rest, unclear };
-}
-
 const TEXT_ARGS = [
   'agent',
   'name',
@@ -672,6 +528,9 @@ const TEXT_ARGS = [
   'stage',
   'title',
   'type',
+  'task',
+  'appointment',
+  'content',
 ] as const;
 const DATE_ARGS = ['startAt', 'endAt', 'until'] as const;
 
@@ -715,6 +574,28 @@ export function readModelAction(
       .map(([key, field]) => [key, text(field)] as const)
       .filter((entry) => entry[1]);
     if (kept.length) args.fields = Object.fromEntries(kept);
+  }
+  if (isWorkIntent(name as string)) {
+    // Captions and comments are the person's words, never the model's.
+    const named: OrionWorkArgs = {};
+    for (const key of ['title', 'task', 'appointment', 'content'] as const)
+      named[key] = text(raw[key]);
+    const shaped = (field: unknown, pattern: RegExp) => {
+      const value = text(field);
+      return value && pattern.test(value) ? value : undefined;
+    };
+    // Days and times come only from the rules: the model has no "today".
+    named.format = shaped(
+      raw.format,
+      new RegExp(`^(${ORION_FORMATS.join('|')})$`),
+    );
+    const channels = Array.isArray(raw.channels)
+      ? ORION_CHANNELS.filter((channel) =>
+          (raw.channels as unknown[]).includes(channel),
+        )
+      : [];
+    if (channels.length) named.channels = channels;
+    return action(name as OrionWorkIntent, named);
   }
   return action(name as OrionProposalIntent, args);
 }

@@ -230,7 +230,8 @@ export class OrionAssistantDataService {
     return intents.filter((_, index) => checks[index] === 'ok');
   }
 
-  private async clientPermission(
+  /** A module for the company and for this member (D3 for Financeiro). */
+  async clientPermission(
     context: ClientAreaContext,
     module: ClientAreaModuleKey,
   ): Promise<Exclude<OrionPermission, 'unsupported'>> {

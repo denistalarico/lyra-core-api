@@ -12,9 +12,9 @@ import { ClientConversationMessageEntity } from '../client-conversations/entitie
 import { ClientConversationEntity } from '../client-conversations/entities/client-conversation.entity';
 import { messageIdForDedupeKey } from '../client-conversations/services/client-conversations.service';
 import { OrionConfigService } from '../orion/orion-config.service';
-import type { OrionProposal } from '../orion/orion.types';
-import type { OrionProposalIntent } from '../orion/tools/orion-proposal.service';
+import type { OrionDraft, OrionProposal } from '../orion/orion.types';
 import { OrionActionService } from './orion-action.service';
+import type { OrionActionIntent } from './orion-actions';
 import {
   OrionAnalysisService,
   type OrionAnalysisCard,
@@ -57,7 +57,7 @@ type StoredAnswer = {
   analysisId?: string;
   /** F9 — a change's card and the action it names. */
   proposalId?: string;
-  action?: OrionProposalIntent;
+  action?: OrionActionIntent;
   /** A delivered analysis: its data permission is the topic's. */
   topic?: OrionAnalysisTopic;
 };
@@ -135,6 +135,7 @@ export class OrionPrivateConversationService {
       text: string;
       clientMessageId: string;
       supportsActions?: boolean;
+      hasAttachment?: boolean;
     },
   ): Promise<{ messages: OrionPrivateMessage[] }> {
     const conversation = await this.ensure(context);
@@ -155,6 +156,7 @@ export class OrionPrivateConversationService {
         access: { kind: 'client_area', context },
         ctx: domainContext(context),
         supportsActions: input.supportsActions,
+        hasAttachment: input.hasAttachment,
         surface: 'assistant',
         text: question.body,
         requestKey: question.id,
@@ -251,12 +253,14 @@ export class OrionPrivateConversationService {
     context: ClientAreaContext,
     actionId: string,
     expectedRevision: number,
+    draft?: OrionDraft,
   ) {
     return this.actions.confirm(
       { kind: 'client_area', context },
       domainContext(context),
       actionId,
       expectedRevision,
+      draft,
     );
   }
 
@@ -527,6 +531,42 @@ function domainContext(context: ClientAreaContext) {
   };
 }
 
+/** F10 — the same for `orion_work_actions`: the person's words leave it. */
+async function forgetWorkActions(
+  manager: EntityManager,
+  only:
+    | { context: ClientAreaContext }
+    | { before: Date }
+    | { proposalId: string },
+): Promise<void> {
+  const [filter, params]: [string, unknown[]] =
+    'context' in only
+      ? [
+          `tenant_id = $1 AND workspace_id = $2 AND user_id = $3
+             AND company_context_id = $4`,
+          [
+            only.context.tenantId,
+            only.context.workspaceId,
+            only.context.userId,
+            only.context.companyContextId,
+          ],
+        ]
+      : 'before' in only
+        ? [`created_at < $1`, [only.before]]
+        : [`id = $1`, [only.proposalId]];
+  await manager.query(
+    `UPDATE orion_work_actions SET
+       request_text = '(apagado)',
+       payload = payload #- '{draft,caption}' #- '{draft,comment}',
+       cancelled_at = CASE WHEN status = 'pending_confirmation'
+         THEN now() ELSE cancelled_at END,
+       status = CASE WHEN status = 'pending_confirmation'
+         THEN 'cancelled' ELSE status END
+     WHERE surface = 'assistant' AND ${filter} AND request_text <> '(apagado)'`,
+    params,
+  );
+}
+
 /**
  * F9 — erasing or expiring the private conversation also takes the words the
  * proposals were asked with, and cancels the pending ones. Who changed what
@@ -556,6 +596,7 @@ async function forgetPrivateProposals(
         ? [`a.created_at < $1`, [only.before]]
         : [`a.id = $1`, [only.proposalId]];
   const chat = `a.preview->>'surface' = 'assistant' AND ${filter}`;
+  await forgetWorkActions(manager, only);
   await manager.query(
     `INSERT INTO leadflow_operations_action_events
        (action_id, tenant_id, workspace_id, event_type, actor_id, snapshot)

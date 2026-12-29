@@ -11,6 +11,12 @@ import { LeadFlowAgentsModule } from '../leadflow-agents/leadflow-agents.module'
 import { LeadFlowAnalyticsModule } from '../leadflow-analytics/leadflow-analytics.module';
 import { OrionModule } from '../orion/orion.module';
 import { PermissionsModule } from '../permissions';
+import { ProjectsModule } from '../projects/projects.module';
+import { ClientAreaApprovalsModule } from '../social-approvals/client/client-approvals.module';
+import { SocialApprovalsModule } from '../social-approvals/social-approvals.module';
+import { SocialOrganicModule } from '../social-organic/social-organic.module';
+import { SocialPlannerApprovalsModule } from '../social-planner-approvals/social-planner-approvals.module';
+import { SocialPlannerModule } from '../social-planner/social-planner.module';
 import { OrionActionService } from './orion-action.service';
 import { OrionActionController } from './orion-action.controller';
 import { OrionAnalysisService } from './orion-analysis.service';
@@ -23,6 +29,7 @@ import {
   OrionPrivateConversationController,
 } from './orion-private-conversation.controller';
 import { OrionPrivateConversationService } from './orion-private-conversation.service';
+import { OrionWorkService } from './orion-work.service';
 
 /**
  * F7 — the ready answers of the Orion, used by the private conversation, the
@@ -45,6 +52,13 @@ import { OrionPrivateConversationService } from './orion-private-conversation.se
     LeadFlowAgentsModule,
     LeadFlowAnalyticsModule,
     LeadFlowAgendaModule,
+    // F10: the screens' own services, so chat and screen write the same.
+    ProjectsModule,
+    SocialPlannerModule,
+    SocialPlannerApprovalsModule,
+    SocialOrganicModule,
+    SocialApprovalsModule,
+    ClientAreaApprovalsModule,
   ],
   controllers: [
     OrionAssistantController,
@@ -59,6 +73,7 @@ import { OrionPrivateConversationService } from './orion-private-conversation.se
     OrionAssistantDataService,
     OrionAssistantService,
     OrionPrivateConversationService,
+    OrionWorkService,
   ],
   exports: [OrionAssistantService, OrionAssistantDataService],
 })

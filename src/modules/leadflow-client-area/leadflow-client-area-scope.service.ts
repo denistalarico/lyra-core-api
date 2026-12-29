@@ -133,7 +133,13 @@ const policyFields: Record<string, readonly string[]> = {
     'clientTurnId',
     'supportsActions',
   ],
-  'POST /orion/ask': ['text', 'agentId', 'clientTurnId', 'supportsActions'],
+  'POST /orion/ask': [
+    'text',
+    'agentId',
+    'clientTurnId',
+    'supportsActions',
+    'hasAttachment',
+  ],
   'POST /leadflow/agents/:id/flow-test/message': [
     'messages',
     'flowState',

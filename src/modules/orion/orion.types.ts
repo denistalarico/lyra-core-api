@@ -28,6 +28,32 @@ export type OrionProposal = {
   effectiveFrom: string | null;
   effectiveUntil: string | null;
   timezone: string | null;
+  /** F10 — what the person may adjust on the card before the click. */
+  draft?: OrionDraft;
+  editable?: (keyof OrionDraft)[];
+  /** Fields still empty; the click is refused while one remains. */
+  missing?: (keyof OrionDraft)[];
+  /** F10 — what the click created or changed. */
+  result?: OrionActionResult;
+};
+
+export type OrionDraft = {
+  title?: string;
+  caption?: string;
+  channels?: string[];
+  format?: string;
+  /** `YYYY-MM-DD` and `HH:mm` in the proposal's `timezone`. */
+  plannedDate?: string;
+  plannedTime?: string;
+  comment?: string;
+};
+
+export type OrionActionResult = {
+  taskId?: string;
+  appointmentId?: string;
+  contentId?: string;
+  pieceId?: string;
+  destinations?: { id: string; channel: string; placement: string }[];
 };
 
 /**

@@ -22,7 +22,10 @@ import {
   ClientAreaMembershipGuard,
 } from '../client-area/guards/client-area.guards';
 import { ConfirmLeadFlowOperationsActionDto } from '../leadflow-agents/dto';
-import { SendOrionMessageDto } from './dto/orion-assistant.dto';
+import {
+  SendOrionMessageDto,
+  ConfirmOrionActionDto,
+} from './dto/orion-assistant.dto';
 import { OrionPrivateConversationService } from './orion-private-conversation.service';
 
 /**
@@ -126,9 +129,14 @@ export class OrionPrivateActionController {
   confirm(
     @ClientAreaContextData() context: ClientAreaContext,
     @Param('actionId', ParseUUIDPipe) actionId: string,
-    @Body() dto: ConfirmLeadFlowOperationsActionDto,
+    @Body() dto: ConfirmOrionActionDto,
   ) {
-    return this.orion.confirmAction(context, actionId, dto.expectedRevision);
+    return this.orion.confirmAction(
+      context,
+      actionId,
+      dto.expectedRevision,
+      dto.draft,
+    );
   }
 
   @Post(':actionId/cancel')

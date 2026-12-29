@@ -417,7 +417,12 @@ export class TasksCrudService {
     return project?.clientId ?? null;
   }
 
-  async createWorkspaceTask(context: RequestContext, dto: CreateTaskDto) {
+  async createWorkspaceTask(
+    context: RequestContext,
+    dto: CreateTaskDto,
+    /** F10: a retried chat confirmation must find the task it created. */
+    options: { id?: string } = {},
+  ) {
     const projectId = dto.projectId ?? null;
     const narrowed = isNarrowedProjectsMember(context);
     if (narrowed && projectId) {
@@ -443,6 +448,7 @@ export class TasksCrudService {
       ? await this.getInitialPersonalTaskStageId(context, assigneeId)
       : null;
     const task = this.tasksRepository.create({
+      ...(options.id ? { id: options.id } : {}),
       tenantId: context.tenantId,
       workspaceId: context.workspaceId,
       projectId: dto.projectId ?? null,

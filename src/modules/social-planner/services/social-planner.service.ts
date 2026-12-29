@@ -105,6 +105,8 @@ export class SocialPlannerService {
     scope: SocialPlannerScope,
     actorUserId: string | null,
     dto: CreateSocialContentItemDto,
+    /** F10: a retried chat confirmation must find the piece it created. */
+    options: { id?: string } = {},
   ) {
     let plan = await this.plansRepository.findOne({
       where: { ...this.planScopeWhere(scope), calendarContainer: true },
@@ -126,10 +128,13 @@ export class SocialPlannerService {
         }),
       );
     }
-    return this.createContent(scope, plan.id, actorUserId, {
-      ...dto,
-      calendarOnly: true,
-    });
+    return this.createContent(
+      scope,
+      plan.id,
+      actorUserId,
+      { ...dto, calendarOnly: true },
+      options,
+    );
   }
 
   async createPlan(
@@ -275,6 +280,7 @@ export class SocialPlannerService {
     planId: string,
     actorUserId: string | null,
     dto: CreateSocialContentItemDto,
+    options: { id?: string } = {},
   ) {
     await this.requirePlan(scope, planId);
 
@@ -284,6 +290,7 @@ export class SocialPlannerService {
     });
 
     const item = this.contentRepository.create({
+      ...(options.id ? { id: options.id } : {}),
       tenantId: scope.tenantId,
       workspaceId: scope.workspaceId,
       agencyClientId: scope.agencyClientId,

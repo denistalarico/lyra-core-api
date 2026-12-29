@@ -29,6 +29,7 @@ import { AppointmentsService } from '../appointments/appointments.service';
 import { LeadFlowOperationsActionAccessService } from '../leadflow-agents/services/leadflow-operations-action-access.service';
 import { LeadFlowOperationsActionService } from '../leadflow-agents/services/leadflow-operations-action.service';
 import { LeadFlowClientAreaModule } from '../leadflow-client-area/leadflow-client-area.module';
+import { SocialClientAreaModule } from '../social-client-area/social-client-area.module';
 import { OrionBudgetService } from '../orion/orion-budget.service';
 import { OrionConfigService } from '../orion/orion-config.service';
 import { OrionProviderError } from '../orion/orion.errors';
@@ -154,6 +155,7 @@ run('F7 Orion private conversation (PostgreSQL, real guards)', () => {
         OrionAssistantModule,
         // Registers the scope adapters a client's write is proved against (F9).
         LeadFlowClientAreaModule,
+        SocialClientAreaModule,
       ],
       providers: [JwtStrategy, TenantContextAuthority],
     })
@@ -1012,6 +1014,284 @@ run('F7 Orion private conversation (PostgreSQL, real guards)', () => {
       } finally {
         Object.assign(config, { tenantConcurrentLimit: before });
       }
+    });
+  });
+
+  describe('F10 tasks, agenda, pieces and approvals by chat', () => {
+    type Card = {
+      id: string;
+      status: string;
+      revision: number;
+      canConfirm: boolean;
+      validationIssues: string[];
+      missing: string[];
+      summary: string;
+      result?: { contentId?: string; taskId?: string };
+    };
+    type Reply = Message & { proposal?: Card };
+
+    const order = async (label: string, text: string, extra = {}) => {
+      const response = await http()
+        .post(`${orion(A)}/messages`)
+        .set('Authorization', `Bearer ${await token(label)}`)
+        .send({
+          text,
+          clientMessageId: randomUUID(),
+          supportsActions: true,
+          ...extra,
+        })
+        .expect(201);
+      return (response.body as { messages: Reply[] }).messages[1];
+    };
+    const confirm = async (label: string, card: Card, draft?: object) =>
+      http()
+        .post(`${orion(A)}/actions/${card.id}/confirm`)
+        .set('Authorization', `Bearer ${await token(label)}`)
+        .send({ expectedRevision: card.revision, ...(draft && { draft }) });
+    const done = async (label: string, card: Card, draft?: object) => {
+      const response = await confirm(label, card, draft);
+      expect(response.body).toMatchObject({
+        proposal: { status: 'confirmed' },
+      });
+      return (response.body as { proposal: Card }).proposal;
+    };
+    const one = async <T>(sql: string, params: unknown[]) =>
+      (await db.query<T[]>(sql, params))[0];
+
+    let piece = '';
+
+    beforeAll(async () => {
+      await db.query(
+        `UPDATE client_area_company_settings
+            SET module_settings = module_settings || '{"social_planner":{"enabled":true},"agency_projects":{"enabled":true},"leadflow_appointments":{"enabled":true},"approvals":{"enabled":true}}'
+          WHERE company_context_id = $1`,
+        [A],
+      );
+      await db.query(
+        `UPDATE leadflow_client_settings SET enabled_apps = '{"appointments":{"enabled":true}}' WHERE company_context_id = $1`,
+        [A],
+      );
+      await db.query(
+        `INSERT INTO agency_client_company_products (tenant_id,workspace_id,agency_client_id,company_context_id,product_key,status)
+         VALUES ($1,$2,$3,$4,'social','active')`,
+        [T, W, clientX, A],
+      );
+      await db.query(
+        `INSERT INTO tenant_product_entitlements (tenant_id,product_key,status,source) VALUES ($1,'social','active','manual')`,
+        [MT],
+      );
+      for (const module of ['social_planner', 'agency_projects'])
+        await db.query(
+          `INSERT INTO client_area_member_module_access (membership_id,module_key,level,granted_by_user_id,granted_by_surface)
+           VALUES ($1,$2,'operator',$3,'agency')`,
+          [memberMembership, module, OP],
+        );
+    });
+
+    it('creates the piece the screen would create, once', async () => {
+      const reply = await order(
+        'member-a',
+        'crie um post no instagram para sexta às 10h: Promoção de verão',
+        { hasAttachment: true },
+      );
+      const card = reply.proposal!;
+      expect(card).toMatchObject({
+        status: 'pending_confirmation',
+        canConfirm: true,
+        missing: [],
+      });
+      const before = await one<{ total: number }>(
+        `SELECT count(*)::int AS total FROM social_content_items WHERE agency_client_id = $1`,
+        [clientX],
+      );
+      expect(before.total).toBe(0);
+
+      const proposal = await done('member-a', card, { title: 'Verão' });
+      piece = proposal.result!.contentId!;
+      await done('member-a', card);
+      const stored = await one<Record<string, unknown>>(
+        `SELECT c.title, c.caption, c.calendar_only, c.creative_format, c.created_by_id, p.calendar_container, p.company_context_id,
+                (SELECT count(*)::int FROM social_content_items WHERE agency_client_id = c.agency_client_id) AS total,
+                (SELECT count(*)::int FROM social_content_revisions WHERE content_item_id = c.id) AS revisions,
+                (SELECT string_agg(channel || ':' || placement, ',') FROM social_content_destinations WHERE content_item_id = c.id) AS destinations
+           FROM social_content_items c JOIN social_plans p ON p.id = c.plan_id
+          WHERE c.id = $1`,
+        [piece],
+      );
+      expect(stored).toEqual({
+        title: 'Verão',
+        caption: 'Promoção de verão',
+        calendar_only: true,
+        creative_format: 'image',
+        created_by_id: MEMBER_A,
+        calendar_container: true,
+        company_context_id: A,
+        total: 1,
+        revisions: 1,
+        destinations: 'instagram:feed',
+      });
+    });
+
+    it('keeps the card incomplete until the fields are filled', async () => {
+      const card = (await order('member-a', 'criar um post')).proposal!;
+      expect(card).toMatchObject({
+        canConfirm: false,
+        missing: ['channels', 'plannedDate'],
+      });
+      const refused = await confirm('member-a', card);
+      expect(refused.status).toBe(400);
+      expect(refused.body).toMatchObject({ code: 'orion_action_incomplete' });
+      // Nothing outside the card's own fields is accepted.
+      expect(
+        (await confirm('member-a', card, { contentId: piece })).status,
+      ).toBe(400);
+    });
+
+    it('sends for approval, and only who may decides', async () => {
+      // Sending needs Aprovações, as on the screen: said before the click.
+      const early = await order(
+        'member-a',
+        'envie o post Verão para aprovação',
+      );
+      expect(early.proposal).toMatchObject({ canConfirm: false });
+      await db.query(
+        `INSERT INTO client_area_member_module_access (membership_id,module_key,level,granted_by_user_id,granted_by_surface)
+         VALUES ($1,'approvals','operator',$2,'agency')`,
+        [memberMembership, OP],
+      );
+      const send = (
+        await order('member-a', 'envie o post Verão para aprovação')
+      ).proposal!;
+      expect(send).toMatchObject({ canConfirm: true });
+      await done('member-a', send);
+
+      const refused = await order('member-a', 'aprove a peça Verão');
+      expect(refused.proposal).toBeUndefined();
+      expect(refused.text).toContain('não permite aprovar peças');
+
+      const approve = (await order('owner-a', 'aprove a peça Verão')).proposal!;
+      expect(approve).toMatchObject({ canConfirm: true });
+      await done('owner-a', approve);
+      const { total } = await one<{ total: number }>(
+        `SELECT count(*)::int AS total FROM social_approval_requests WHERE tenant_id = $1 AND status = 'approved'`,
+        [T],
+      );
+      expect(total).toBe(1);
+    });
+
+    it('scheduling needs the Publicador and the media', async () => {
+      const refused = await order(
+        'member-a',
+        'programe o post Verão para dia 20 às 10h',
+      );
+      expect(refused.proposal).toBeUndefined();
+      expect(refused.text).toContain('não permite programar publicações');
+
+      const card = (
+        await order('owner-a', 'programe o post Verão para dia 20 às 10h')
+      ).proposal!;
+      expect(card.canConfirm).toBe(false);
+      expect(card.validationIssues.join(' ')).toContain('sem mídia');
+      expect((await confirm('owner-a', card)).status).toBe(400);
+    });
+
+    it('creates and concludes a task of the company', async () => {
+      const create = (
+        await order('member-a', 'crie a tarefa revisar o orçamento para sexta')
+      ).proposal!;
+      const { result } = await done('member-a', create);
+      const conclude = (
+        await order('member-a', 'conclua a tarefa revisar o orçamento')
+      ).proposal!;
+      await done('member-a', conclude);
+      expect(
+        await one(
+          `SELECT status, client_id, created_by_id, assignee_id FROM agency_tasks WHERE id = $1`,
+          [result!.taskId],
+        ),
+      ).toEqual({
+        status: 'done',
+        client_id: clientX,
+        created_by_id: MEMBER_A,
+        assignee_id: MEMBER_A,
+      });
+      // No module, no card and nothing said about the record.
+      const other = await order(
+        'other-a',
+        'conclua a tarefa revisar o orçamento',
+      );
+      expect(other.proposal).toBeUndefined();
+      expect(other.text).toContain('não permite concluir tarefas');
+    });
+
+    it('moves the appointment and keeps how long it lasts', async () => {
+      const start = new Date(Date.now() + 3 * 86_400_000);
+      const item = await app
+        .get(AppointmentsService, { strict: false })
+        .createScheduledItem(
+          {
+            tenantId: T,
+            workspaceId: W,
+            userId: OWNER_A,
+            managedContext: {
+              productKey: 'leadflow',
+              operatingMode: 'client',
+              clientId: clientX,
+              companyContextId: A,
+              managedTenantId: null,
+            },
+          },
+          {
+            type: 'meeting',
+            title: 'Alinhamento mensal',
+            startAt: start.toISOString(),
+            endAt: new Date(start.getTime() + 1_800_000).toISOString(),
+          } as never,
+        );
+      const target = new Date(Date.now() + 9 * 86_400_000);
+      const day = new Intl.DateTimeFormat('pt-BR', {
+        timeZone: 'America/Sao_Paulo',
+        day: '2-digit',
+        month: '2-digit',
+      }).format(target);
+      const card = (
+        await order(
+          'owner-a',
+          `remarque a reunião Alinhamento para ${day} às 15h`,
+        )
+      ).proposal!;
+      expect(card).toMatchObject({ canConfirm: true });
+      await done('owner-a', card);
+      const moved = await one<{ start_at: Date; end_at: Date }>(
+        `SELECT start_at, end_at FROM scheduled_items WHERE id = $1`,
+        [item.id],
+      );
+      expect(moved.start_at.toISOString()).toContain('T18:00:00');
+      expect(moved.end_at.getTime() - moved.start_at.getTime()).toBe(1_800_000);
+    });
+
+    it('erasing the conversation cancels and forgets the words', async () => {
+      const card = (
+        await order('member-a', 'crie um post no instagram dia 25: Segredo')
+      ).proposal!;
+      await http()
+        .delete(`${orion(A)}/messages`)
+        .set('Authorization', `Bearer ${await token('member-a')}`)
+        .expect(200);
+      const row = await one<{
+        status: string;
+        request_text: string;
+        caption: string | null;
+      }>(
+        `SELECT status, request_text, payload->'draft'->>'caption' AS caption FROM orion_work_actions WHERE id = $1`,
+        [card.id],
+      );
+      expect(row).toEqual({
+        status: 'cancelled',
+        request_text: '(apagado)',
+        caption: null,
+      });
+      expect((await confirm('member-a', card)).status).toBe(409);
     });
   });
 

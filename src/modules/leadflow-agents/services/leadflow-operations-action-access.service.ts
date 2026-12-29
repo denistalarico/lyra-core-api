@@ -179,7 +179,12 @@ export class LeadFlowOperationsActionAccessService {
     const { module, key, method, routePath, params } = requirement.clientArea;
     const member = access.context.memberAccess?.[module];
     if (!member?.available) throw new ForbiddenException('Not available.');
-    const grant = projectAgencyPermissions(module, member.level).find(
+    const grant = projectAgencyPermissions(
+      module,
+      member.level,
+      access.context.accountRole,
+      access.context.responsibilities,
+    ).find(
       (candidate) =>
         candidate.key === key && candidate.methods.includes(method),
     );

@@ -17,6 +17,7 @@ export type OrionLink = {
     | 'conversations'
     | 'crm'
     | 'appointments'
+    | 'planner'
     | 'analytics';
   id?: string;
 };

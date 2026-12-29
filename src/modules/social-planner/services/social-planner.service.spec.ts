@@ -982,6 +982,6 @@ describe('standalone calendar scope', () => {
     await service.createCalendarContent(scope, 'actor', { title: 'Story', calendarOnly: false } as CreateSocialContentItemDto);
     expect(plans.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ ...scope, calendarContainer: true }) }));
     expect(plans.save).toHaveBeenCalledWith(expect.objectContaining({ ...scope, calendarContainer: true }));
-    expect(create).toHaveBeenCalledWith(scope, 'container', 'actor', expect.objectContaining({ calendarOnly: true }));
+    expect(create).toHaveBeenCalledWith(scope, 'container', 'actor', expect.objectContaining({ calendarOnly: true }), {});
   });
 });

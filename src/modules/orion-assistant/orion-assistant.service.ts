@@ -23,9 +23,8 @@ import { OrionProvider } from '../orion/orion.provider';
 import type { OrionPeriod } from '../orion/tools/orion-period';
 import type { OrionAccess } from '../orion/tools/orion-tool-access.service';
 import type { OrionProposal } from '../orion/orion.types';
-import type { OrionProposalIntent } from '../orion/tools/orion-proposal.service';
 import { OrionActionService } from './orion-action.service';
-import type { OrionActionRequest } from './orion-actions';
+import type { OrionActionIntent, OrionActionRequest } from './orion-actions';
 import {
   OrionAnalysisService,
   type OrionAnalysisCard,
@@ -83,6 +82,8 @@ export type OrionAskInput = {
   agentId?: string;
   /** F9 — the screen shows a proposal card and confirms it. */
   supportsActions?: boolean;
+  /** F10 — a file for a new piece waits on the screen. */
+  hasAttachment?: boolean;
 };
 
 export type OrionAskResult = {
@@ -104,7 +105,7 @@ export type OrionAskResult = {
   /** F9 — a change waiting for the person's click; nothing was changed. */
   proposal?: OrionProposal;
   /** F9 — the action recognized, also when it was refused or incomplete. */
-  action?: OrionProposalIntent;
+  action?: OrionActionIntent;
   responder:
     | { type: 'orion' }
     | { type: 'agent'; agentId: string; name: string };
@@ -146,7 +147,10 @@ export class OrionAssistantService {
     const room = input.surface === 'operations_room';
     const channel = input.surface === 'client_chat';
 
-    let understood: OrionInterpretation = interpretQuestion(text);
+    // With a file the person is asking for a piece, whatever the words.
+    let understood: OrionInterpretation = input.hasAttachment
+      ? { intent: 'action', period: 'today' }
+      : interpretQuestion(text);
     let layer: OrionAskResult['layer'] = 'rules';
     let limited = false;
     // The company's AI cost switch covers the classifier; rules keep answering.
@@ -202,6 +206,7 @@ export class OrionAssistantService {
         firstName,
         agent,
         supportsActions: input.supportsActions === true,
+        hasAttachment: input.hasAttachment,
         understood: understood.request,
         classify: () => this.readAction(input, text, canClassify && !asked),
       });

@@ -15,6 +15,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../auth/types/authenticated-request.type';
 import type { ClientAreaRequest } from '../client-area/client-area.types';
 import { ConfirmLeadFlowOperationsActionDto } from '../leadflow-agents/dto';
+import { ConfirmOrionActionDto } from './dto/orion-assistant.dto';
 import {
   PermissionsGuard,
   RequirePermission,
@@ -51,13 +52,14 @@ export class OrionActionController {
     @RequestContextData() ctx: RequestContext,
     @Req() request: AuthenticatedRequest & ClientAreaRequest,
     @Param('actionId', ParseUUIDPipe) actionId: string,
-    @Body() dto: ConfirmLeadFlowOperationsActionDto,
+    @Body() dto: ConfirmOrionActionDto,
   ) {
     return this.actions.confirm(
       accessOf(request),
       ctx,
       actionId,
       dto.expectedRevision,
+      dto.draft,
     );
   }
 

@@ -1,3 +1,5 @@
+import { OrionActionService } from './orion-action.service';
+import { NOT_MY_AREA_TEXT } from './orion-assistant.answers';
 import {
   forbiddenText,
   missingArgs,
@@ -226,16 +228,175 @@ describe('parseAction: the Portuguese phrases', () => {
     expect(parse(text)).toEqual({ kind: 'forbidden', area });
   });
 
-  it.each([
-    'cria uma tarefa para o João',
-    'conclui a tarefa de revisão',
-    'cancela o compromisso das 15h',
-    'remarca a reunião com Ana para sexta',
-    'aprova a peça do Natal',
-    'envie o post para aprovação',
-    'publica o post sexta',
-  ])('not available yet: %s', (text) => {
-    expect(parse(text)).toEqual({ kind: 'later' });
+  const FRIDAY = '2027-01-01';
+  const TOMORROW = '2026-12-30';
+
+  // D23 — the orders of F10 in Portuguese, read without AI.
+  it.each<[string, string, Record<string, unknown>]>([
+    [
+      'crie a tarefa revisar o orçamento para sexta',
+      'create_task',
+      { title: 'revisar o orçamento', plannedDate: FRIDAY },
+    ],
+    [
+      'cria uma tarefa para ligar para a Ana amanhã',
+      'create_task',
+      { title: 'ligar para a Ana', plannedDate: TOMORROW },
+    ],
+    [
+      'quero criar uma tarefa: fechar o mês',
+      'create_task',
+      { title: 'fechar o mês' },
+    ],
+    ['anote uma tarefa', 'create_task', {}],
+    ['conclui a tarefa de revisão', 'complete_task', { task: 'revisão' }],
+    [
+      'finalize a tarefa Enviar briefing',
+      'complete_task',
+      { task: 'Enviar briefing' },
+    ],
+    [
+      'marque a tarefa Enviar briefing como concluída',
+      'complete_task',
+      { task: 'Enviar briefing' },
+    ],
+    [
+      'remarca a reunião com Ana para sexta',
+      'reschedule_appointment',
+      { appointment: 'Ana', plannedDate: FRIDAY },
+    ],
+    [
+      'reagende a visita de amanhã para sexta às 15h',
+      'reschedule_appointment',
+      { targetDate: TOMORROW, plannedDate: FRIDAY, plannedTime: '15:00' },
+    ],
+    [
+      'adie a ligação com Ana Souza para às 16h30',
+      'reschedule_appointment',
+      { appointment: 'Ana Souza', plannedTime: '16:30' },
+    ],
+    [
+      'crie um post no Instagram para sexta às 10h: Promoção de verão',
+      'create_content',
+      {
+        caption: 'Promoção de verão',
+        channels: ['instagram'],
+        plannedDate: FRIDAY,
+        plannedTime: '10:00',
+      },
+    ],
+    [
+      'criar um post para o face e o insta amanhã com a legenda "Chegou!"',
+      'create_content',
+      {
+        caption: 'Chegou!',
+        channels: ['instagram', 'facebook'],
+        plannedDate: TOMORROW,
+      },
+    ],
+    [
+      'faça um reels no tiktok',
+      'create_content',
+      { channels: ['tiktok'], format: 'reel' },
+    ],
+    [
+      'criar carrossel no linkedin dia 05/01',
+      'create_content',
+      { channels: ['linkedin'], format: 'carousel', plannedDate: '2027-01-05' },
+    ],
+    [
+      'criar post no insta: responda nosso whatsapp e exporte sua rotina',
+      'create_content',
+      {
+        caption: 'responda nosso whatsapp e exporte sua rotina',
+        channels: ['instagram'],
+      },
+    ],
+    [
+      'envie o post Promoção de verão para aprovação',
+      'send_for_approval',
+      { content: 'Promoção de verão' },
+    ],
+    [
+      'manda o post de amanhã para o cliente aprovar',
+      'send_for_approval',
+      { targetDate: TOMORROW },
+    ],
+    ['envie essa para aprovação', 'send_for_approval', {}],
+    [
+      'programe o post Promoção de verão para sexta às 10h',
+      'schedule_publication',
+      {
+        content: 'Promoção de verão',
+        plannedDate: FRIDAY,
+        plannedTime: '10:00',
+      },
+    ],
+    ['publica o post sexta', 'schedule_publication', { plannedDate: FRIDAY }],
+    [
+      'agende esse post para amanhã às 9h',
+      'schedule_publication',
+      { plannedDate: TOMORROW, plannedTime: '09:00' },
+    ],
+    ['aprova a peça do Natal', 'approve', { content: 'Natal' }],
+    [
+      'Orion, aprove a peça Promoção de verão',
+      'approve',
+      { content: 'Promoção de verão' },
+    ],
+    [
+      'peça alteração na peça Natal: trocar a foto',
+      'request_changes',
+      { content: 'Natal', comment: 'trocar a foto' },
+    ],
+    ['reprove o post de amanhã', 'request_changes', { targetDate: TOMORROW }],
+    [
+      'pedir ajuste: a cor está errada',
+      'request_changes',
+      { comment: 'a cor está errada' },
+    ],
+  ])('F10: %s', (text, intent, args) => {
+    expect(parse(text)).toEqual({ kind: 'action', intent, args });
+  });
+
+  it('keeps the caption as typed, line breaks included', () => {
+    expect(
+      parse('criar post no insta:\nLinha um  com espaços\n\n#verão'),
+    ).toMatchObject({
+      args: { caption: 'Linha um  com espaços\n\n#verão' },
+    });
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    [
+      'Promoção de verão no insta',
+      { caption: 'Promoção de verão no insta', channels: ['instagram'] },
+    ],
+    [
+      'publica amanhã no insta: Oi',
+      { caption: 'Oi', channels: ['instagram'], plannedDate: TOMORROW },
+    ],
+    ['programa esse aqui para sexta', { plannedDate: FRIDAY }],
+  ])('with a file it is a new piece: %s', (text, args) => {
+    expect(
+      parseAction(text, {
+        timeZone: 'America/Sao_Paulo',
+        now,
+        hasAttachment: true,
+      }),
+    ).toEqual({ kind: 'action', intent: 'create_content', args });
+  });
+
+  it.each(['cancela o compromisso das 15h', 'desmarque a reunião com Ana'])(
+    'never by chat yet: %s',
+    (text) => {
+      expect(parse(text)).toEqual({ kind: 'later' });
+    },
+  );
+
+  it('asking what waits for approval stays a question', () => {
+    expect(parse('o que tenho para aprovar?')).toBeNull();
+    expect(parse('minhas tarefas de hoje')).toBeNull();
   });
 
   it.each([
@@ -319,4 +480,36 @@ describe('the model’s answer (layer 2)', () => {
       ).request,
     ).toMatchObject({ intent: 'create_contact' });
   });
+});
+
+describe('F10 asked to an agent (D24)', () => {
+  const service = new OrionActionService(
+    {} as never,
+    {} as never,
+    {} as never,
+    { timeZone: 'America/Sao_Paulo' } as never,
+    {} as never,
+  );
+
+  it.each([
+    'crie a tarefa revisar o orçamento',
+    'aprove a peça Natal',
+    'programe o post Natal para sexta às 10h',
+  ])(
+    'is not the agent’s area, before any record or model: %s',
+    async (text) => {
+      const reply = await service.handle({
+        access: { kind: 'agency', permission: {} as never },
+        ctx: { tenantId: 't' },
+        surface: 'operations_room',
+        text,
+        requestKey: 'k',
+        firstName: null,
+        agent: { id: 'a', name: 'Bia', status: 'active', channelIds: [] },
+        supportsActions: true,
+        classify: () => Promise.reject(new Error('no model')),
+      });
+      expect(reply?.text).toBe(NOT_MY_AREA_TEXT);
+    },
+  );
 });

@@ -124,7 +124,12 @@ import { SelfApprovalsService } from './self-approvals.service';
     ApprovalSubjectResolver,
     ApprovalClientReviewService,
   ],
-  exports: [ClientApprovalsService, ClientApprovalNotificationService],
+  exports: [
+    ClientApprovalsService,
+    ClientApprovalNotificationService,
+    // F10: the Orion lists and decides what waits for the company.
+    ClientApprovalBoardService,
+  ],
 })
 export class ClientAreaApprovalsModule implements OnModuleInit {
   /**

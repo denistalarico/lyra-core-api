@@ -53,6 +53,7 @@ export class OrionAssistantController {
       text: dto.text,
       agentId: dto.agentId,
       supportsActions: dto.supportsActions,
+      hasAttachment: dto.hasAttachment,
       requestKey: dto.clientTurnId ?? randomUUID(),
     });
   }
