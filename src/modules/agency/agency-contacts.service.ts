@@ -1051,8 +1051,18 @@ export class AgencyContactsService {
   async createLeadFlowContact(
     ctx: RequestContext,
     dto: CreateLeadFlowContactDto,
+    /**
+     * Internal callers only: a stable id makes a retry complete the contact
+     * left half written instead of creating another one.
+     */
+    options: { id?: string } = {},
   ) {
     const workspaceId = this.requireWorkspaceId(ctx);
+    const stored = options.id
+      ? await this.contactsRepo.findOne({
+          where: { id: options.id, tenantId: ctx.tenantId, workspaceId },
+        })
+      : null;
 
     const company = ctx.managedContext?.companyContextId
       ? leadFlowContactCompany(ctx)
@@ -1085,17 +1095,20 @@ export class AgencyContactsService {
       ownerUserId: ctx.userId ?? null,
       createdByUserId: ctx.userId ?? null,
     });
-    const contact = company
-      ? await this.dataSource.transaction(async (manager) => {
-          const saved = await manager
-            .getRepository(ContactEntity)
-            .save(candidate);
-          await manager
-            .getRepository(LeadFlowContactCompanyEntity)
-            .save({ ...company, contactId: saved.id, scopeKind: 'company' });
-          return saved;
-        })
-      : await this.contactsRepo.save(candidate);
+    if (options.id) candidate.id = options.id;
+    const contact =
+      stored ??
+      (company
+        ? await this.dataSource.transaction(async (manager) => {
+            const saved = await manager
+              .getRepository(ContactEntity)
+              .save(candidate);
+            await manager
+              .getRepository(LeadFlowContactCompanyEntity)
+              .save({ ...company, contactId: saved.id, scopeKind: 'company' });
+            return saved;
+          })
+        : await this.contactsRepo.save(candidate));
 
     const methods: Array<Partial<ContactMethodEntity>> = [];
     if (dto.email?.trim()) {
@@ -1137,6 +1150,17 @@ export class AgencyContactsService {
     }
 
     for (const method of methods) {
+      const written =
+        stored &&
+        (await this.methodsRepo.findOne({
+          where: {
+            tenantId: ctx.tenantId,
+            workspaceId,
+            contactId: contact.id,
+            type: method.type,
+          },
+        }));
+      if (written) continue;
       await this.methodsRepo.save(
         this.methodsRepo.create({
           tenantId: ctx.tenantId,

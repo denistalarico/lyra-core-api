@@ -132,6 +132,8 @@ export class AppointmentsService {
   async createScheduledItem(
     ctx: RequestContext,
     dto: CreateScheduledItemDto,
+    /** Internal callers only: a stable id makes a retry return the same item. */
+    options: { id?: string } = {},
   ): Promise<ScheduledItemEntity> {
     const tenantId = this.requireTenantId(ctx);
     const workspaceId = this.requireWorkspaceId(ctx);
@@ -139,8 +141,14 @@ export class AppointmentsService {
     this.validateDateRange(dto.startAt, dto.endAt);
     return this.dataSource.transaction(async (manager) => {
       const repository = manager.getRepository(ScheduledItemEntity);
+      if (options.id) {
+        const existing = await repository.findOne({
+          where: { id: options.id, tenantId, workspaceId },
+        });
+        if (existing) return existing;
+      }
       const item = repository.create({
-        id: randomUUID(),
+        id: options.id ?? randomUUID(),
         tenantId,
         workspaceId,
         ...this.companyScope(ctx),

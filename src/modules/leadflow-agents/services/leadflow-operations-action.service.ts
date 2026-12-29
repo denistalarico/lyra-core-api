@@ -54,11 +54,12 @@ const EXECUTABLE_INTENTS = RULE_INTENTS;
 /** Where a proposal was asked. `assistant` is the person's private chat. */
 export type LeadFlowActionSurface = 'assistant' | 'operations_room';
 
-/** A private chat proposal never shows in the room, to anybody (D13). */
-const notPrivate = () =>
-  Raw((column) => `${column} ->> 'surface' IS DISTINCT FROM 'assistant'`);
-const isPrivate = (action: LeadFlowOperationsActionEntity) =>
-  action.preview?.surface === 'assistant';
+/**
+ * Every Orion proposal carries its surface and belongs to who asked; the
+ * room's own configurations have none and belong to the context.
+ */
+const surfaceOf = (action: LeadFlowOperationsActionEntity) =>
+  action.preview?.surface;
 
 type NormalizedAction = {
   targetType: LeadFlowOperationsActionTargetType | null;
@@ -85,21 +86,41 @@ export class LeadFlowOperationsActionService {
     private readonly executor: LeadFlowOperationsActionExecutorService,
   ) {}
 
+  /** The room's list: its configurations and the caller's own Orion cards. */
   async list(
     ctx: RequestContext,
+    access: LeadFlowActionAccess,
   ): Promise<LeadFlowOperationsActionListResponse> {
     const active = await this.resolveActiveSettings(ctx);
+    const scope = this.scope(ctx, active.id);
+    const surface = (test: string) => ({
+      preview: Raw((column) => `${column} ->> 'surface' ${test}`),
+    });
     const items = await this.actionsRepository.find({
-      where: { ...this.scope(ctx, active.id), preview: notPrivate() },
+      where: [
+        { ...scope, ...surface('IS NULL') },
+        // Without a user TypeORM would drop the author filter.
+        ...(ctx.userId
+          ? [
+              {
+                ...scope,
+                createdById: ctx.userId,
+                ...surface("= 'operations_room'"),
+              },
+            ]
+          : []),
+      ],
       order: { createdAt: 'DESC' },
       take: 30,
     });
-    return { items: items.map((item) => this.mapResponse(item)) };
+    const visible = await this.stillAllowed(ctx, access, items);
+    return { items: visible.map((item) => this.mapResponse(item)) };
   }
 
   /** F9 — the caller's own proposals among these ids; other ids are ignored. */
   async listOwn(
     ctx: RequestContext,
+    access: LeadFlowActionAccess,
     ids: string[],
   ): Promise<LeadFlowOperationsActionResponse[]> {
     if (!ids.length || !ctx.userId) return [];
@@ -111,27 +132,31 @@ export class LeadFlowOperationsActionService {
         id: In(ids),
       },
     });
-    return items.map((item) => this.mapResponse(item));
+    const visible = await this.stillAllowed(ctx, access, items);
+    return visible.map((item) => this.mapResponse(item));
   }
 
   /** F9 — the caller's proposal of a retried request, if it was stored. */
   async findByKey(
     ctx: RequestContext,
+    access: LeadFlowActionAccess,
     idempotencyKey: string,
   ): Promise<LeadFlowOperationsActionResponse | null> {
     const active = await this.resolveActiveSettings(ctx);
     const item = await this.actionsRepository.findOne({
       where: { ...this.scope(ctx, active.id), idempotencyKey },
     });
-    return item && item.createdById === ctx.userId
-      ? this.mapResponse(item)
-      : null;
+    if (!item || item.createdById !== ctx.userId) return null;
+    await this.assertStillAllowed(ctx, access, item);
+    return this.mapResponse(item);
   }
 
   /** F9 — one proposal of the caller, with the screen it was asked in. */
   async findOwn(
     ctx: RequestContext,
     actionId: string,
+    /** Given when the card itself is going back to the person. */
+    showTo?: LeadFlowActionAccess,
   ): Promise<{
     action: LeadFlowOperationsActionResponse;
     surface: LeadFlowActionSurface;
@@ -141,9 +166,11 @@ export class LeadFlowOperationsActionService {
       where: { id: actionId, ...this.scope(ctx, active.id) },
     });
     if (!item || !ctx.userId || item.createdById !== ctx.userId) return null;
+    if (showTo) await this.assertStillAllowed(ctx, showTo, item);
     return {
       action: this.mapResponse(item),
-      surface: isPrivate(item) ? 'assistant' : 'operations_room',
+      surface:
+        surfaceOf(item) === 'assistant' ? 'assistant' : 'operations_room',
     };
   }
 
@@ -210,9 +237,10 @@ export class LeadFlowOperationsActionService {
         },
       });
       if (existing) {
-        // Somebody else's private request is never handed out by its key.
-        if (isPrivate(existing) && existing.createdById !== ctx.userId)
+        // Somebody else's request is never handed out by its key.
+        if (surfaceOf(existing) && existing.createdById !== ctx.userId)
           throw new ConflictException('Esta proposta já existe.');
+        await this.assertStillAllowed(ctx, access, existing);
         return this.mapResponse(existing);
       }
     }
@@ -303,7 +331,10 @@ export class LeadFlowOperationsActionService {
       });
       if (!action || !this.reachable(ctx, action, options.own))
         throw new NotFoundException('Proposta não encontrada.');
-      if (action.status === 'confirmed') return this.mapResponse(action);
+      if (action.status === 'confirmed') {
+        await this.assertStillAllowed(ctx, access, action);
+        return this.mapResponse(action);
+      }
       if (action.status !== 'pending_confirmation') {
         throw new ConflictException('Esta proposta não está mais pendente.');
       }
@@ -377,6 +408,7 @@ export class LeadFlowOperationsActionService {
     ctx: RequestContext,
     actionId: string,
     dto: ConfirmLeadFlowOperationsActionDto,
+    access: LeadFlowActionAccess,
     options: { own?: boolean } = {},
   ): Promise<LeadFlowOperationsActionResponse> {
     const active = await this.resolveActiveSettings(ctx);
@@ -388,6 +420,7 @@ export class LeadFlowOperationsActionService {
       });
       if (!action || !this.reachable(ctx, action, options.own))
         throw new NotFoundException('Proposta não encontrada.');
+      await this.assertStillAllowed(ctx, access, action);
       if (action.status === 'cancelled') return this.mapResponse(action);
       if (action.status !== 'pending_confirmation') {
         throw new ConflictException(
@@ -549,17 +582,69 @@ export class LeadFlowOperationsActionService {
   }
 
   /**
-   * The neutral Orion routes reach only the requester's own proposal; the room
-   * routes reach the context's, except the private chat ones.
+   * F9 — an Orion card describes a change: it goes back only to who may still
+   * make it, on that record, with today's permission.
+   */
+  private async assertStillAllowed(
+    ctx: RequestContext,
+    access: LeadFlowActionAccess,
+    action: LeadFlowOperationsActionEntity,
+  ): Promise<void> {
+    if (!surfaceOf(action) || !isDomainIntent(action.intent)) return;
+    try {
+      await this.assertDomainPermission(
+        ctx,
+        access,
+        action.intent,
+        action.targetId,
+        action.payload,
+      );
+    } catch (error) {
+      if (
+        !(error instanceof ForbiddenException) &&
+        !(error instanceof NotFoundException)
+      )
+        throw error;
+      throw new ForbiddenException({
+        code: 'orion_action_denied',
+        message: 'Seu acesso não permite mais ver esta proposta.',
+      });
+    }
+  }
+
+  private async stillAllowed(
+    ctx: RequestContext,
+    access: LeadFlowActionAccess,
+    items: LeadFlowOperationsActionEntity[],
+  ): Promise<LeadFlowOperationsActionEntity[]> {
+    const checked = await Promise.all(
+      items.map((item) =>
+        this.assertStillAllowed(ctx, access, item).then(
+          () => item,
+          (error: unknown) => {
+            if (error instanceof ForbiddenException) return null;
+            throw error;
+          },
+        ),
+      ),
+    );
+    return checked.filter((item) => item !== null);
+  }
+
+  /**
+   * The neutral Orion routes reach only the requester's own proposal. The room
+   * routes reach the context's configurations and the caller's own room cards;
+   * a private chat proposal never (D13).
    */
   private reachable(
     ctx: RequestContext,
     action: LeadFlowOperationsActionEntity,
     own: boolean | undefined,
   ) {
-    return own
-      ? Boolean(ctx.userId) && action.createdById === ctx.userId
-      : !isPrivate(action);
+    const mine = Boolean(ctx.userId) && action.createdById === ctx.userId;
+    if (own) return mine;
+    const surface = surfaceOf(action);
+    return !surface || (surface === 'operations_room' && mine);
   }
 
   /** D24 — the record an agent was asked to change is one of its channels'. */

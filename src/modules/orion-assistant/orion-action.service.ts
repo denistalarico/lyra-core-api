@@ -133,9 +133,22 @@ export class OrionActionService {
     if (request?.kind === 'later' || !input.supportsActions) return null;
 
     const key = `orion-action:${principalId(access)}:${input.requestKey}`;
-    const stored = await this.actions
-      .findByKey(input.ctx, key)
-      .catch(missingSettings);
+    let stored: Awaited<
+      ReturnType<LeadFlowOperationsActionService['findByKey']>
+    > = null;
+    try {
+      stored = await this.actions.findByKey(input.ctx, access, key);
+    } catch (error) {
+      // The card of this request exists and is no longer theirs to see.
+      if (error instanceof ForbiddenException)
+        return say(
+          greet(
+            firstName,
+            `seu acesso não permite mais esta ação. Quem pode liberar é ${WHO[access.kind]}.`,
+          ),
+        );
+      missingSettings(error);
+    }
     if (stored) return this.card(firstName, toOrionProposal(stored));
 
     if (
@@ -204,7 +217,7 @@ export class OrionActionService {
     ctx: RequestContext,
     actionId: string,
   ): Promise<{ proposal: OrionProposal }> {
-    const { action } = await this.own(access, ctx, actionId);
+    const { action } = await this.own(access, ctx, actionId, access);
     return { proposal: toOrionProposal(action) };
   }
 
@@ -245,6 +258,7 @@ export class OrionActionService {
         ctx,
         actionId,
         { expectedRevision },
+        access,
         { own: true },
       );
       return { proposal: toOrionProposal(action) };
@@ -255,10 +269,13 @@ export class OrionActionService {
 
   /** The caller's cards among these ids, as they stand now. */
   async cards(
+    access: LeadFlowActionAccess,
     ctx: RequestContext,
     ids: string[],
   ): Promise<Map<string, OrionProposal>> {
-    const rows = await this.actions.listOwn(ctx, ids).catch(missingSettings);
+    const rows = await this.actions
+      .listOwn(ctx, access, ids)
+      .catch(missingSettings);
     return new Map(
       (rows ?? []).map((row) => [row.id, toOrionProposal(row)] as const),
     );
@@ -279,9 +296,10 @@ export class OrionActionService {
     access: LeadFlowActionAccess,
     ctx: RequestContext,
     actionId: string,
+    showTo?: LeadFlowActionAccess,
   ) {
     const found = await this.actions
-      .findOwn(ctx, actionId)
+      .findOwn(ctx, actionId, showTo)
       .catch(missingSettings);
     if (!found)
       throw new NotFoundException({

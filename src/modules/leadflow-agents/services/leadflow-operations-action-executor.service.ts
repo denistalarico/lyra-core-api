@@ -61,12 +61,17 @@ export class LeadFlowOperationsActionExecutorService {
         return { targetId: agent.id, result: { status: agent.status } };
       }
       case 'create_contact': {
-        const created = (await this.contacts.createLeadFlowContact(ctx, {
-          type: 'person',
-          displayName: readString(payload.displayName) as string,
-          email: readString(payload.email) ?? undefined,
-          phone: readString(payload.phone) ?? undefined,
-        })) as { id?: string; contact?: { id?: string } };
+        // The proposal's id is the record's: a retry finds it and completes it.
+        const created = (await this.contacts.createLeadFlowContact(
+          ctx,
+          {
+            type: 'person',
+            displayName: readString(payload.displayName) as string,
+            email: readString(payload.email) ?? undefined,
+            phone: readString(payload.phone) ?? undefined,
+          },
+          { id: action.id },
+        )) as { id?: string; contact?: { id?: string } };
         return {
           targetId: readUuid(created?.id ?? created?.contact?.id),
           result: { created: true },
@@ -97,15 +102,19 @@ export class LeadFlowOperationsActionExecutorService {
       case 'create_appointment': {
         const startAt = readDate(payload.startAt);
         const endAt = readDate(payload.endAt);
-        const created = (await this.agenda.createAppointment(ctx, {
-          type: readString(payload.type) ?? 'meeting',
-          title: readString(payload.title) as string,
-          startAt: startAt?.toISOString(),
-          endAt: endAt?.toISOString(),
-          timezone: action.timezone ?? undefined,
-          contactId: readUuid(payload.contactId) ?? undefined,
-          sourceChannel: 'manual',
-        })) as { id?: string };
+        const created = (await this.agenda.createAppointment(
+          ctx,
+          {
+            type: readString(payload.type) ?? 'meeting',
+            title: readString(payload.title) as string,
+            startAt: startAt?.toISOString(),
+            endAt: endAt?.toISOString(),
+            timezone: action.timezone ?? undefined,
+            contactId: readUuid(payload.contactId) ?? undefined,
+            sourceChannel: 'manual',
+          },
+          { id: action.id },
+        )) as { id?: string };
         return { targetId: readUuid(created?.id), result: { created: true } };
       }
       default:

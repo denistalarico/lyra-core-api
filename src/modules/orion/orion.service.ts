@@ -181,7 +181,7 @@ export class OrionService {
         text,
         invocation.surface,
       );
-      const definitions = orionToolDefinitions(audience);
+      const definitions = orionToolDefinitions(audience, Boolean(dto.agentId));
       for (let round = 1; round <= this.config.maxRounds; round += 1) {
         rounds = round;
         const completion = await this.provider

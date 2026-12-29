@@ -4,6 +4,7 @@ import type {
   OrionToolAccessService,
   OrionAccess,
 } from './orion-tool-access.service';
+import { orionToolDefinitions } from './orion-tool-catalog';
 import { OrionToolsService } from './orion-tools.service';
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -373,6 +374,27 @@ describe('OrionToolsService', () => {
       record: { name: 'list_agents', outcome: 'error' },
       payload: { error: 'unavailable' },
     });
+  });
+
+  it('F9: with an agent selected, company-wide reads are refused', async () => {
+    const harness = setup();
+    for (const name of [
+      'list_agents',
+      'crm_pipeline_snapshot',
+      'leadflow_operational_overview',
+      'leadflow_commercial_journey',
+      'agenda_for_day',
+    ]) {
+      const result = await harness.service.execute(
+        call(name, { period: 'today', day: 'today' }),
+        { ctx, access: agency, agentId: 'agent-1' },
+      );
+      expect(result.payload).toEqual({ error: 'agent_scope_denied' });
+    }
+    expect(harness.access.allowed).not.toHaveBeenCalled();
+    expect(
+      orionToolDefinitions('agency', true).map((tool) => tool.function.name),
+    ).toEqual(['search_help', 'ui_action', 'propose_action']);
   });
 
   describe('OR5 propose_action', () => {

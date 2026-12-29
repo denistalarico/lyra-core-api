@@ -124,8 +124,12 @@ export class LeadFlowAgendaService {
     return this.appointmentsService.getScheduledItem(context, id);
   }
 
-  createAppointment(context: RequestContext, dto: CreateScheduledItemDto) {
-    return this.appointmentsService.createScheduledItem(context, dto);
+  createAppointment(
+    context: RequestContext,
+    dto: CreateScheduledItemDto,
+    options: { id?: string } = {},
+  ) {
+    return this.appointmentsService.createScheduledItem(context, dto, options);
   }
 
   patchAppointment(

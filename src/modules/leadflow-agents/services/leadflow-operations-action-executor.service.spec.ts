@@ -82,12 +82,16 @@ describe('OR5 LeadFlowOperationsActionExecutorService', () => {
         { targetId: null },
       ),
     );
-    expect(h.contacts.createLeadFlowContact).toHaveBeenCalledWith(h.ctx, {
-      type: 'person',
-      displayName: 'Maria',
-      email: 'm@x.co',
-      phone: undefined,
-    });
+    expect(h.contacts.createLeadFlowContact).toHaveBeenCalledWith(
+      h.ctx,
+      {
+        type: 'person',
+        displayName: 'Maria',
+        email: 'm@x.co',
+        phone: undefined,
+      },
+      { id: 'action-1' },
+    );
     expect(created.targetId).toBe(ID);
 
     await h.service.execute(
@@ -102,15 +106,19 @@ describe('OR5 LeadFlowOperationsActionExecutorService', () => {
         { targetId: null },
       ),
     );
-    expect(h.agenda.createAppointment).toHaveBeenCalledWith(h.ctx, {
-      type: 'meeting',
-      title: 'Reunião',
-      startAt: '2026-10-27T13:00:00.000Z',
-      endAt: undefined,
-      timezone: 'America/Sao_Paulo',
-      contactId: undefined,
-      sourceChannel: 'manual',
-    });
+    expect(h.agenda.createAppointment).toHaveBeenCalledWith(
+      h.ctx,
+      {
+        type: 'meeting',
+        title: 'Reunião',
+        startAt: '2026-10-27T13:00:00.000Z',
+        endAt: undefined,
+        timezone: 'America/Sao_Paulo',
+        contactId: undefined,
+        sourceChannel: 'manual',
+      },
+      { id: 'action-1' },
+    );
   });
 
   it('refuses intents without a domain execution', async () => {

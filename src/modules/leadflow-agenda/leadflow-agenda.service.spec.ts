@@ -210,7 +210,11 @@ describe('LeadFlowAgendaService', () => {
   it('does not expose a private activity to a different user', async () => {
     appointmentsService.listScheduledItems.mockResolvedValue([appointment()]);
     activitiesService.list.mockResolvedValue([
-      activity({ visibility: ActivityVisibility.Private, createdById: 'user-2', assignedToId: 'user-3' }),
+      activity({
+        visibility: ActivityVisibility.Private,
+        createdById: 'user-2',
+        assignedToId: 'user-3',
+      }),
     ]);
 
     const result = await service().listItems(CONTEXT);
@@ -229,6 +233,7 @@ describe('LeadFlowAgendaService', () => {
     expect(appointmentsService.createScheduledItem).toHaveBeenCalledWith(
       CONTEXT,
       dto,
+      {},
     );
     expect(activitiesService.create).not.toHaveBeenCalled();
   });

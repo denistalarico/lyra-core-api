@@ -120,6 +120,9 @@ export class OrionToolsService {
       payload: { error },
     });
     if (!spec) return fail('invalid', 'unknown_tool');
+    // D24: the model may name a tool it was not offered.
+    if (run.agentId && !spec.agentSafe)
+      return fail('denied', 'agent_scope_denied');
 
     const args = parseArguments(call.arguments);
     if (!args || !validArguments(spec.name, args))

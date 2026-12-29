@@ -262,7 +262,7 @@ describe('LeadFlowOperationsActionService', () => {
         companyContextId: '00000000-0000-4000-8000-0000000000a1',
       },
     } as unknown as RequestContext;
-    await harness.service.list(clientCtx);
+    await harness.service.list(clientCtx, harness.principal);
     expect(harness.settingsRepository.findOne).toHaveBeenLastCalledWith({
       where: {
         tenantId: harness.ctx.tenantId,
@@ -275,13 +275,16 @@ describe('LeadFlowOperationsActionService', () => {
     // Client mode without a company fails closed (CC2G) before any read.
     harness.settingsRepository.findOne.mockClear();
     await expect(
-      harness.service.list({
-        ...clientCtx,
-        managedContext: {
-          ...clientCtx.managedContext,
-          companyContextId: null,
-        },
-      } as unknown as RequestContext),
+      harness.service.list(
+        {
+          ...clientCtx,
+          managedContext: {
+            ...clientCtx.managedContext,
+            companyContextId: null,
+          },
+        } as unknown as RequestContext,
+        harness.principal,
+      ),
     ).rejects.toBeInstanceOf(CompanyContextRequiredException);
     expect(harness.settingsRepository.findOne).not.toHaveBeenCalled();
   });
@@ -475,11 +478,18 @@ describe('LeadFlowOperationsActionService', () => {
           revision,
           harness.principal,
         ),
-        harness.service.cancel(harness.ctx, asked.id, revision),
+        harness.service.cancel(
+          harness.ctx,
+          asked.id,
+          revision,
+          harness.principal,
+        ),
         harness.service.confirm(other, asked.id, revision, harness.principal, {
           own: true,
         }),
-        harness.service.cancel(other, asked.id, revision, { own: true }),
+        harness.service.cancel(other, asked.id, revision, harness.principal, {
+          own: true,
+        }),
       ])
         await expect(attempt).rejects.toBeInstanceOf(NotFoundException);
       await expect(
@@ -582,6 +592,89 @@ describe('LeadFlowOperationsActionService', () => {
       expect(proposed.validationIssues).toContain(
         'Pelo chat só é possível alterar nome, sobrenome, nome de exibição e cargo.',
       );
+    });
+
+    const orionCard = (
+      harness: ReturnType<typeof createHarness>,
+      surface: 'assistant' | 'operations_room',
+    ) =>
+      harness.service.propose(
+        harness.ctx,
+        {
+          intent: 'create_contact',
+          requestText: 'cria o contato Ana',
+          idempotencyKey: 'orion-1',
+          payload: { displayName: 'Ana' },
+        },
+        harness.principal,
+        { surface },
+      );
+
+    it('F9: a room card of the Orion is the author’s, also on the room routes', async () => {
+      const harness = createHarness();
+      const card = await orionCard(harness, 'operations_room');
+      const revision = { expectedRevision: card.revision };
+      const other = { ...harness.ctx, userId: 'someone-else' };
+      await expect(
+        harness.service.confirm(other, card.id, revision, harness.principal),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(
+        harness.service.cancel(other, card.id, revision, harness.principal),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(
+        harness.service.propose(
+          other,
+          {
+            intent: 'create_contact',
+            requestText: 'x',
+            idempotencyKey: 'orion-1',
+            payload: {},
+          },
+          harness.principal,
+        ),
+      ).rejects.toMatchObject({ status: 409 });
+      await expect(
+        harness.service.confirm(
+          harness.ctx,
+          card.id,
+          revision,
+          harness.principal,
+        ),
+      ).resolves.toMatchObject({ status: 'confirmed' });
+    });
+
+    it('F9: a card is not shown again to who lost the permission', async () => {
+      const harness = createHarness();
+      const card = await orionCard(harness, 'operations_room');
+      const revision = { expectedRevision: card.revision };
+      await harness.service.confirm(
+        harness.ctx,
+        card.id,
+        revision,
+        harness.principal,
+      );
+      harness.access.assert.mockRejectedValue(new ForbiddenException());
+      const denied = { response: { code: 'orion_action_denied' } };
+      for (const attempt of [
+        () => harness.service.findOwn(harness.ctx, card.id, harness.principal),
+        () =>
+          harness.service.findByKey(harness.ctx, harness.principal, 'orion-1'),
+        () =>
+          harness.service.confirm(
+            harness.ctx,
+            card.id,
+            revision,
+            harness.principal,
+          ),
+        () => orionCard(harness, 'operations_room'),
+      ])
+        await expect(attempt()).rejects.toMatchObject(denied);
+      await expect(
+        harness.service.list(harness.ctx, harness.principal),
+      ).resolves.toEqual({ items: [] });
+      await expect(
+        harness.service.listOwn(harness.ctx, harness.principal, [card.id]),
+      ).resolves.toEqual([]);
     });
   });
 });

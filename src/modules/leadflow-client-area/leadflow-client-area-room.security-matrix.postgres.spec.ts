@@ -297,10 +297,17 @@ describePostgresIntegration()(
         proposal,
       );
       expect(
-        (await controller.listRoomActions(company(a))).items.map((i) => i.id),
+        (
+          await controller.listRoomActions(company(a), request(company(a)))
+        ).items.map((i) => i.id),
       ).toEqual([own.id]);
-      expect((await controller.listRoomActions(company(b))).items).toEqual([]);
-      expect((await controller.listRoomActions(agency)).items).toEqual([]);
+      expect(
+        (await controller.listRoomActions(company(b), request(company(b))))
+          .items,
+      ).toEqual([]);
+      expect(
+        (await controller.listRoomActions(agency, request(agency))).items,
+      ).toEqual([]);
       for (const ctx of [company(b), agency]) {
         await expect(
           controller.confirmRoomAction(ctx, request(ctx), own.id, {
@@ -308,7 +315,7 @@ describePostgresIntegration()(
           }),
         ).rejects.toBeInstanceOf(NotFoundException);
         await expect(
-          controller.cancelRoomAction(ctx, own.id, {
+          controller.cancelRoomAction(ctx, request(ctx), own.id, {
             expectedRevision: own.revision,
           }),
         ).rejects.toBeInstanceOf(NotFoundException);
@@ -342,9 +349,14 @@ describePostgresIntegration()(
         proposal,
       );
       expect(
-        (await controller.listRoomActions(agency)).items.map((i) => i.id),
+        (await controller.listRoomActions(agency, request(agency))).items.map(
+          (i) => i.id,
+        ),
       ).toEqual([own.id]);
-      expect((await controller.listRoomActions(company(a))).items).toEqual([]);
+      expect(
+        (await controller.listRoomActions(company(a), request(company(a))))
+          .items,
+      ).toEqual([]);
       const row: unknown = await runner.query(
         'SELECT settings_id FROM leadflow_operations_actions WHERE id=$1',
         [own.id],

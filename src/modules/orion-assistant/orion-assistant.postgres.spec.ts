@@ -25,6 +25,8 @@ import { ClientAreaAuthorizationService } from '../client-area/services/client-a
 import { ClientAreaMembershipService } from '../client-area/services/client-area-membership.service';
 import { ClientConversationOrionModule } from '../client-conversations/client-conversation-orion.module';
 import { ClientConversationsModule } from '../client-conversations/client-conversations.module';
+import { AppointmentsService } from '../appointments/appointments.service';
+import { LeadFlowOperationsActionAccessService } from '../leadflow-agents/services/leadflow-operations-action-access.service';
 import { LeadFlowOperationsActionService } from '../leadflow-agents/services/leadflow-operations-action.service';
 import { LeadFlowClientAreaModule } from '../leadflow-client-area/leadflow-client-area.module';
 import { OrionBudgetService } from '../orion/orion-budget.service';
@@ -763,11 +765,62 @@ run('F7 Orion private conversation (PostgreSQL, real guards)', () => {
           managedTenantId: null,
         },
       };
-      const listed = await actions.list(room);
+      const access = {
+        kind: 'agency' as const,
+        permission: {
+          tenantId: T,
+          workspaceId: W,
+          userId: OP,
+          role: 'member' as const,
+        },
+      };
+      const listed = await actions.list(room, access);
       expect(listed.items.map((item) => item.id)).not.toContain(card.id);
       await expect(
-        actions.cancel(room, card.id, { expectedRevision: card.revision }),
+        actions.cancel(
+          room,
+          card.id,
+          { expectedRevision: card.revision },
+          access,
+        ),
       ).rejects.toMatchObject({ status: 404 });
+
+      // The same card as if asked in the room: still only its author's.
+      const allowed = jest
+        .spyOn(
+          app.get(LeadFlowOperationsActionAccessService, { strict: false }),
+          'assert',
+        )
+        .mockResolvedValue(undefined);
+      const surface = (value: string) =>
+        db.query(
+          `UPDATE leadflow_operations_actions
+              SET preview = jsonb_set(preview, '{surface}', to_jsonb($2::text))
+            WHERE id = $1`,
+          [card.id, value],
+        );
+      await surface('operations_room');
+      const [{ created_by_id: author }] = await db.query<
+        Array<{ created_by_id: string }>
+      >(`SELECT created_by_id FROM leadflow_operations_actions WHERE id = $1`, [
+        card.id,
+      ]);
+      const ids = async (userId: string) =>
+        (await actions.list({ ...room, userId }, access)).items.map(
+          (item) => item.id,
+        );
+      expect(await ids(OP)).not.toContain(card.id);
+      expect(await ids(author)).toContain(card.id);
+      await expect(
+        actions.cancel(
+          room,
+          card.id,
+          { expectedRevision: card.revision },
+          access,
+        ),
+      ).rejects.toMatchObject({ status: 404 });
+      await surface('assistant');
+      allowed.mockRestore();
 
       await http()
         .delete(`${orion(A)}/messages`)
@@ -787,6 +840,90 @@ run('F7 Orion private conversation (PostgreSQL, real guards)', () => {
         events: 2,
       });
       expect((await act('member-a', card, 'confirm')).status).toBe(409);
+    });
+
+    it('a confirmation that fails half way is completed, never repeated', async () => {
+      const actions = app.get(LeadFlowOperationsActionService, {
+        strict: false,
+      });
+      const card = (
+        await order(
+          'member-a',
+          'crie o contato Meio Caminho com o e-mail meio@example.com',
+        )
+      ).proposal!;
+      // The contact is written, then recording the confirmation fails.
+      const failure = jest
+        .spyOn(actions as never, 'appendEvent')
+        .mockRejectedValueOnce(new Error('boom') as never);
+      expect((await act('member-a', card, 'confirm')).status).toBe(500);
+      failure.mockRestore();
+      expect(await contacts('Meio Caminho')).toBe(1);
+
+      expect((await act('member-a', card, 'confirm')).status).toBe(200);
+      expect(await contacts('Meio Caminho')).toBe(1);
+      const [{ methods }] = await db.query<Array<{ methods: number }>>(
+        `SELECT count(*)::int AS methods FROM contact_methods
+          WHERE contact_id = $1`,
+        [card.id],
+      );
+      expect(methods).toBe(1);
+
+      // The same for the appointment record: one id, one appointment.
+      const appointments = app.get(AppointmentsService, { strict: false });
+      const room = {
+        tenantId: T,
+        workspaceId: W,
+        userId: OP,
+      };
+      const id = randomUUID();
+      const item = {
+        type: 'meeting' as const,
+        title: 'F9 repetida',
+        startAt: '2099-01-05T13:00:00.000Z',
+      };
+      await appointments.createScheduledItem(room, item, { id });
+      await expect(
+        appointments.createScheduledItem(room, item, { id }),
+      ).resolves.toMatchObject({ id });
+    });
+
+    it('erasing while a proposal is being made leaves none pending', async () => {
+      const assistant = app.get(OrionAssistantService, { strict: false });
+      const real = assistant.ask.bind(
+        assistant,
+      ) as OrionAssistantService['ask'];
+      let proposalId: string | undefined;
+      const during = jest
+        .spyOn(assistant, 'ask')
+        .mockImplementationOnce(async (input: OrionAskInput) => {
+          // Erased after the question is stored, before the proposal exists.
+          await http()
+            .delete(`${orion(A)}/messages`)
+            .set('Authorization', `Bearer ${await token('member-a')}`)
+            .expect(200);
+          const result = await real(input);
+          proposalId = result.proposal?.id;
+          return result;
+        });
+      await http()
+        .post(`${orion(A)}/messages`)
+        .set('Authorization', `Bearer ${await token('member-a')}`)
+        .send({
+          text: 'crie o contato Apagado No Meio',
+          clientMessageId: randomUUID(),
+          supportsActions: true,
+        })
+        .expect(201);
+      during.mockRestore();
+      expect(proposalId).toBeDefined();
+      const [row] = await db.query<
+        Array<{ status: string; request_text: string }>
+      >(
+        `SELECT status, request_text FROM leadflow_operations_actions WHERE id = $1`,
+        [proposalId],
+      );
+      expect(row).toEqual({ status: 'cancelled', request_text: '(apagado)' });
     });
 
     it('an agent reaches only records with a conversation on its channels', async () => {

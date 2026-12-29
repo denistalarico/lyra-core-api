@@ -120,4 +120,23 @@ describe('OR5 operations action domain', () => {
     );
     expect(rules.map((rule) => rule.actionId)).toEqual(['c']);
   });
+
+  it('F9: the card shows the values that will be written', () => {
+    const update = normalizeDomainAction('update_contact_fields', {
+      contactId: '00000000-0000-4000-8000-0000000000c9',
+      contactName: 'Ana',
+      fields: { jobTitle: '  Gerente ', firstName: 'Aninha' },
+    });
+    expect(update.summary).toBe(
+      'Atualizar Ana: nome → "Aninha", cargo → "Gerente".',
+    );
+    const create = normalizeDomainAction('create_contact', {
+      displayName: 'Ana',
+      email: 'ana@x.co',
+      phone: '11 99999-0000',
+    });
+    expect(create.summary).toBe(
+      'Criar o contato Ana com e-mail ana@x.co e telefone 11 99999-0000.',
+    );
+  });
 });

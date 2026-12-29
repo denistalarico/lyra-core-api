@@ -136,7 +136,10 @@ export function normalizeDomainAction(
       const phone = readString(payload.phone);
       if (phone && !/^[+\d][\d\s().-]{5,39}$/.test(phone))
         issues.push('O telefone informado não é válido.');
-      const extras = [email && 'e-mail', phone && 'telefone'].filter(Boolean);
+      const extras = [
+        email && `e-mail ${email}`,
+        phone && `telefone ${phone}`,
+      ].filter(Boolean);
       return done(
         'contact',
         null,
@@ -179,7 +182,7 @@ export function normalizeDomainAction(
       return done(
         'contact',
         contactId,
-        `Atualizar ${name}: ${keys.map((key) => FIELD_LABELS[key]).join(', ') || 'nenhum campo'}.`,
+        `Atualizar ${name}: ${keys.map((key) => `${FIELD_LABELS[key]} → "${fields[key]}"`).join(', ') || 'nenhum campo'}.`,
       );
     }
     case 'create_appointment': {

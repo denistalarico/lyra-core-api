@@ -338,7 +338,13 @@ export class OrionPrivateConversationService {
       const asked = await messages.findOne({
         where: { id: questionId, conversationId: conversation.id },
       });
-      if (!asked) return null;
+      if (!asked) {
+        // Proposed while the history was being erased: forgotten as well.
+        const proposalId = (message.metadata?.orion as StoredAnswer | undefined)
+          ?.proposalId;
+        if (proposalId) await forgetPrivateProposals(manager, { proposalId });
+        return null;
+      }
       const answer = await this.save(conversation, message, messages);
       await manager.update(
         ClientConversationEntity,
@@ -443,6 +449,7 @@ export class OrionPrivateConversationService {
     );
     const ctx = domainContext(context);
     const proposals = await this.actions.cards(
+      access,
       ctx,
       rows.flatMap((row) => stored(row).proposalId ?? []),
     );
@@ -458,7 +465,9 @@ export class OrionPrivateConversationService {
           user ||
           !answer.fromData ||
           (answer.action
-            ? await this.actions.allowed(access, ctx, answer.action)
+            ? // The text names the change: the record counts too.
+              (!answer.proposalId || proposals.has(answer.proposalId)) &&
+              (await this.actions.allowed(access, ctx, answer.action))
             : await readable(subject));
         return {
           id: row.id,
@@ -525,7 +534,10 @@ function domainContext(context: ClientAreaContext) {
  */
 async function forgetPrivateProposals(
   manager: EntityManager,
-  only: { context: ClientAreaContext } | { before: Date },
+  only:
+    | { context: ClientAreaContext }
+    | { before: Date }
+    | { proposalId: string },
 ): Promise<void> {
   const [filter, params]: [string, unknown[]] =
     'context' in only
@@ -540,7 +552,9 @@ async function forgetPrivateProposals(
             only.context.companyContextId,
           ],
         ]
-      : [`a.created_at < $1`, [only.before]];
+      : 'before' in only
+        ? [`a.created_at < $1`, [only.before]]
+        : [`a.id = $1`, [only.proposalId]];
   const chat = `a.preview->>'surface' = 'assistant' AND ${filter}`;
   await manager.query(
     `INSERT INTO leadflow_operations_action_events

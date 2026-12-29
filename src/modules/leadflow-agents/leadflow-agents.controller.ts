@@ -125,8 +125,12 @@ export class LeadFlowAgentsController {
   @RequirePermission(LEADFLOW_AGENTS_PERMISSIONS.manage)
   listRoomActions(
     @RequestContextData() ctx: RequestContext,
+    @Req() request: AuthenticatedRequest & ClientAreaRequest,
   ): Promise<LeadFlowOperationsActionListResponse> {
-    return this.operationsActionService.list(ctx);
+    return this.operationsActionService.list(
+      ctx,
+      leadFlowActionAccessOf(request),
+    );
   }
 
   @ClientAreaExposed('leadflow_agents')
@@ -168,10 +172,16 @@ export class LeadFlowAgentsController {
   @RequirePermission(LEADFLOW_AGENTS_PERMISSIONS.manage)
   cancelRoomAction(
     @RequestContextData() ctx: RequestContext,
+    @Req() request: AuthenticatedRequest & ClientAreaRequest,
     @Param('actionId', ParseUUIDPipe) actionId: string,
     @Body() dto: ConfirmLeadFlowOperationsActionDto,
   ): Promise<LeadFlowOperationsActionResponse> {
-    return this.operationsActionService.cancel(ctx, actionId, dto);
+    return this.operationsActionService.cancel(
+      ctx,
+      actionId,
+      dto,
+      leadFlowActionAccessOf(request),
+    );
   }
 
   @ClientAreaExposed('leadflow_agents')

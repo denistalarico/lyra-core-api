@@ -34,6 +34,12 @@ export type OrionToolSpec = {
    * analyzing them spends a credit.
    */
   results?: true;
+  /**
+   * F9 (D24) — stays when an agent is selected: it reads no company data, or
+   * it limits itself to the agent's channels. Everything else is refused; the
+   * agent's figures come from the ready answers of `POST /orion/ask`.
+   */
+  agentSafe?: true;
 };
 
 const period = {
@@ -69,6 +75,7 @@ const ANALYTICS_KEYS = [
 export const ORION_TOOL_CATALOG: readonly OrionToolSpec[] = [
   {
     name: 'search_help',
+    agentSafe: true,
     description:
       'Busca artigos da Central de Ajuda do Lyra (como fazer algo, onde ' +
       'configurar). Devolve título, trecho e rota.',
@@ -206,6 +213,7 @@ export const ORION_TOOL_CATALOG: readonly OrionToolSpec[] = [
   },
   {
     name: 'ui_action',
+    agentSafe: true,
     description:
       'Executa uma ação de interface no navegador do usuário: trocar o tema ' +
       '(light, dark, system) ou abrir uma página da lista de rotas do manifesto.',
@@ -230,6 +238,7 @@ export const ORION_TOOL_CATALOG: readonly OrionToolSpec[] = [
     // proposal route (`POST room/actions`); the domain write permission of
     // the intent is checked when proposing and again when confirming.
     name: 'propose_action',
+    agentSafe: true,
     description:
       'Propõe uma alteração para o usuário confirmar num cartão (nada muda ' +
       'antes da confirmação): pausar um agente (opcionalmente até uma data), ' +
@@ -317,9 +326,11 @@ export function orionToolOffered(
 
 export function orionToolDefinitions(
   audience: OrionAudience,
+  agentSelected = false,
 ): OrionToolDefinition[] {
-  return ORION_TOOL_CATALOG.filter((tool) =>
-    orionToolOffered(tool, audience),
+  return ORION_TOOL_CATALOG.filter(
+    (tool) =>
+      orionToolOffered(tool, audience) && (!agentSelected || tool.agentSafe),
   ).map((tool) => ({
     type: 'function',
     function: {
