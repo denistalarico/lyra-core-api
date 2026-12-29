@@ -1145,6 +1145,9 @@ export class InboxAgentRuntimeService {
         return null;
       }
       if (!providerResult || !proposal) return null;
+      // Kept before the server's rules run: a reply that differs from it at
+      // the end is one of the server's texts.
+      const modelReply = (providerResult.decision as AgentDecisionV1).reply;
       const inboundOutcome: InboundClassification = scopeForced
         ? { kind: 'none', inboundKind: null, reason: 'not_screening' }
         : resolveInboundClassification(proposal, inboundContext);
@@ -1669,7 +1672,9 @@ export class InboxAgentRuntimeService {
             ? []
             : this.evaluateGovernedActions({
                 replyOnly: closedNow,
-                serverReply: handoffOutcome.kind !== 'none',
+                serverReply:
+                  handoffOutcome.kind !== 'none' ||
+                  isServerWrittenReply(proposal.reply, modelReply),
                 decisionId,
                 batch,
                 conversation: lockedConversation,
@@ -2424,7 +2429,7 @@ export class InboxAgentRuntimeService {
     holdOpportunity?: boolean;
     /** The conversation just ended: only the goodbye `reply` may go out. */
     replyOnly?: boolean;
-    /** The reply is one of the server's fixed texts: nothing to fact-check. */
+    /** The server wrote the reply (fixed or configured): nothing to fact-check. */
     serverReply?: boolean;
   }) {
     const actions: Array<{
@@ -3773,6 +3778,17 @@ function detectsSensitiveTopic(value: string): boolean {
   return /(reclama[cç][aã]o|procon|processo|advogad|jur[ií]dic|privacidade|lgpd|vazamento|cobran[cç]a|estorno|fraude|amea[cç]a|imprensa)/i.test(
     value,
   );
+}
+
+/**
+ * Whether the server wrote the reply going out: after the model's decision, a
+ * step that changes the text replaces it with a fixed or configured one.
+ */
+export function isServerWrittenReply(
+  reply: string | null,
+  modelReply: string | null,
+): boolean {
+  return reply !== null && reply.trim() !== (modelReply ?? '').trim();
 }
 
 export function factualReplyIsSupported(

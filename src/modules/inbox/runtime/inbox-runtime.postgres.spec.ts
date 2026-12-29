@@ -14,6 +14,8 @@ import { InboxProviderBudgetService } from './inbox-provider-budget.service';
 import { InboxGovernedActionWorker } from '../services/inbox-governed-action.worker';
 import { InboundMessageIngestionService } from '../channels/services/inbound-message-ingestion.service';
 import { CrmOpportunityCommandService } from '../../crm/services/crm-opportunity-command.service';
+import { supportHandoffText } from './agent-support';
+import { InboxGovernedAutonomyPolicyService } from './inbox-governed-autonomy-policy.service';
 import { describePostgresIntegration } from '../../../testing/postgres-integration';
 import { deleteFixtureTenant } from '../../../testing/fixture-tenant';
 import type { AgentDecisionInput } from './inbox-runtime.contracts';
@@ -1648,13 +1650,24 @@ run('Inbox Runtime PostgreSQL concurrency', () => {
       support: { turn: 'solution', sensitive_topic: null },
     });
 
-    async function supportBatch(agentReplies: number) {
+    async function supportBatch(agentReplies: number, solutionAttempts = 0) {
       const conversationId = await insertConversation(
         tenantId,
         workspaceId,
         'ai_active',
       );
       const channelId = await channelIdForConversation(conversationId);
+      // With a name on record the transfer is not held to ask for it (D11).
+      await AgencyDataSource.query(
+        `UPDATE inbox_conversations SET metadata=metadata||$2::jsonb WHERE id=$1`,
+        [
+          conversationId,
+          JSON.stringify({
+            contactName: 'Maria Souza',
+            leadflowSupport: { solutionAttempts },
+          }),
+        ],
+      );
       await AgencyDataSource.query(
         `UPDATE leadflow_agents SET type='support' WHERE tenant_id=$1 AND workspace_id=$2`,
         [tenantId, workspaceId],
@@ -1753,6 +1766,25 @@ run('Inbox Runtime PostgreSQL concurrency', () => {
         solutionAttempts: 0,
         lastTurn: null,
       });
+    });
+
+    it('does not fact-check the server’s transfer text', async () => {
+      const evaluate = jest.spyOn(
+        InboxGovernedAutonomyPolicyService.prototype,
+        'evaluate',
+      );
+      const { decision } = await supportBatch(0, 2);
+      expect(decision.proposal).toMatchObject({
+        handoff: true,
+        reply: supportHandoffText('pt-BR'),
+      });
+      expect(evaluate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actionType: 'reply',
+          factualClaimsSupported: true,
+        }),
+      );
+      evaluate.mockRestore();
     });
 
     it('does not offer a person one reply before the ceiling', async () => {
