@@ -6,7 +6,7 @@ import type { OrionChatMessage } from './orion.provider';
  * Bumped whenever the wording below changes, so an old turn stays
  * explainable (recorded in `orion_turns.prompt_version`).
  */
-export const ORION_PROMPT_VERSION = 'orion-v3';
+export const ORION_PROMPT_VERSION = 'orion-v4';
 
 const MANIFEST_TEXT = JSON.stringify(ORION_CAPABILITIES_MANIFEST);
 
@@ -29,7 +29,11 @@ export function orionSystemPrompt(principal: OrionAudience): string {
   const audience =
     principal === 'client_area'
       ? 'Você está falando com um cliente da agência, dentro da Área do Cliente. ' +
-        CLIENT_LIMITS
+        CLIENT_LIMITS +
+        // F8: the rules catch the direct requests; this covers other wordings.
+        ' Não faça análise, diagnóstico nem recomendação sobre os números da ' +
+        'empresa: elas usam crédito e são pedidas à parte, com o assunto (ex.: ' +
+        '"analise as vendas", "analise o atendimento", "analise as redes sociais").'
       : principal === 'client_chat'
         ? 'Você responde no chat entre a agência e um cliente: quem marcou você ' +
           'pode ser da agência ou do cliente, mas a resposta é sempre visível ao ' +

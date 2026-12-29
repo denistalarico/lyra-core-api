@@ -222,10 +222,17 @@ describe('OrionAssistantService', () => {
   });
 
   it('the room without an agent keeps its free turn for the rest', async () => {
-    for (const text of ['pausa o agente', 'por que caiu?']) {
+    const agency = {
+      kind: 'agency',
+      permission: { userId: 'u' },
+    } as never;
+    for (const [text, extra] of [
+      ['pausa o agente', {}],
+      ['por que caiu?', { access: agency }],
+    ] as const) {
       const deps = build();
       await expect(
-        deps.ask(text, { surface: 'operations_room' }),
+        deps.ask(text, { ...extra, surface: 'operations_room' }),
       ).resolves.toMatchObject({ handled: false, text: '' });
     }
   });
@@ -285,14 +292,15 @@ describe('OrionAssistantService', () => {
     expect(deps.budget.reserve).not.toHaveBeenCalled();
   });
 
-  it('without a subject, asks which; the room keeps its free turn', async () => {
-    const deps = build();
-    const asked = await deps.ask('o que melhorar?');
-    expect(asked.text).toContain('Sobre qual você quer a análise?');
-    await expect(
-      deps.ask('o que melhorar?', { surface: 'operations_room' }),
-    ).resolves.toMatchObject({ handled: false });
-    expect(deps.analyses.propose).not.toHaveBeenCalled();
+  it('without a subject, asks for one and never passes to the free turn', async () => {
+    for (const surface of ['assistant', 'operations_room'] as const) {
+      const deps = build();
+      const asked = await deps.ask('o que melhorar?', { surface });
+      expect(asked.handled).toBe(true);
+      expect(asked.text).toContain('Peça com o assunto');
+      expect(deps.analyses.propose).not.toHaveBeenCalled();
+      expect(deps.budget.reserve).not.toHaveBeenCalled();
+    }
   });
 
   it('an agent does not analyze what is not its area', async () => {

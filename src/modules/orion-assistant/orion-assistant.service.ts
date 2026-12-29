@@ -189,11 +189,10 @@ export class OrionAssistantService {
       const unready = () => (room && !agent ? passOn() : reply(ANALYSIS_TEXT));
       if (input.access.kind !== 'client_area' || !this.config.available)
         return unready();
+      // A client's analysis spends a credit: without a subject it is asked
+      // for here, never handed to the room's free turn.
       const topic = analysisTopicOf(text);
-      if (!topic)
-        return room && !agent
-          ? passOn()
-          : reply(greet(firstName, ANALYSIS_TOPIC_QUESTION));
+      if (!topic) return reply(greet(firstName, ANALYSIS_TOPIC_QUESTION));
       if (agent && !AGENT_INTENTS.includes(ANALYSIS_TOPIC_INTENT[topic]))
         return reply(NOT_MY_AREA_TEXT);
       const proposal = await this.analyses.propose({

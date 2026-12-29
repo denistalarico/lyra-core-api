@@ -12,6 +12,11 @@ import { ClientAreaBridgeRegistry } from '../../common/client-area-bridge/client
 import { resolveCompanyAwareScope } from '../../common/context/company-aware-scope';
 import type { RequestContext } from '../../common/context/request-context.interface';
 import { LeadFlowAgentService } from '../leadflow-agents/services/leadflow-agent.service';
+import {
+  ANALYSIS_TOPIC_QUESTION,
+  greet,
+} from '../orion-assistant/orion-assistant.answers';
+import { interpretQuestion } from '../orion-assistant/orion-assistant.intents';
 import type { CreateOrionTurnDto } from './dto/create-orion-turn.dto';
 import type { OrionToolCallRecord, OrionTurnSurface } from './entities';
 import {
@@ -101,6 +106,19 @@ export class OrionService {
         code: 'orion_text_required',
         message: 'Escreva uma pergunta para o Orion.',
       });
+
+    // F8 (D17) — a client's analysis spends a credit and has its own
+    // confirmation: the free turn never writes one, however it is called.
+    if (
+      access.kind === 'client_area' &&
+      interpretQuestion(text).intent === 'analysis'
+    )
+      return this.readyAnswer(
+        greet(
+          await this.firstName(ctx, access).catch(() => null),
+          ANALYSIS_TOPIC_QUESTION,
+        ),
+      );
 
     const scope = turnScope(ctx, access, invocation.surface);
     let reservation: OrionReservation;
@@ -264,8 +282,17 @@ export class OrionService {
     const rest = card
       ? ' Enquanto isso, os comandos da sala continuam funcionando, e separei artigos da Central de Ajuda que podem ajudar.'
       : ' Enquanto isso, os comandos da sala continuam funcionando (digite /ajuda para ver a lista).';
+    return this.readyAnswer(reason + rest, card, limit);
+  }
+
+  /** An answer of the server itself: no model, no turn. */
+  private readyAnswer(
+    text: string,
+    card: OrionCard | null = null,
+    limit: OrionTurnLimit | null = null,
+  ): OrionTurnResponse {
     return {
-      text: reason + rest,
+      text,
       card,
       uiAction: null,
       proposal: null,

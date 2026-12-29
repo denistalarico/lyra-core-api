@@ -141,8 +141,9 @@ export function examplesText(
 export const ANALYSIS_TEXT =
   'Análises com IA ainda não estão disponíveis aqui.';
 
+/** Asks for the whole request: the Orion keeps no memory of the question. */
 export const ANALYSIS_TOPIC_QUESTION =
-  'posso analisar o atendimento, as vendas ou as redes sociais. Sobre qual você quer a análise?';
+  'posso analisar o atendimento, as vendas ou as redes sociais. Peça com o assunto, por exemplo: "analise as vendas".';
 
 export const NO_CREDITS_TEXT =
   'As análises de IA deste mês acabaram. Elas voltam no dia 1º.';
