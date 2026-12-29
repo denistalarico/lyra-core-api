@@ -185,12 +185,13 @@ export class SocialOrganicController {
   /**
    * TikTok requires `creator_info/query` before every post and that the user
    * sees these options (D-I10). Live, no cache. This route is the agency's;
-   * the Client Area reads the same view through `publish-options`.
+   * the Client Area reads the same view through `publish-options`. Both ask for
+   * the publishing key: whoever can schedule needs the options to do it.
    */
   @Get('assets/:assetId/tiktok/creator-info')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequireProductEntitlement('social')
-  @RequirePermission(SOCIAL_INTEGRATIONS_PERMISSION)
+  @RequirePermission('social.publishing.publication.create.manager')
   tiktokCreatorInfo(
     @RequestContextData() ctx: RequestContext,
     @Param('assetId', ParseUUIDPipe) assetId: string,
@@ -201,8 +202,7 @@ export class SocialOrganicController {
   /**
    * F5 — the same read for who publishes in the Client Area: a Planner Manager
    * or a Publicador (the bridge scope adapter decides, and proves the account
-   * belongs to the company). Asks for the publishing key, never the one that
-   * manages integrations.
+   * belongs to the company).
    */
   @ClientAreaExposed('social_planner')
   @Get('assets/:assetId/tiktok/publish-options')

@@ -131,6 +131,19 @@ describe('SocialOrganicController', () => {
     },
   );
 
+  it.each(['tiktokCreatorInfo', 'tiktokPublishOptions'] as const)(
+    'guards %s with the publishing permission, in the Agency and the Client Area alike',
+    (method) => {
+      const target = SocialOrganicController.prototype[method];
+      expect(Reflect.getMetadata(PRODUCT_ENTITLEMENT_METADATA, target)).toBe(
+        'social',
+      );
+      expect(Reflect.getMetadata(PERMISSION_KEY_METADATA, target)).toBe(
+        'social.publishing.publication.create.manager',
+      );
+    },
+  );
+
   it('leaves only the provider callback public', () => {
     const target = SocialOrganicController.prototype.callback;
     expect(
