@@ -445,4 +445,60 @@ describe('OrionService.runTurn', () => {
     await service.runTurn(ctx, agency, { text: 'analise as vendas' });
     expect(provider.complete).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps a client’s free turn to help: no result data and no result questions', async () => {
+    const { service, budget, provider } = setup();
+    const client: OrionAccess = {
+      kind: 'client_area',
+      context: { tenantId: 'tenant', userId: 'member' } as never,
+    };
+    const offered: string[] = [];
+    provider.complete.mockReset().mockImplementation((input) => {
+      offered.push(
+        ...(
+          input as unknown as { tools: Array<{ function: { name: string } }> }
+        ).tools.map((tool) => tool.function.name),
+      );
+      return Promise.resolve({
+        content: 'ajuda',
+        toolCalls: [],
+        usage: {},
+        attempts: 1,
+      });
+    });
+
+    for (const [text, hint] of [
+      ['o que você acha das minhas vendas?', 'analise as vendas'],
+      ['minhas conversas estão boas?', 'analise o atendimento'],
+      ['o instagram está indo bem?', 'analise as redes sociais'],
+      ['as campanhas estão fracas', 'Peça com o assunto'],
+      ['como está o meu desempenho', 'Peça com o assunto'],
+      ['como faço para vender mais?', 'Peça com o assunto'],
+    ])
+      await expect(
+        service.runTurn(ctx, client, { text }),
+      ).resolves.toMatchObject({
+        text: expect.stringContaining(hint) as unknown,
+        meta: { ai: false, turnId: null },
+      });
+    expect(budget.reserve).not.toHaveBeenCalled();
+
+    for (const text of [
+      'como faço para cadastrar um lead?',
+      'como configuro a resposta automática?',
+      'por que o WhatsApp desconectou?',
+      'por que a campanha não foi publicada?',
+      'cria um contato para o lead João',
+    ])
+      await expect(
+        service.runTurn(ctx, client, { text }),
+      ).resolves.toMatchObject({ text: 'ajuda', meta: { ai: true } });
+    expect(offered).toContain('search_help');
+    for (const tool of [
+      'leadflow_operational_overview',
+      'leadflow_commercial_journey',
+      'crm_pipeline_snapshot',
+    ])
+      expect(offered).not.toContain(tool);
+  });
 });

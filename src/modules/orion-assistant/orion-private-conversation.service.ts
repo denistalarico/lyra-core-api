@@ -178,18 +178,8 @@ export class OrionPrivateConversationService {
    * same answer without a second credit.
    */
   async confirmAnalysis(context: ClientAreaContext, analysisId: string) {
-    const analysis = await this.analyses.find(context, analysisId);
+    const analysis = await this.ownAnalysis(context, analysisId);
     const chat = analysis.surface === 'assistant';
-    // The route has no module: each surface keeps its own.
-    if (
-      chat
-        ? !context.permissions.has('client_area.conversations.send')
-        : !context.memberAccess?.leadflow_agents?.available
-    )
-      throw new ForbiddenException({
-        code: 'client_area_permission_denied',
-        message: 'Seu acesso não permite confirmar esta análise.',
-      });
     const conversation = chat ? await this.ensure(context) : null;
     const messageId = messageIdForDedupeKey(`orion-analysis:${analysis.id}`);
     const result = await this.analyses.confirm(context, analysis, {
@@ -234,6 +224,29 @@ export class OrionPrivateConversationService {
       ...result,
       messages: message ? await this.project(context, [message]) : [],
     };
+  }
+
+  /** The same analysis, to recover it: no credit and no model. */
+  async readAnalysis(context: ClientAreaContext, analysisId: string) {
+    return this.analyses.read(
+      context,
+      await this.ownAnalysis(context, analysisId),
+    );
+  }
+
+  /** The route has no module: each surface keeps its own. */
+  private async ownAnalysis(context: ClientAreaContext, analysisId: string) {
+    const analysis = await this.analyses.find(context, analysisId);
+    if (
+      analysis.surface === 'assistant'
+        ? !context.permissions.has('client_area.conversations.send')
+        : !context.memberAccess?.leadflow_agents?.available
+    )
+      throw new ForbiddenException({
+        code: 'client_area_permission_denied',
+        message: 'Seu acesso não permite ver ou confirmar esta análise.',
+      });
+    return analysis;
   }
 
   /** The person erases their own history; nothing is recoverable. */

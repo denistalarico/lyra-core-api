@@ -15,8 +15,13 @@ import { LeadFlowAgentService } from '../leadflow-agents/services/leadflow-agent
 import {
   ANALYSIS_TOPIC_QUESTION,
   greet,
+  resultsQuestion,
 } from '../orion-assistant/orion-assistant.answers';
-import { interpretQuestion } from '../orion-assistant/orion-assistant.intents';
+import {
+  analysisTopicOf,
+  asksAboutResults,
+  interpretQuestion,
+} from '../orion-assistant/orion-assistant.intents';
 import type { CreateOrionTurnDto } from './dto/create-orion-turn.dto';
 import type { OrionToolCallRecord, OrionTurnSurface } from './entities';
 import {
@@ -108,17 +113,19 @@ export class OrionService {
       });
 
     // F8 (D17) — a client's analysis spends a credit and has its own
-    // confirmation: the free turn never writes one, however it is called.
-    if (
-      access.kind === 'client_area' &&
-      interpretQuestion(text).intent === 'analysis'
-    )
+    // confirmation. The free turn is for help: it gets no result data (see the
+    // tool catalog) and a question about results is clarified without a model.
+    if (access.kind === 'client_area' && asksAboutResults(text)) {
+      const topic = analysisTopicOf(text);
       return this.readyAnswer(
         greet(
           await this.firstName(ctx, access).catch(() => null),
-          ANALYSIS_TOPIC_QUESTION,
+          topic && interpretQuestion(text).intent !== 'analysis'
+            ? resultsQuestion(topic)
+            : ANALYSIS_TOPIC_QUESTION,
         ),
       );
+    }
 
     const scope = turnScope(ctx, access, invocation.surface);
     let reservation: OrionReservation;

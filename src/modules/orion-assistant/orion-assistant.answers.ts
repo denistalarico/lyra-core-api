@@ -1,5 +1,8 @@
 import type { OrionPeriod } from '../orion/tools/orion-period';
-import type { OrionQueryIntent } from './orion-assistant.intents';
+import type {
+  OrionAnalysisTopic,
+  OrionQueryIntent,
+} from './orion-assistant.intents';
 
 /** The ready-made texts of the Orion (layer 1) and of its refusals. */
 
@@ -144,6 +147,18 @@ export const ANALYSIS_TEXT =
 /** Asks for the whole request: the Orion keeps no memory of the question. */
 export const ANALYSIS_TOPIC_QUESTION =
   'posso analisar o atendimento, as vendas ou as redes sociais. Peça com o assunto, por exemplo: "analise as vendas". Se foi algo do sistema que não funcionou, diga o que foi: isso não usa crédito.';
+
+const RESULTS_EXAMPLE: Record<OrionAnalysisTopic, [string, string]> = {
+  service: ['"conversas de hoje"', '"analise o atendimento"'],
+  sales: ['"oportunidades da semana"', '"analise as vendas"'],
+  social: ['"como estão as redes sociais?"', '"analise as redes sociais"'],
+};
+
+/** A client's open question about results, with the subject already known. */
+export function resultsQuestion(topic: OrionAnalysisTopic): string {
+  const [numbers, analysis] = RESULTS_EXAMPLE[topic];
+  return `para ver os números, pergunte direto, como ${numbers}. Para uma análise, que usa 1 crédito, peça ${analysis}. Se é dúvida ou falha do sistema, diga o que foi: isso não usa crédito.`;
+}
 
 /** A failure or how-to where there is no free turn to answer it. */
 export const CLIENT_SUPPORT_TEXT =

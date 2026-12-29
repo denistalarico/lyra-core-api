@@ -82,12 +82,13 @@ export type OrionAnalysisDelivery = {
 
 type Gate = 'ok' | 'denied' | 'inactive' | 'cost_off' | 'not_manager';
 
-export const ORION_ANALYSIS_PROMPT_VERSION = 'orion-analysis-v1';
+export const ORION_ANALYSIS_PROMPT_VERSION = 'orion-analysis-v2';
 
 const PROMPT = [
   'Você é o Orion, analista de uma plataforma de marketing e atendimento. Você recebe um JSON com números agregados de uma empresa.',
   'Escreva em português do Brasil, em texto simples, com no máximo 200 palavras: o que os números mostram, a comparação com o período anterior e até três recomendações práticas.',
   'Use somente os números recebidos. Não invente dados, nomes, causas nem metas. Se a base for pequena ou não houver comparação, diga isso.',
+  'null é um dado que não temos, não é zero. Zero depois de um período com números pode ser queda ou falha de coleta: diga que vale conferir a conexão.',
 ].join('\n');
 
 const LABEL: Record<OrionAnalysisTopic, string> = {
@@ -231,6 +232,30 @@ export class OrionAnalysisService {
     );
   }
 
+  /**
+   * Where an analysis stands, with its answer when it was already paid: for a
+   * screen that lost the reply. Never calls the model nor takes a credit.
+   */
+  async read(
+    context: ClientAreaContext,
+    analysis: OrionAnalysisRecord,
+  ): Promise<{
+    analysis: OrionAnalysisCard;
+    text: string | null;
+    links: OrionLink[];
+  }> {
+    const agent = await this.agentOf(context, analysis);
+    if (analysis.status === 'delivered')
+      return this.again(context, analysis, agent);
+    const gate = await this.gate(context, analysis.topic, agent);
+    const { remaining } = await this.balance(context);
+    return {
+      analysis: this.card(analysis, remaining, gate === 'ok'),
+      text: null,
+      links: [],
+    };
+  }
+
   async confirm(
     context: ClientAreaContext,
     analysis: OrionAnalysisRecord,
@@ -242,46 +267,11 @@ export class OrionAnalysisService {
   }> {
     const { topic } = analysis;
     const links = [{ target: LINK[topic] }];
-    const done = async (text: string | null) => {
-      // Erased with the history or expired; the credit stays spent.
-      if (text === null) throw gone();
-      const { remaining } = await this.balance(context);
-      return {
-        analysis: this.card(
-          { ...analysis, status: 'delivered' },
-          remaining,
-          false,
-        ),
-        text,
-        links,
-      };
-    };
-    const agent = analysis.agentId
-      ? await resolveAgentScope(
-          this.agents,
-          analyticsDomainContext(
-            {
-              scope: toCompanyAwareScope(context),
-              userId: context.userId,
-              context,
-              query: {},
-            },
-            'leadflow',
-          ),
-          analysis.agentId,
-        )
-      : undefined;
+    const done = (text: string | null) => this.paid(context, analysis, text);
+    const agent = await this.agentOf(context, analysis);
 
-    if (analysis.status === 'delivered') {
-      // Reading it again takes the data permission, not a new credit.
-      const permission = await this.data.permission(
-        { kind: 'client_area', context },
-        ANALYSIS_TOPIC_INTENT[topic],
-        agent,
-      );
-      if (permission !== 'ok') throw refused(permission, topic);
-      return done(analysis.resultText);
-    }
+    if (analysis.status === 'delivered')
+      return this.again(context, analysis, agent);
     if (analysis.status === 'cancelled') throw gone();
 
     const gate = await this.gate(context, topic, agent);
@@ -335,6 +325,60 @@ export class OrionAnalysisService {
       await release();
       throw error;
     }
+  }
+
+  /** Reading a paid answer takes the data permission, not a new credit. */
+  private async again(
+    context: ClientAreaContext,
+    analysis: OrionAnalysisRecord,
+    agent?: OrionAgentScope,
+  ) {
+    const permission = await this.data.permission(
+      { kind: 'client_area', context },
+      ANALYSIS_TOPIC_INTENT[analysis.topic],
+      agent,
+    );
+    if (permission !== 'ok') throw refused(permission, analysis.topic);
+    return this.paid(context, analysis, analysis.resultText);
+  }
+
+  private async paid(
+    context: ClientAreaContext,
+    analysis: OrionAnalysisRecord,
+    text: string | null,
+  ) {
+    // Erased with the history or expired; the credit stays spent.
+    if (text === null) throw gone();
+    const { remaining } = await this.balance(context);
+    return {
+      analysis: this.card(
+        { ...analysis, status: 'delivered' },
+        remaining,
+        false,
+      ),
+      text,
+      links: [{ target: LINK[analysis.topic] }],
+    };
+  }
+
+  private async agentOf(
+    context: ClientAreaContext,
+    analysis: OrionAnalysisRecord,
+  ): Promise<OrionAgentScope | undefined> {
+    if (!analysis.agentId) return undefined;
+    return resolveAgentScope(
+      this.agents,
+      analyticsDomainContext(
+        {
+          scope: toCompanyAwareScope(context),
+          userId: context.userId,
+          context,
+          query: {},
+        },
+        'leadflow',
+      ),
+      analysis.agentId,
+    );
   }
 
   /** With the history: the text goes, a spent credit stays counted. */

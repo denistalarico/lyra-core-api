@@ -738,6 +738,38 @@ run('F7 Orion private conversation (PostgreSQL, real guards)', () => {
       expect(await delivered()).toBe(4);
     });
 
+    it('a lost answer is read again without a second credit', async () => {
+      const read = async (label: string, id: string) =>
+        http()
+          .get(`${orion(A)}/analyses/${id}`)
+          .set('Authorization', `Bearer ${await token(label)}`);
+      await settings(10);
+      const card = (await propose('owner-a')).analysis!;
+      analyze.mockClear();
+      const used = await delivered();
+
+      const open = await read('owner-a', card.id);
+      expect(open.status).toBe(200);
+      expect(open.body).toMatchObject({
+        analysis: { status: 'proposed', canConfirm: true },
+        text: null,
+        links: [],
+      });
+      expect(analyze).not.toHaveBeenCalled();
+      expect(await delivered()).toBe(used);
+
+      const paid = await confirm('owner-a', card.id);
+      const again = await read('owner-a', card.id);
+      expect(again.body).toMatchObject({
+        analysis: { status: 'delivered', canConfirm: false },
+        text: (paid.body as { text: string }).text,
+      });
+      expect((await read('member-a', card.id)).status).toBe(404);
+      expect((await read('owner-b', card.id)).status).toBe(404);
+      expect(analyze).toHaveBeenCalledTimes(1);
+      expect(await delivered()).toBe(used + 1);
+    });
+
     it('the real readers accept a company with nothing to analyze', async () => {
       aggregates.mockRestore();
       const context = await app

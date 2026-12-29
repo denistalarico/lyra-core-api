@@ -275,6 +275,22 @@ describe('OrionToolsService', () => {
     ).not.toMatch(UUID);
   });
 
+  it('F8: never runs a results tool for the client, even when the model names it', async () => {
+    const { service, operational, crm } = setup();
+    for (const [name, args] of [
+      ['leadflow_operational_overview', { period: 'today' }],
+      ['leadflow_commercial_journey', { period: 'today' }],
+      ['crm_pipeline_snapshot', {}],
+    ] as const)
+      await expect(
+        service.execute(call(name, args), { ctx, access: client }),
+      ).resolves.toMatchObject({
+        record: { name: 'unknown', outcome: 'invalid' },
+      });
+    expect(operational.getOverview).not.toHaveBeenCalled();
+    expect(crm.listOpportunities).not.toHaveBeenCalled();
+  });
+
   it('links help articles for the Agency only and builds the card', async () => {
     const { service } = setup();
     const agencyHit = await service.execute(

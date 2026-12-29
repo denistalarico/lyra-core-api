@@ -29,6 +29,11 @@ export type OrionToolSpec = {
   requirement: OrionToolRequirement | null;
   /** Whether the tool exists for the Client Area principal at all. */
   clientArea: boolean;
+  /**
+   * F8 — returns the company's results. A client's free turn never gets it:
+   * analyzing them spends a credit.
+   */
+  results?: true;
 };
 
 const period = {
@@ -83,6 +88,7 @@ export const ORION_TOOL_CATALOG: readonly OrionToolSpec[] = [
   },
   {
     name: 'leadflow_operational_overview',
+    results: true,
     description:
       'KPIs operacionais do LeadFlow no período: mensagens, conversas, taxa ' +
       'e tempo de resposta, por canal e por agente.',
@@ -107,6 +113,7 @@ export const ORION_TOOL_CATALOG: readonly OrionToolSpec[] = [
   },
   {
     name: 'leadflow_commercial_journey',
+    results: true,
     description:
       'Jornada comercial do período: oportunidades criadas, ganhas, perdidas, ' +
       'handoffs, influência da IA e o funil por etapa.',
@@ -149,6 +156,7 @@ export const ORION_TOOL_CATALOG: readonly OrionToolSpec[] = [
   },
   {
     name: 'crm_pipeline_snapshot',
+    results: true,
     description:
       'Foto atual do CRM: funis e quantas oportunidades abertas há em cada etapa.',
     parameters: noArguments,
@@ -303,7 +311,8 @@ export function orionToolOffered(
 ): boolean {
   if (audience === 'agency') return true;
   if (!tool.clientArea) return false;
-  return audience !== 'client_chat' || !NOT_IN_CLIENT_CHAT.has(tool.name);
+  if (audience === 'client_area') return !tool.results;
+  return !NOT_IN_CLIENT_CHAT.has(tool.name);
 }
 
 export function orionToolDefinitions(

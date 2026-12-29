@@ -80,6 +80,14 @@ export class OrionPrivateConversationController {
 export class OrionAnalysisController {
   constructor(private readonly orion: OrionPrivateConversationService) {}
 
+  @Get(':analysisId')
+  read(
+    @ClientAreaContextData() context: ClientAreaContext,
+    @Param('analysisId', ParseUUIDPipe) analysisId: string,
+  ) {
+    return this.orion.readAnalysis(context, analysisId);
+  }
+
   @Post(':analysisId/confirm')
   @HttpCode(200)
   confirm(

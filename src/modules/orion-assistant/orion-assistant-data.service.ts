@@ -348,11 +348,17 @@ export class OrionAssistantDataService {
       current: numbers(window.current),
       previous: numbers(window.previous),
     }));
-    return windows.some(
-      (window) => window.current?.views || window.current?.followersGained,
-    )
-      ? { windows }
-      : null;
+    // `null` is a number nobody has; zero was read. Something to analyze takes
+    // a current reading and a number above zero in it or in the window before.
+    const read = windows.some((window) =>
+      Object.values(window.current ?? {}).some((value) => value !== null),
+    );
+    const moved = windows.some((window) =>
+      [window.current, window.previous].some(
+        (totals) => totals?.views || totals?.followersGained,
+      ),
+    );
+    return read && moved ? { windows } : null;
   }
 
   private source<T>(key: string, access: OrionAccess): Promise<T> {

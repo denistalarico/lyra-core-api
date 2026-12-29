@@ -104,6 +104,21 @@ const BROKE =
 const BUSINESS =
   /\b(campanhas?|anuncios?|estrategias?|promoc\w+|ofertas?|conteudos?|vendas?|funil|negocios?|leads?|clientes?|atendimento)\b/;
 
+/** How to use a screen or a feature: help, whatever the subject. */
+const HOW_TO =
+  /\b(como|onde) (eu |que eu )?((faco|posso|consigo|fazer) )?((para|pra) )?(configur|conect|cadastr|integr|instal|import|export|cri[ao]|adicion|edit|exclu|agend|public|aprov|alter|ativ|paus|mud|envi|vej|ver\b)\w*|\bcomo funciona\b|\bonde (eu )?(fica|vejo|encontro|acho|clico)\b/;
+/** Words of the company's results besides the analysis topics. */
+const RESULTS =
+  /\b(resultados?|desempenho|performance|numeros|metricas|engajamento|alcance|faturamento|vend\w+|convert\w+|campanhas?|anuncios?|posts?|publicac\w+)\b/;
+
+function isSupport(normalized: string): boolean {
+  return (
+    !ANALYSIS_REQUEST.test(normalized) &&
+    (SUPPORT.test(normalized) ||
+      (BROKE.test(normalized) && !BUSINESS.test(normalized)))
+  );
+}
+
 /**
  * In order: the first match wins, so a question with two subjects reads as the
  * more specific one ("prazo do contrato" is about the contract).
@@ -159,13 +174,7 @@ export function interpretQuestion(text: string): OrionInterpretation {
   const subject = SUBJECTS.find(([, pattern]) => pattern.test(normalized));
   const analysis = ANALYSIS.test(normalized);
   // Without "why", a named subject keeps its ready answer.
-  if (
-    (analysis || !subject) &&
-    !ANALYSIS_REQUEST.test(normalized) &&
-    (SUPPORT.test(normalized) ||
-      (BROKE.test(normalized) && !BUSINESS.test(normalized)))
-  )
-    return result('support');
+  if ((analysis || !subject) && isSupport(normalized)) return result('support');
   if (analysis) return result('analysis');
   return result(subject ? subject[0] : 'unknown');
 }
@@ -202,6 +211,23 @@ const TOPICS: ReadonlyArray<readonly [OrionAnalysisTopic, RegExp]> = [
 export function analysisTopicOf(text: string): OrionAnalysisTopic | null {
   const normalized = normalizeQuestion(text);
   return TOPICS.find(([, pattern]) => pattern.test(normalized))?.[0] ?? null;
+}
+
+/**
+ * F8 — for a client's free turn: about the company's results, which it does
+ * not discuss, and not about using the platform.
+ */
+export function asksAboutResults(text: string): boolean {
+  const { intent } = interpretQuestion(text);
+  if (intent === 'analysis') return true;
+  if (['action', 'support', 'greeting', 'help'].includes(intent)) return false;
+  const normalized = normalizeQuestion(text);
+  if (isSupport(normalized) || HOW_TO.test(normalized)) return false;
+  return (
+    analysisTopicOf(text) !== null ||
+    RESULTS.test(normalized) ||
+    BUSINESS.test(normalized)
+  );
 }
 
 /** An analysis of a single day says little: "hoje" only when written. */

@@ -6,7 +6,7 @@ import type { OrionChatMessage } from './orion.provider';
  * Bumped whenever the wording below changes, so an old turn stays
  * explainable (recorded in `orion_turns.prompt_version`).
  */
-export const ORION_PROMPT_VERSION = 'orion-v5';
+export const ORION_PROMPT_VERSION = 'orion-v6';
 
 const MANIFEST_TEXT = JSON.stringify(ORION_CAPABILITIES_MANIFEST);
 
@@ -31,9 +31,11 @@ export function orionSystemPrompt(principal: OrionAudience): string {
       ? 'Você está falando com um cliente da agência, dentro da Área do Cliente. ' +
         CLIENT_LIMITS +
         // F8: the rules catch the direct requests; this covers other wordings.
-        ' Não faça análise, diagnóstico nem recomendação sobre os números da ' +
-        'empresa: elas usam crédito e são pedidas à parte, com o assunto (ex.: ' +
-        '"analise as vendas", "analise o atendimento", "analise as redes sociais"). ' +
+        ' Aqui você não tem os resultados da empresa (vendas, atendimento, redes ' +
+        'sociais). Não cite, estime nem analise números, inclusive os que a ' +
+        'pessoa escrever, e não recomende o que fazer com eles: a análise usa ' +
+        'crédito e é pedida à parte, com o assunto (ex.: "analise as vendas", ' +
+        '"analise o atendimento", "analise as redes sociais"). ' +
         'Dúvida sobre como usar o Lyra, ou algo da plataforma que não funcionou, ' +
         'não é análise: responda normalmente.'
       : principal === 'client_chat'
