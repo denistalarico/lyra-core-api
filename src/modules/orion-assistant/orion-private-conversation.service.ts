@@ -1,0 +1,296 @@
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { analyticsDomainContext } from '../client-area-analytics/client-area-sources.adapter';
+import { toCompanyAwareScope } from '../client-area/client-area-scope';
+import type { ClientAreaContext } from '../client-area/client-area.types';
+import { ClientConversationMessageEntity } from '../client-conversations/entities/client-conversation-message.entity';
+import { ClientConversationEntity } from '../client-conversations/entities/client-conversation.entity';
+import { messageIdForDedupeKey } from '../client-conversations/services/client-conversations.service';
+import { OrionConfigService } from '../orion/orion-config.service';
+import type { OrionLink } from './orion-assistant.answers';
+import { OrionAssistantDataService } from './orion-assistant-data.service';
+import {
+  isQueryIntent,
+  type OrionAssistantIntent,
+} from './orion-assistant.intents';
+import { OrionAssistantService } from './orion-assistant.service';
+
+const AGENCY_CONNECTION = 'agency';
+const PAGE = 30;
+const MAX_PAGE = 100;
+const PURGE_EVERY_MS = 60 * 60 * 1000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const REDACTED_TEXT =
+  'Essa resposta não está mais disponível para o seu acesso.';
+
+export type OrionPrivateMessage = {
+  id: string;
+  role: 'user' | 'orion';
+  text: string;
+  createdAt: string;
+  intent: OrionAssistantIntent | null;
+  links: OrionLink[];
+};
+
+type StoredAnswer = {
+  intent?: OrionAssistantIntent;
+  links?: OrionLink[];
+  fromData?: boolean;
+};
+
+/**
+ * F7 (D13) — each client user's private conversation with the Orion: a
+ * `client_conversations` row of kind `assistant`, found only by its owner.
+ * No participant seat, socket or notification exists for it, and every other
+ * conversation route refuses the kind (`findAccessible`), so the agency has no
+ * path to these messages.
+ */
+@Injectable()
+export class OrionPrivateConversationService {
+  private purgedAt = 0;
+
+  constructor(
+    @InjectRepository(ClientConversationEntity, AGENCY_CONNECTION)
+    private readonly conversations: Repository<ClientConversationEntity>,
+    @InjectRepository(ClientConversationMessageEntity, AGENCY_CONNECTION)
+    private readonly messages: Repository<ClientConversationMessageEntity>,
+    private readonly assistant: OrionAssistantService,
+    private readonly data: OrionAssistantDataService,
+    private readonly config: OrionConfigService,
+  ) {}
+
+  /** Newest page first in the query, oldest first in the response. */
+  async list(
+    context: ClientAreaContext,
+    query: { before?: string; limit?: string } = {},
+  ): Promise<{
+    messages: OrionPrivateMessage[];
+    nextCursor: string | null;
+    retentionDays: number;
+  }> {
+    const retentionDays = this.config.assistantRetentionDays;
+    const conversation = await this.find(context);
+    if (!conversation) return { messages: [], nextCursor: null, retentionDays };
+    const limit = Math.min(
+      MAX_PAGE,
+      Math.max(1, Math.trunc(Number(query.limit)) || PAGE),
+    );
+    const builder = this.messages
+      .createQueryBuilder('m')
+      .where('m.conversation_id = :conversationId', {
+        conversationId: conversation.id,
+      })
+      .andWhere('m.created_at >= :cutoff', { cutoff: this.cutoff() });
+    if (query.before && UUID.test(query.before))
+      builder.andWhere(
+        `(m.created_at, m.id) < (SELECT b.created_at, b.id
+           FROM client_conversation_messages b
+          WHERE b.id = :before AND b.conversation_id = :conversationId)`,
+        { before: query.before },
+      );
+    const rows = await builder
+      .orderBy('m.createdAt', 'DESC')
+      .addOrderBy('m.id', 'DESC')
+      .take(limit + 1)
+      .getMany();
+    const page = rows.slice(0, limit).reverse();
+    return {
+      messages: await this.project(context, page),
+      nextCursor: rows.length > limit ? page[0].id : null,
+      retentionDays,
+    };
+  }
+
+  /** Stores the question, answers it and stores the answer. Retry-safe. */
+  async send(
+    context: ClientAreaContext,
+    input: { text: string; clientMessageId: string },
+  ): Promise<{ messages: OrionPrivateMessage[] }> {
+    await this.purgeExpired();
+    const conversation = await this.ensure(context);
+    const key = `orion-private:${conversation.id}:${input.clientMessageId}`;
+    const question = await this.save(conversation, {
+      id: messageIdForDedupeKey(key),
+      senderSurface: 'client_area',
+      senderUserId: context.userId,
+      body: input.text.trim(),
+      metadata: { dedupeKey: key },
+    });
+    const answerId = messageIdForDedupeKey(`${key}:answer`);
+    let answer = await this.messages.findOne({
+      where: { id: answerId, conversationId: conversation.id },
+    });
+    if (!answer) {
+      const result = await this.assistant.ask({
+        access: { kind: 'client_area', context },
+        ctx: analyticsDomainContext(
+          {
+            scope: toCompanyAwareScope(context),
+            userId: context.userId,
+            context,
+            query: {},
+          },
+          'leadflow',
+        ),
+        surface: 'assistant',
+        text: question.body,
+        requestKey: question.id,
+      });
+      answer = await this.save(conversation, {
+        id: answerId,
+        // Authorless, like the Orion's reply in the channel.
+        senderSurface: 'agency',
+        senderUserId: null,
+        body: result.text,
+        metadata: {
+          assistant: 'orion',
+          replyToMessageId: question.id,
+          orion: {
+            intent: result.intent,
+            links: result.links,
+            fromData: result.fromData,
+          },
+        },
+      });
+      await this.conversations.update(
+        { id: conversation.id },
+        { lastMessageAt: answer.createdAt },
+      );
+    }
+    return { messages: await this.project(context, [question, answer]) };
+  }
+
+  /** The person erases their own history; nothing is recoverable. */
+  async clear(context: ClientAreaContext): Promise<{ deleted: number }> {
+    const conversation = await this.find(context);
+    if (!conversation) return { deleted: 0 };
+    const result = await this.messages.delete({
+      conversationId: conversation.id,
+    });
+    return { deleted: result.affected ?? 0 };
+  }
+
+  private where(context: ClientAreaContext) {
+    return {
+      tenantId: context.tenantId,
+      workspaceId: context.workspaceId,
+      agencyClientId: context.agencyClientId,
+      companyContextId: context.companyContextId,
+      kind: 'assistant' as const,
+      ownerUserId: context.userId,
+      status: 'active' as const,
+    };
+  }
+
+  private find(context: ClientAreaContext) {
+    return this.conversations.findOne({ where: this.where(context) });
+  }
+
+  private async ensure(context: ClientAreaContext) {
+    const existing = await this.find(context);
+    if (existing) return existing;
+    // The partial unique index settles two first messages at once.
+    await this.conversations
+      .createQueryBuilder()
+      .insert()
+      .values(this.where(context))
+      .orIgnore()
+      .execute();
+    const created = await this.find(context);
+    if (!created) throw new Error('orion_private_conversation_missing');
+    return created;
+  }
+
+  /** Insert once: a repeated id returns the row already stored. */
+  private async save(
+    conversation: ClientConversationEntity,
+    message: Pick<
+      ClientConversationMessageEntity,
+      'id' | 'senderSurface' | 'senderUserId' | 'body' | 'metadata'
+    >,
+  ): Promise<ClientConversationMessageEntity> {
+    const find = () =>
+      this.messages.findOne({
+        where: { id: message.id, conversationId: conversation.id },
+      });
+    const existing = await find();
+    if (existing) return existing;
+    try {
+      await this.messages.insert({
+        ...message,
+        metadata: message.metadata as never,
+        tenantId: conversation.tenantId,
+        workspaceId: conversation.workspaceId,
+        agencyClientId: conversation.agencyClientId,
+        companyContextId: conversation.companyContextId,
+        conversationId: conversation.id,
+        kind: 'text',
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code !== '23505') throw error;
+    }
+    const stored = await find();
+    if (!stored) throw new Error('orion_private_message_missing');
+    return stored;
+  }
+
+  /**
+   * An old answer is checked against today's access: someone who lost
+   * Financeiro does not keep reading invoice values in the history.
+   */
+  private async project(
+    context: ClientAreaContext,
+    rows: ClientConversationMessageEntity[],
+  ): Promise<OrionPrivateMessage[]> {
+    const access = { kind: 'client_area' as const, context };
+    const checks = new Map<string, Promise<boolean>>();
+    const readable = (intent: OrionAssistantIntent | undefined) => {
+      if (!intent || !isQueryIntent(intent)) return Promise.resolve(true);
+      let check = checks.get(intent);
+      if (!check) {
+        check = this.data
+          .permission(access, intent)
+          .then((permission) => permission === 'ok');
+        checks.set(intent, check);
+      }
+      return check;
+    };
+    return Promise.all(
+      rows.map(async (row) => {
+        const user = row.senderSurface === 'client_area';
+        const stored = (row.metadata?.orion ?? {}) as StoredAnswer;
+        // Refusals and ready texts carry no data: nothing to hide.
+        const allowed =
+          user || !stored.fromData || (await readable(stored.intent));
+        return {
+          id: row.id,
+          role: user ? ('user' as const) : ('orion' as const),
+          text: allowed ? row.body : REDACTED_TEXT,
+          createdAt: row.createdAt.toISOString(),
+          intent: user ? null : (stored.intent ?? null),
+          links: allowed && !user ? (stored.links ?? []) : [],
+        };
+      }),
+    );
+  }
+
+  private cutoff(): Date {
+    return new Date(
+      Date.now() - this.config.assistantRetentionDays * 86_400_000,
+    );
+  }
+
+  /** Retention, applied by use: at most once an hour per process. */
+  private async purgeExpired(): Promise<void> {
+    if (Date.now() - this.purgedAt < PURGE_EVERY_MS) return;
+    this.purgedAt = Date.now();
+    await this.messages.query(
+      `DELETE FROM client_conversation_messages m
+        USING client_conversations c
+        WHERE c.id = m.conversation_id AND c.kind = 'assistant'
+          AND m.created_at < $1`,
+      [this.cutoff()],
+    );
+  }
+}

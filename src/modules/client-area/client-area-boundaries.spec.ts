@@ -327,6 +327,7 @@ describe('CA7 production route boundaries and Agency preservation', () => {
        "media-assets/media-asset.controller.ts:getContent",
        "media-assets/media-asset.controller.ts:list",
        "media-assets/media-asset.controller.ts:upload",
+       "orion-assistant/orion-assistant.controller.ts:ask",
        "orion/orion.controller.ts:status",
        "orion/orion.controller.ts:turn",
        "projects/controllers/project-activities.controller.ts:complete",

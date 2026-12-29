@@ -339,6 +339,7 @@ import { BackfillLeadFlowAppointmentsAddon1807400000000 } from './migrations/180
 import { AddClientAreaResponsibilities1807500000000 } from './migrations/1807500000000-add-client-area-responsibilities';
 import { AddClientApprovalSending1807600000000 } from './migrations/1807600000000-add-client-approval-sending';
 import { AddClientAreaAnonymizeTeam1807700000000 } from './migrations/1807700000000-add-client-area-anonymize-team';
+import { AddOrionAssistantConversations1807800000000 } from './migrations/1807800000000-add-orion-assistant-conversations';
 import { CreateSocialTrendSnapshots1803600000000 } from './migrations/1803600000000-create-social-trend-snapshots';
 import { AddSocialApprovalCardCustomization1803300000000 } from './migrations/1803300000000-add-social-approval-card-customization';
 import { CreateSocialAnalyticsDashboards1794600000000 } from './migrations/1794600000000-create-social-analytics-dashboards';
@@ -708,5 +709,6 @@ export const AgencyDataSource = new DataSource({
     AddClientAreaResponsibilities1807500000000,
     AddClientApprovalSending1807600000000,
     AddClientAreaAnonymizeTeam1807700000000,
+    AddOrionAssistantConversations1807800000000,
   ],
 });

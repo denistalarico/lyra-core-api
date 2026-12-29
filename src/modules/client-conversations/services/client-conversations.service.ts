@@ -640,6 +640,10 @@ export class ClientConversationsService {
 
     if (!conversation) throw conversationNotFound();
 
+    // F7 — every surface resolves a conversation here, and none of them may
+    // reach someone's private conversation with the Orion, agency included.
+    if (conversation.kind !== 'default') throw conversationNotFound();
+
     const decision = evaluateConversationAccess(scope, conversation, options);
     if (!decision.allowed) {
       if (decision.reason === 'archived') {
@@ -2251,7 +2255,7 @@ const RESERVED_METADATA_KEYS: ReadonlySet<string> = new Set([
   'pinnedBySeatId',
 ]);
 
-function messageIdForDedupeKey(dedupeKey: string): string {
+export function messageIdForDedupeKey(dedupeKey: string): string {
   const hex = createHash('md5').update(dedupeKey).digest('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }

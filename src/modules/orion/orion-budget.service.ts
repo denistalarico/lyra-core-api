@@ -110,14 +110,37 @@ export class OrionBudgetService {
             AND created_at > now() - interval '1 hour'`,
         [scope.tenantId, scope.userId],
       );
+      // F7 — the hidden daily ceiling of the client side, per person and
+      // per company; the agency keeps only the hourly one.
+      const [day]: Array<{ user_turns: number; company_turns: number }> =
+        scope.principal === 'client_area'
+          ? await manager.query(
+              `SELECT count(*) FILTER (WHERE user_id = $2)::int AS user_turns,
+                      count(*) FILTER (WHERE company_context_id = $3)::int AS company_turns
+                 FROM orion_turns
+                WHERE tenant_id = $1 AND principal = 'client_area'
+                  AND (company_context_id = $3 OR user_id = $2)
+                  AND created_at >= (date_trunc('day', now() AT TIME ZONE $4) AT TIME ZONE $4)`,
+              [
+                scope.tenantId,
+                scope.userId,
+                scope.companyContextId,
+                this.config.timeZone,
+              ],
+            )
+          : [];
       assertOrionLimits(
         {
           monthSpendUsd: Number(spend?.spent ?? 0),
           userTurnsLastHour: Number(hour?.turns ?? 0),
+          userTurnsToday: Number(day?.user_turns ?? 0),
+          companyTurnsToday: Number(day?.company_turns ?? 0),
         },
         {
           monthlyBudgetUsd: this.config.tenantMonthlyBudgetUsd,
           userHourlyLimit: this.config.userHourlyLimit,
+          userDailyLimit: this.config.userDailyLimit,
+          companyDailyLimit: this.config.companyDailyLimit,
           reserveUsd: reservedCostUsd,
         },
       );
@@ -172,7 +195,7 @@ export class OrionBudgetService {
   ): Promise<number> {
     const live = reservation.provider !== 'mock';
     const priced = live
-      ? estimateOrionCost(outcome.usage, this.config.prices())
+      ? estimateOrionCost(outcome.usage, this.config.prices(reservation.model))
       : 0;
     const estimated = priced ?? reservation.reservedCostUsd;
     await this.settle(reservation, 'succeeded', estimated, outcome, null);
@@ -189,7 +212,7 @@ export class OrionBudgetService {
     // and returned no usage keeps its reservation as the estimate.
     const paid = live && outcome.attempts > 0;
     const priced = paid
-      ? estimateOrionCost(outcome.usage, this.config.prices())
+      ? estimateOrionCost(outcome.usage, this.config.prices(reservation.model))
       : null;
     const estimated = paid ? (priced ?? reservation.reservedCostUsd) : 0;
     await this.settle(
@@ -271,7 +294,10 @@ export class OrionBudgetService {
             metrics: Object.keys(metrics).length ? metrics : null,
           },
           unitPrice: null,
-          pricingVersion: priced === null ? null : this.config.pricingVersion(),
+          pricingVersion:
+            priced === null
+              ? null
+              : this.config.pricingVersion(reservation.model),
           cost:
             priced === null
               ? {
@@ -308,13 +334,25 @@ export class OrionBudgetService {
 }
 
 export function assertOrionLimits(
-  snapshot: { monthSpendUsd: number; userTurnsLastHour: number },
+  snapshot: {
+    monthSpendUsd: number;
+    userTurnsLastHour: number;
+    userTurnsToday?: number;
+    companyTurnsToday?: number;
+  },
   limits: {
     monthlyBudgetUsd: number;
     userHourlyLimit: number;
+    userDailyLimit?: number;
+    companyDailyLimit?: number;
     reserveUsd: number;
   },
 ): void {
+  if (
+    (snapshot.userTurnsToday ?? 0) >= (limits.userDailyLimit ?? Infinity) ||
+    (snapshot.companyTurnsToday ?? 0) >= (limits.companyDailyLimit ?? Infinity)
+  )
+    throw new OrionLimitError('orion_daily_limit');
   if (snapshot.userTurnsLastHour >= limits.userHourlyLimit)
     throw new OrionLimitError('orion_rate_limited');
   if (

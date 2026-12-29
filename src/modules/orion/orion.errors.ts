@@ -20,6 +20,7 @@ export class OrionProviderError extends Error {
 export type OrionLimitCode =
   | 'orion_budget_exhausted'
   | 'orion_rate_limited'
+  | 'orion_daily_limit'
   | 'orion_turn_in_progress'
   | 'orion_turn_replayed';
 

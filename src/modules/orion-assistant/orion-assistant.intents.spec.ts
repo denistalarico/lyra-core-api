@@ -1,0 +1,71 @@
+import {
+  interpretQuestion,
+  parseClassification,
+  type OrionAssistantIntent,
+} from './orion-assistant.intents';
+
+describe('interpretQuestion (layer 1, no AI)', () => {
+  it.each<[string, OrionAssistantIntent]>([
+    ['oi', 'greeting'],
+    ['Bom dia, Orion!', 'greeting'],
+    ['o que você sabe fazer?', 'help'],
+    ['quanto eu devo?', 'invoices'],
+    ['Quando vence a fatura?', 'invoices'],
+    ['me manda o pix', 'invoices'],
+    ['como pagar o boleto', 'invoices'],
+    ['qual o prazo da fatura', 'invoices'],
+    ['quando vence o contrato?', 'contract'],
+    ['o que tenho para aprovar?', 'approvals'],
+    ['aprovações pendentes', 'approvals'],
+    ['meus prazos', 'tasks'],
+    ['tem tarefa atrasada?', 'tasks'],
+    ['conversas de hoje', 'conversations'],
+    ['quantas mensagens chegaram ontem', 'conversations'],
+    ['qual o tempo de resposta hoje?', 'response_time'],
+    ['quantas transferências para humano?', 'handoffs'],
+    ['como está o funil?', 'opportunities'],
+    ['leads do instagram esta semana', 'opportunities'],
+    ['meus compromissos', 'appointments'],
+    ['como está a agenda de hoje', 'appointments'],
+    ['você está ativo?', 'agent_status'],
+    ['quantos seguidores ganhei', 'social'],
+    ['como estão as redes sociais', 'social'],
+    ['por que as vendas caíram?', 'analysis'],
+    ['@Orion, pausa o agente até amanhã', 'action'],
+    ['cria uma tarefa para o João', 'action'],
+    ['pode cancelar o compromisso das 15h?', 'action'],
+    ['paga a fatura', 'action'],
+    ['xyz blá', 'unknown'],
+  ])('%s → %s', (text, intent) => {
+    expect(interpretQuestion(text).intent).toBe(intent);
+  });
+
+  it('reads the period, today by default', () => {
+    expect(interpretQuestion('conversas').period).toBe('today');
+    expect(interpretQuestion('conversas de ontem').period).toBe('yesterday');
+    expect(interpretQuestion('vendas da semana').period).toBe('last_7_days');
+    expect(interpretQuestion('vendas do mês passado').period).toBe(
+      'last_month',
+    );
+    expect(interpretQuestion('vendas este mês').period).toBe('this_month');
+  });
+});
+
+describe('parseClassification (layer 2)', () => {
+  it('keeps only the two enums', () => {
+    expect(
+      parseClassification(
+        '{"intent":"invoices","period":"this_month","userId":"x","allow":true}',
+      ),
+    ).toEqual({ intent: 'invoices', period: 'this_month' });
+    for (const content of [
+      'fatura',
+      '{"intent":"drop_tables","period":"forever"}',
+      'null',
+    ])
+      expect(parseClassification(content)).toEqual({
+        intent: 'unknown',
+        period: 'today',
+      });
+  });
+});

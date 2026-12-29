@@ -1,9 +1,6 @@
 import { Module, type OnModuleInit } from '@nestjs/common';
-import { TypeOrmModule } from '@nestjs/typeorm';
-import { ClientAreaModule } from '../client-area/client-area.module';
-import { AgencyClient } from '../clients/entities/agency-client.entity';
+import { OrionAssistantModule } from '../orion-assistant/orion-assistant.module';
 import { OrionModule } from '../orion/orion.module';
-import { PermissionsModule } from '../permissions';
 import { ClientConversationAssistantRegistry } from './client-conversation-assistant.port';
 import { ClientConversationsModule } from './client-conversations.module';
 import { ClientConversationOrionMentionService } from './services/client-conversation-orion-mention.service';
@@ -18,18 +15,11 @@ import { ClientConversationOrionMentionService } from './services/client-convers
  *
  *   ClientConversationsModule  conversations service, scope re-proof, gateways
  *                              and the registry
- *   OrionModule                `OrionService`, `OrionConfigService`
- *   ClientAreaModule           `ClientAreaManagementService` (company modules)
- *   PermissionsModule          `PlatformPermissionService` (Agency key)
+ *   OrionAssistantModule       the ready answers (F7)
+ *   OrionModule                `OrionConfigService`
  */
 @Module({
-  imports: [
-    TypeOrmModule.forFeature([AgencyClient], 'agency'),
-    ClientConversationsModule,
-    OrionModule,
-    ClientAreaModule,
-    PermissionsModule,
-  ],
+  imports: [ClientConversationsModule, OrionAssistantModule, OrionModule],
   providers: [ClientConversationOrionMentionService],
 })
 export class ClientConversationOrionModule implements OnModuleInit {

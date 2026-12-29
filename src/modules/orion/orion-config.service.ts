@@ -52,6 +52,33 @@ export class OrionConfigService implements OnModuleInit {
 
   readonly model = process.env.ORION_MODEL?.trim() || 'gpt-6.2-sol';
 
+  /** F7 (layer 2) — names the intent and period of a question, nothing else. */
+  readonly classifierModel =
+    process.env.ORION_CLASSIFIER_MODEL?.trim() || 'gpt-6-luna';
+
+  /** F7 — hidden daily ceilings of AI turns asked from the client side. */
+  readonly userDailyLimit = boundedInteger(
+    'ORION_USER_DAILY_LIMIT',
+    30,
+    1,
+    1_000,
+  );
+
+  readonly companyDailyLimit = boundedInteger(
+    'ORION_COMPANY_DAILY_LIMIT',
+    100,
+    1,
+    10_000,
+  );
+
+  /** F7 — how long the private conversations with the Orion are kept. */
+  readonly assistantRetentionDays = boundedInteger(
+    'ORION_ASSISTANT_RETENTION_DAYS',
+    90,
+    1,
+    3_650,
+  );
+
   readonly timeoutMs = boundedInteger(
     'ORION_TIMEOUT_MS',
     30_000,
@@ -108,22 +135,32 @@ export class OrionConfigService implements OnModuleInit {
     return this.mode !== 'disabled';
   }
 
-  /** The rates used to price a turn, or null when the model is unpriced. */
-  prices(): { input: number; cached: number; output: number } | null {
-    const known = KNOWN_PRICES[this.model];
-    const input = this.inputUsdPerMillion ?? known?.input;
-    const output = this.outputUsdPerMillion ?? known?.output;
-    const cached = this.cachedInputUsdPerMillion ?? known?.cached ?? input;
+  /**
+   * The rates used to price a turn, or null when the model is unpriced. The
+   * env prices describe `ORION_MODEL` only.
+   */
+  prices(
+    model = this.model,
+  ): { input: number; cached: number; output: number } | null {
+    const known = KNOWN_PRICES[model];
+    const own = model === this.model;
+    const input = (own ? this.inputUsdPerMillion : undefined) ?? known?.input;
+    const output =
+      (own ? this.outputUsdPerMillion : undefined) ?? known?.output;
+    const cached =
+      (own ? this.cachedInputUsdPerMillion : undefined) ??
+      known?.cached ??
+      input;
     if (input === undefined || output === undefined || cached === undefined)
       return null;
     return { input, cached, output };
   }
 
   /** Versioned like the CS6 price tables: a new rate is a new version. */
-  pricingVersion(): string | null {
-    const prices = this.prices();
+  pricingVersion(model = this.model): string | null {
+    const prices = this.prices(model);
     if (!prices) return null;
-    return `orion.${this.model}.usd-mtok.${prices.input}/${prices.cached}/${prices.output}`.slice(
+    return `orion.${model}.usd-mtok.${prices.input}/${prices.cached}/${prices.output}`.slice(
       0,
       80,
     );

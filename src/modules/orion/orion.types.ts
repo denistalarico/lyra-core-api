@@ -9,7 +9,7 @@ export type OrionCard = {
   items: Array<{ title: string; summary: string | null; route: string | null }>;
 };
 
-export type OrionTurnLimit = 'monthly_budget' | 'hourly_rate';
+export type OrionTurnLimit = 'monthly_budget' | 'hourly_rate' | 'daily_limit';
 
 /**
  * OR5 — a change the Orion proposed. Nothing ran: the user confirms it with

@@ -47,8 +47,13 @@ import type {
 ])
 @Index('UQ_client_conversations_active_default', ['companyContextId', 'kind'], {
   unique: true,
-  where: `"status" = 'active'`,
+  where: `"status" = 'active' AND "kind" = 'default'`,
 })
+@Index(
+  'UQ_client_conversations_active_assistant',
+  ['companyContextId', 'ownerUserId'],
+  { unique: true, where: `"status" = 'active' AND "kind" = 'assistant'` },
+)
 export class ClientConversationEntity {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -67,6 +72,10 @@ export class ClientConversationEntity {
 
   @Column({ type: 'varchar', length: 16, default: 'default' })
   kind!: ClientConversationKind;
+
+  /** F7 — the only reader of an `assistant` conversation; null on the channel. */
+  @Column({ name: 'owner_user_id', type: 'uuid', nullable: true })
+  ownerUserId!: string | null;
 
   @Column({ type: 'varchar', length: 16, default: 'active' })
   status!: ClientConversationStatus;

@@ -29,7 +29,8 @@ export type ClientConversationStatus =
  * a second channel later is a new row, not a schema change (CCOM0 §5). The
  * uniqueness that enforces "one" is a partial index, not the primary key.
  */
-export const CLIENT_CONVERSATION_KINDS = ['default'] as const;
+/** `assistant` (F7): one client user's private conversation with the Orion. */
+export const CLIENT_CONVERSATION_KINDS = ['default', 'assistant'] as const;
 export type ClientConversationKind = (typeof CLIENT_CONVERSATION_KINDS)[number];
 
 /**

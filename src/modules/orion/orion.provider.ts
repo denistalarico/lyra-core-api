@@ -60,6 +60,12 @@ export class OrionProvider {
     return this.config.mode === 'mock' ? 'mock-orion-v1' : this.config.model;
   }
 
+  get classifierModelName(): string {
+    return this.config.mode === 'mock'
+      ? 'mock-orion-v1'
+      : this.config.classifierModel;
+  }
+
   async complete(input: {
     messages: OrionChatMessage[];
     tools: OrionToolDefinition[];
@@ -100,6 +106,45 @@ export class OrionProvider {
     return {
       content,
       toolCalls: input.allowTools ? toolCalls : [],
+      usage: providerUsage(body!),
+      attempts: response.attempts,
+    };
+  }
+
+  /**
+   * F7 (layer 2) — one JSON answer from the cheap model: no tools, no data,
+   * only the question. The caller validates every field.
+   */
+  async classify(input: {
+    system: string;
+    user: string;
+    idempotencyKey: string;
+  }): Promise<{ content: string; usage: OrionUsage; attempts: number }> {
+    if (this.config.mode === 'disabled')
+      throw new OrionProviderError('orion_provider_disabled');
+    if (this.config.mode === 'mock')
+      return { content: '{"intent":"unknown"}', usage: {}, attempts: 1 };
+
+    const response = await this.request(
+      {
+        model: this.config.classifierModel,
+        messages: [
+          { role: 'system', content: input.system },
+          { role: 'user', content: input.user },
+        ],
+        response_format: { type: 'json_object' },
+      },
+      input.idempotencyKey,
+    );
+    const body = (await response.response.json().catch(() => null)) as Record<
+      string,
+      unknown
+    > | null;
+    const content = body ? firstMessage(body)?.content : null;
+    if (typeof content !== 'string' || !content.trim())
+      throw new OrionProviderError('orion_response_invalid', response.attempts);
+    return {
+      content,
       usage: providerUsage(body!),
       attempts: response.attempts,
     };

@@ -51,6 +51,14 @@ import { OrionToolsService } from './tools/orion-tools.service';
     OrionToolsService,
     OrionService,
   ],
-  exports: [OrionService, OrionConfigService],
+  // F7: the assistant (rules and classifier) reuses the provider, the budget
+  // ledger and the tool permission check.
+  exports: [
+    OrionService,
+    OrionConfigService,
+    OrionProvider,
+    OrionBudgetService,
+    OrionToolAccessService,
+  ],
 })
 export class OrionModule {}

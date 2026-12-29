@@ -127,7 +127,9 @@ export class OrionService {
         access,
         error.code === 'orion_budget_exhausted'
           ? 'monthly_budget'
-          : 'hourly_rate',
+          : error.code === 'orion_daily_limit'
+            ? 'daily_limit'
+            : 'hourly_rate',
       );
     }
 
@@ -252,10 +254,13 @@ export class OrionService {
       .searchHelp(text, { access })
       .catch(() => ({ card: undefined }));
     const card = help.card ?? null;
-    const reason =
-      limit === 'monthly_budget'
-        ? 'As respostas com IA do Orion chegaram ao limite deste mês e voltam no próximo.'
-        : 'Você já fez muitas perguntas ao Orion na última hora; as respostas com IA voltam em instantes.';
+    const reason = {
+      monthly_budget:
+        'As respostas com IA do Orion chegaram ao limite deste mês e voltam no próximo.',
+      daily_limit: 'As respostas com IA do Orion voltam amanhã.',
+      hourly_rate:
+        'Você já fez muitas perguntas ao Orion na última hora; as respostas com IA voltam em instantes.',
+    }[limit];
     const rest = card
       ? ' Enquanto isso, os comandos da sala continuam funcionando, e separei artigos da Central de Ajuda que podem ajudar.'
       : ' Enquanto isso, os comandos da sala continuam funcionando (digite /ajuda para ver a lista).';

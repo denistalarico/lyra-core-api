@@ -80,6 +80,7 @@ import { ClientAreaModule } from './modules/client-area/client-area.module';
 import { ClientConversationApprovalsModule } from './modules/client-conversations/client-conversation-approvals.module';
 import { SocialApprovalsTeamChatModule } from './modules/social-approvals/team-chat/social-approvals-team-chat.module';
 import { ClientConversationOrionModule } from './modules/client-conversations/client-conversation-orion.module';
+import { OrionAssistantModule } from './modules/orion-assistant/orion-assistant.module';
 import { ClientConversationMeetingsModule } from './modules/client-conversations/client-conversation-meetings.module';
 import { ClientConversationsModule } from './modules/client-conversations/client-conversations.module';
 import { ClientNotificationsModule } from './modules/client-notifications/client-notifications.module';
@@ -176,6 +177,7 @@ import { ClientAreaAgencyModule } from './modules/client-area/agency/client-area
     SocialApprovalsTeamChatModule,
     // OR7 — `@Orion` in the agency↔client chat (same join pattern).
     ClientConversationOrionModule,
+    OrionAssistantModule,
     ClientConversationMeetingsModule,
     // PD4 — the self-context executive overview, projecting the canonical
     // Agency dashboard. Wired here for the same reason as AP3 above.

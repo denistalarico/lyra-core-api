@@ -7,7 +7,11 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
-export type OrionTurnSurface = 'operations_room' | 'team_chat' | 'client_chat';
+export type OrionTurnSurface =
+  | 'operations_room'
+  | 'team_chat'
+  | 'client_chat'
+  | 'assistant';
 export type OrionTurnPrincipal = 'agency' | 'client_area';
 export type OrionTurnStatus = 'reserved' | 'succeeded' | 'failed';
 

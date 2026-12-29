@@ -194,6 +194,28 @@ export class ClientAreaSourcesAdapter implements OnModuleInit {
             projectId: row.projectId,
           })),
     });
+    // F7 — the Orion's deadlines: the same list, late tasks included.
+    this.registry.register({
+      key: 'agency.tasks.deadlines',
+      modules: ['agency_projects'],
+      read: async (input) =>
+        (
+          await this.tasks.listWorkspaceTasks(
+            {
+              ...analyticsDomainContext(input, 'agency'),
+              clientArea: projectsClientArea(input.context),
+            },
+            input.scope ? { clientId: input.scope.agencyClientId } : {},
+          )
+        )
+          .filter(
+            (row) =>
+              row.dueDate &&
+              !['done', 'cancelled', 'archived'].includes(row.status),
+          )
+          .sort((a, b) => a.dueDate!.getTime() - b.dueDate!.getTime())
+          .map((row) => ({ title: row.title, dueDate: row.dueDate })),
+    });
     this.registry.register({
       key: 'agency.invoices',
       modules: ['agency_billing'],

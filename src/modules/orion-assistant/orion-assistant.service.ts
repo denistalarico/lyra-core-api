@@ -1,0 +1,357 @@
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
+import { ClientAreaBridgeRegistry } from '../../common/client-area-bridge/client-area-bridge.registry';
+import { resolveCompanyAwareScope } from '../../common/context/company-aware-scope';
+import type { RequestContext } from '../../common/context/request-context.interface';
+import { LeadFlowAgentService } from '../leadflow-agents/services/leadflow-agent.service';
+import type { OrionTurnSurface } from '../orion/entities';
+import {
+  OrionBudgetService,
+  type OrionReservation,
+  type OrionTurnScope,
+  type OrionUsage,
+} from '../orion/orion-budget.service';
+import { OrionConfigService } from '../orion/orion-config.service';
+import { OrionLimitError, OrionProviderError } from '../orion/orion.errors';
+import { OrionProvider } from '../orion/orion.provider';
+import type { OrionPeriod } from '../orion/tools/orion-period';
+import type { OrionAccess } from '../orion/tools/orion-tool-access.service';
+import {
+  ACTION_TEXT,
+  ANALYSIS_TEXT,
+  DAILY_LIMIT_TEXT,
+  deniedText,
+  examplesText,
+  greet,
+  greetingText,
+  INACTIVE_TEXT,
+  NOT_MY_AREA_TEXT,
+  PRIVATE_ONLY_TEXT,
+  UNAVAILABLE_TEXT,
+  type OrionLink,
+} from './orion-assistant.answers';
+import {
+  AGENT_INTENTS,
+  OrionAssistantDataService,
+  type OrionAgentScope,
+} from './orion-assistant-data.service';
+import {
+  interpretQuestion,
+  isQueryIntent,
+  ORION_CLASSIFIER_PROMPT,
+  ORION_CLASSIFIER_PROMPT_VERSION,
+  parseClassification,
+  type OrionAssistantIntent,
+  type OrionInterpretation,
+  type OrionQueryIntent,
+} from './orion-assistant.intents';
+
+/** Where the question was asked: the private chat, the room or the channel. */
+export type OrionAskSurface = Extract<
+  OrionTurnSurface,
+  'assistant' | 'operations_room' | 'client_chat'
+>;
+
+export type OrionAskInput = {
+  access: OrionAccess;
+  ctx: RequestContext;
+  surface: OrionAskSurface;
+  text: string;
+  /** Idempotency of the paid classification. */
+  requestKey: string;
+  /** Room only: an agent answers, limited to its channels (D24). */
+  agentId?: string;
+};
+
+export type OrionAskResult = {
+  /**
+   * False only in the room without an agent: the subject is not one of the
+   * ready answers, so the screen keeps the free turn (`POST /orion/turns`).
+   */
+  handled: boolean;
+  text: string;
+  intent: OrionAssistantIntent;
+  period: OrionPeriod;
+  layer: 'rules' | 'classifier';
+  links: OrionLink[];
+  /** The text carries data of this subject, so access to it is re-checked. */
+  fromData: boolean;
+  limit: 'daily_limit' | null;
+  responder:
+    | { type: 'orion' }
+    | { type: 'agent'; agentId: string; name: string };
+};
+
+const CHANNEL_INTENTS: readonly OrionQueryIntent[] = ['tasks', 'approvals'];
+const MAX_QUESTION = 1000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * F7 (D16) — one question to the Orion, in three steps: a rule recognizes it
+ * and a ready text answers, without AI; if not, a cheap model only names the
+ * subject and period; an analysis needs a confirmation and a credit (F8).
+ *
+ * The server decides what may be read after the subject is known, from the
+ * authenticated person alone. The model never receives data and its answer is
+ * reduced to two enums, so no wording of a question widens access.
+ */
+@Injectable()
+export class OrionAssistantService {
+  private readonly logger = new Logger(OrionAssistantService.name);
+
+  constructor(
+    private readonly data: OrionAssistantDataService,
+    private readonly config: OrionConfigService,
+    private readonly provider: OrionProvider,
+    private readonly budget: OrionBudgetService,
+    private readonly agents: LeadFlowAgentService,
+    @InjectDataSource('agency') private readonly dataSource: DataSource,
+    @Optional() private readonly clientArea?: ClientAreaBridgeRegistry,
+  ) {}
+
+  async ask(input: OrionAskInput): Promise<OrionAskResult> {
+    const text = input.text.trim().slice(0, MAX_QUESTION);
+    const agent = input.agentId
+      ? await this.agentScope(input.ctx, input.agentId)
+      : undefined;
+    const room = input.surface === 'operations_room';
+    const channel = input.surface === 'client_chat';
+
+    let understood: OrionInterpretation = interpretQuestion(text);
+    let layer: OrionAskResult['layer'] = 'rules';
+    let limited = false;
+    if (understood.intent === 'unknown' && text && this.config.available) {
+      const classified = await this.classify(input, text);
+      if (classified === 'daily_limit') limited = true;
+      else if (classified) {
+        understood = classified;
+        layer = 'classifier';
+      }
+    }
+
+    const { intent, period } = understood;
+    const reply = (
+      message: string,
+      extra: Partial<OrionAskResult> = {},
+    ): OrionAskResult => ({
+      handled: true,
+      text: message,
+      intent,
+      period,
+      layer,
+      links: [],
+      fromData: false,
+      limit: null,
+      responder: agent
+        ? { type: 'agent', agentId: agent.id, name: agent.name }
+        : { type: 'orion' },
+      ...extra,
+    });
+    // The room keeps its free turn and its proposals for what is not ready.
+    const passOn = () => reply('', { handled: false });
+
+    if (limited) return reply(DAILY_LIMIT_TEXT, { limit: 'daily_limit' });
+    if (intent === 'action' && room) return passOn();
+    if (channel && !isQueryIntent(intent)) return reply(PRIVATE_ONLY_TEXT);
+
+    const firstName = await this.firstName(input).catch(() => null);
+
+    if (intent === 'greeting') return reply(greetingText(firstName));
+    if (intent === 'action') return reply(ACTION_TEXT);
+    if (intent === 'analysis') {
+      if (room && !agent) return passOn();
+      return reply(ANALYSIS_TEXT);
+    }
+    if (intent === 'help' || !isQueryIntent(intent)) {
+      if (room && !agent) return passOn();
+      const lead = greet(
+        firstName,
+        intent === 'help'
+          ? 'eu consulto o que você já pode ver no sistema.'
+          : 'não entendi a pergunta.',
+      );
+      return reply(
+        examplesText(lead, await this.data.allowed(input.access, agent)),
+      );
+    }
+
+    if (agent && !AGENT_INTENTS.includes(intent))
+      return reply(NOT_MY_AREA_TEXT);
+    if (channel && !CHANNEL_INTENTS.includes(intent))
+      return reply(PRIVATE_ONLY_TEXT);
+
+    const permission = await this.data.permission(input.access, intent, agent);
+    if (permission === 'unsupported')
+      return room && !agent ? passOn() : reply(PRIVATE_ONLY_TEXT);
+    if (permission === 'denied')
+      return reply(deniedText(firstName, intent, input.access.kind));
+    if (permission === 'inactive') return reply(INACTIVE_TEXT);
+
+    const answer = await this.data
+      .read({
+        access: input.access,
+        ctx: input.ctx,
+        intent,
+        period,
+        firstName,
+        agent,
+        summaryOnly: channel,
+      })
+      .catch((error: unknown) => {
+        // Class name only: messages may carry data.
+        this.logger.warn(
+          `orion answer failed intent=${intent} error=${(error as Error)?.constructor?.name ?? 'unknown'}`,
+        );
+        return null;
+      });
+    if (!answer) return reply(UNAVAILABLE_TEXT);
+    return reply(answer.text, { links: answer.links, fromData: true });
+  }
+
+  /** The agent is taken from the caller's own list, never trusted by id. */
+  private async agentScope(
+    ctx: RequestContext,
+    agentId: string,
+  ): Promise<OrionAgentScope> {
+    const listed = await this.agents.list(ctx);
+    const agent = listed.items.find(
+      (item) => item.id === agentId && !item.deletedAt,
+    );
+    if (!agent)
+      throw new NotFoundException({
+        code: 'orion_agent_not_found',
+        message: 'Agente não encontrado.',
+      });
+    const channelIds = agent.channels
+      .filter((binding) => binding.status !== 'disabled')
+      .map((binding) => binding.externalRef ?? binding.config?.channelId)
+      .filter(
+        (value): value is string =>
+          typeof value === 'string' && UUID.test(value),
+      );
+    return {
+      id: agent.id,
+      name: agent.name,
+      status: agent.status,
+      channelIds: [...new Set(channelIds)],
+    };
+  }
+
+  /**
+   * Layer 2. `null` keeps the rules' answer (provider down or another limit:
+   * direct questions still work without AI).
+   */
+  private async classify(
+    input: OrionAskInput,
+    text: string,
+  ): Promise<OrionInterpretation | 'daily_limit' | null> {
+    let reservation: OrionReservation;
+    try {
+      reservation = await this.budget.reserve({
+        scope: turnScope(input),
+        idempotencyKey: `classify:${input.requestKey}`,
+        provider: this.provider.providerName,
+        model: this.provider.classifierModelName,
+        promptVersion: ORION_CLASSIFIER_PROMPT_VERSION,
+      });
+    } catch (error) {
+      if (!(error instanceof OrionLimitError)) throw error;
+      if (error.code === 'orion_turn_in_progress')
+        throw new ConflictException({
+          code: error.code,
+          message: 'Esta pergunta já foi enviada.',
+        });
+      return error.code === 'orion_daily_limit' ? 'daily_limit' : null;
+    }
+
+    const started = Date.now();
+    let usage: OrionUsage = {};
+    let attempts = 0;
+    try {
+      const completion = await this.provider.classify({
+        system: ORION_CLASSIFIER_PROMPT,
+        user: text,
+        idempotencyKey: reservation.id,
+      });
+      usage = completion.usage;
+      attempts = completion.attempts;
+      await this.budget.succeed(reservation, {
+        usage,
+        rounds: 1,
+        attempts,
+        latencyMs: Date.now() - started,
+        toolCalls: [],
+      });
+      return parseClassification(completion.content);
+    } catch (error) {
+      await this.budget.fail(reservation, {
+        errorCode:
+          error instanceof OrionProviderError
+            ? error.code
+            : 'orion_internal_error',
+        usage,
+        rounds: 1,
+        attempts:
+          error instanceof OrionProviderError ? error.attempts : attempts,
+        latencyMs: Date.now() - started,
+        toolCalls: [],
+      });
+      if (error instanceof OrionProviderError) return null;
+      throw error;
+    }
+  }
+
+  private async firstName(input: OrionAskInput): Promise<string | null> {
+    let name: string | undefined;
+    if (input.access.kind === 'client_area') {
+      const { tenantId, userId } = input.access.context;
+      const names = await this.clientArea?.resolveActorNames(tenantId, [
+        userId,
+      ]);
+      name = names?.[userId];
+    } else {
+      const rows: Array<{ display_name: string }> = await this.dataSource.query(
+        `SELECT display_name FROM user_profile WHERE tenant_id = $1 AND user_id = $2 LIMIT 1`,
+        [input.ctx.tenantId, input.ctx.userId],
+      );
+      name = rows[0]?.display_name;
+    }
+    const first = name?.trim().split(/\s+/)[0];
+    // The directory's placeholder is not somebody's name.
+    return first && first !== 'Usuário' ? first.slice(0, 40) : null;
+  }
+}
+
+/** The classification's scope, from the authenticated principal only. */
+function turnScope(input: OrionAskInput): OrionTurnScope {
+  const { access, ctx, surface } = input;
+  if (access.kind === 'client_area') {
+    const context = access.context;
+    return {
+      tenantId: context.tenantId,
+      workspaceId: context.workspaceId,
+      agencyClientId: context.agencyClientId,
+      companyContextId: context.companyContextId,
+      userId: context.userId,
+      principal: 'client_area',
+      surface,
+    };
+  }
+  const company = resolveCompanyAwareScope(ctx);
+  return {
+    tenantId: company.tenantId,
+    workspaceId: company.workspaceId,
+    agencyClientId: company.agencyClientId,
+    companyContextId: company.companyContextId,
+    userId: access.permission.userId,
+    principal: 'agency',
+    surface,
+  };
+}

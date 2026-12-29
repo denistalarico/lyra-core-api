@@ -1,14 +1,10 @@
 import { Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { getRepositoryToken } from '@nestjs/typeorm';
-import { ClientAreaModule } from '../client-area/client-area.module';
-import { ClientAreaManagementService } from '../client-area/services/client-area-management.service';
-import { AgencyClient } from '../clients/entities/agency-client.entity';
+import { OrionAssistantDataService } from '../orion-assistant/orion-assistant-data.service';
+import { OrionAssistantModule } from '../orion-assistant/orion-assistant.module';
+import { OrionAssistantService } from '../orion-assistant/orion-assistant.service';
 import { OrionConfigService } from '../orion/orion-config.service';
 import { OrionModule } from '../orion/orion.module';
-import { OrionService } from '../orion/orion.service';
-import { PermissionsModule } from '../permissions';
-import { PlatformPermissionService } from '../permissions/services/platform-permission.service';
 import {
   ClientConversationAssistantRegistry,
   type ClientConversationMention,
@@ -70,13 +66,9 @@ describe('ClientConversationOrionModule wiring', () => {
       .overrideModule(ClientConversationsModule)
       .useModule(ConversationsFixture)
       .overrideModule(OrionModule)
-      .useModule(fixture(OrionService, OrionConfigService))
-      .overrideModule(ClientAreaModule)
-      .useModule(fixture(ClientAreaManagementService))
-      .overrideModule(PermissionsModule)
-      .useModule(fixture(PlatformPermissionService))
-      .overrideProvider(getRepositoryToken(AgencyClient, 'agency'))
-      .useValue({})
+      .useModule(fixture(OrionConfigService))
+      .overrideModule(OrionAssistantModule)
+      .useModule(fixture(OrionAssistantService, OrionAssistantDataService))
       .compile();
     try {
       const mentions = mod.get(ClientConversationOrionMentionService);

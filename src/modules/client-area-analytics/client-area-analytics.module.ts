@@ -38,5 +38,7 @@ import {
     ClientAreaSourcesAdapter,
     ClientAreaOverviewService,
   ],
+  // F7: the Orion answers from the same permission-checked readers.
+  exports: [ClientAreaSourcesRegistry],
 })
 export class ClientAreaAnalyticsModule {}
