@@ -23,6 +23,7 @@ const access = {
     agencyClientId: 'c',
     companyContextId: 'co',
     userId: 'u',
+    allowAiCostActions: true,
   },
 } as unknown as OrionAccess;
 
@@ -45,6 +46,7 @@ function build(options: { available?: boolean; permission?: string } = {}) {
     reserve: jest.fn().mockResolvedValue({ id: 'turn-1' }),
     succeed: jest.fn(),
     fail: jest.fn(),
+    classificationOf: jest.fn().mockResolvedValue(null),
   };
   const agents = {
     list: jest.fn().mockResolvedValue({
@@ -108,6 +110,46 @@ describe('OrionAssistantService', () => {
     expect(deps.budget.reserve).not.toHaveBeenCalled();
   });
 
+  it('with the company’s AI costs off, only the rules answer', async () => {
+    const off = {
+      kind: 'client_area',
+      context: {
+        ...(access as Extract<OrionAccess, { kind: 'client_area' }>).context,
+        allowAiCostActions: false,
+      },
+    } as OrionAccess;
+    for (const surface of ['assistant', 'client_chat'] as const) {
+      const deps = build();
+      await deps.ask('xyz blá', { access: off, surface });
+      expect(deps.budget.reserve).not.toHaveBeenCalled();
+      expect(deps.provider.classify).not.toHaveBeenCalled();
+      await expect(
+        deps.ask('meus prazos', { access: off, surface }),
+      ).resolves.toMatchObject({ text: 'dados' });
+    }
+  });
+
+  it('a retried question reuses its classification without a new call', async () => {
+    const deps = build();
+    deps.budget.reserve.mockRejectedValue(
+      new OrionLimitError('orion_turn_replayed'),
+    );
+    deps.budget.classificationOf.mockResolvedValue({
+      intent: 'invoices',
+      period: 'last_month',
+    });
+    await expect(deps.ask('e aquilo que te falei?')).resolves.toMatchObject({
+      intent: 'invoices',
+      period: 'last_month',
+      layer: 'classifier',
+    });
+    expect(deps.budget.classificationOf).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: 't', userId: 'u' }),
+      'classify:k',
+    );
+    expect(deps.provider.classify).not.toHaveBeenCalled();
+  });
+
   it('the model only names the subject; permission is still the server’s', async () => {
     const deps = build({ permission: 'denied' });
     const classified = await deps.ask('e aquilo que te falei?');
@@ -121,7 +163,18 @@ describe('OrionAssistantService', () => {
     expect(deps.provider.classify).toHaveBeenCalledWith(
       expect.objectContaining({ user: 'e aquilo que te falei?' }),
     );
-    expect(deps.budget.succeed).toHaveBeenCalled();
+    expect(deps.budget.succeed).toHaveBeenCalledWith(
+      { id: 'turn-1' },
+      expect.objectContaining({
+        toolCalls: [
+          {
+            name: 'classify',
+            outcome: 'ok',
+            classification: { intent: 'invoices', period: 'today' },
+          },
+        ],
+      }),
+    );
   });
 
   it('at the daily limit, says to come back tomorrow without calling the model', async () => {

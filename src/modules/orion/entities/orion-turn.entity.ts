@@ -15,10 +15,14 @@ export type OrionTurnSurface =
 export type OrionTurnPrincipal = 'agency' | 'client_area';
 export type OrionTurnStatus = 'reserved' | 'succeeded' | 'failed';
 
-/** Tool name and outcome only: arguments and results never reach this row. */
+/**
+ * Tool name and outcome only: arguments and results never reach this row. The
+ * one exception is `classification` (F7), two closed enums with no user text.
+ */
 export type OrionToolCallRecord = {
   name: string;
   outcome: 'ok' | 'denied' | 'invalid' | 'error';
+  classification?: { intent: string; period: string };
 };
 
 /**

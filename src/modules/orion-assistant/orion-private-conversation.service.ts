@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { analyticsDomainContext } from '../client-area-analytics/client-area-sources.adapter';
 import { toCompanyAwareScope } from '../client-area/client-area-scope';
 import type { ClientAreaContext } from '../client-area/client-area.types';
@@ -19,7 +20,6 @@ import { OrionAssistantService } from './orion-assistant.service';
 const AGENCY_CONNECTION = 'agency';
 const PAGE = 30;
 const MAX_PAGE = 100;
-const PURGE_EVERY_MS = 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const REDACTED_TEXT =
   'Essa resposta não está mais disponível para o seu acesso.';
@@ -48,8 +48,6 @@ type StoredAnswer = {
  */
 @Injectable()
 export class OrionPrivateConversationService {
-  private purgedAt = 0;
-
   constructor(
     @InjectRepository(ClientConversationEntity, AGENCY_CONNECTION)
     private readonly conversations: Repository<ClientConversationEntity>,
@@ -102,12 +100,14 @@ export class OrionPrivateConversationService {
     };
   }
 
-  /** Stores the question, answers it and stores the answer. Retry-safe. */
+  /**
+   * Stores the question, answers it and stores the answer. Retry-safe. Returns
+   * no message when the person erased the history while the answer was coming.
+   */
   async send(
     context: ClientAreaContext,
     input: { text: string; clientMessageId: string },
   ): Promise<{ messages: OrionPrivateMessage[] }> {
-    await this.purgeExpired();
     const conversation = await this.ensure(context);
     const key = `orion-private:${conversation.id}:${input.clientMessageId}`;
     const question = await this.save(conversation, {
@@ -137,7 +137,7 @@ export class OrionPrivateConversationService {
         text: question.body,
         requestKey: question.id,
       });
-      answer = await this.save(conversation, {
+      answer = await this.saveAnswer(conversation, question.id, {
         id: answerId,
         // Authorless, like the Orion's reply in the channel.
         senderSurface: 'agency',
@@ -153,10 +153,7 @@ export class OrionPrivateConversationService {
           },
         },
       });
-      await this.conversations.update(
-        { id: conversation.id },
-        { lastMessageAt: answer.createdAt },
-      );
+      if (!answer) return { messages: [] };
     }
     return { messages: await this.project(context, [question, answer]) };
   }
@@ -165,10 +162,51 @@ export class OrionPrivateConversationService {
   async clear(context: ClientAreaContext): Promise<{ deleted: number }> {
     const conversation = await this.find(context);
     if (!conversation) return { deleted: 0 };
-    const result = await this.messages.delete({
-      conversationId: conversation.id,
-    });
+    const result = await this.locked(conversation.id, (manager) =>
+      manager.delete(ClientConversationMessageEntity, {
+        conversationId: conversation.id,
+      }),
+    );
     return { deleted: result.affected ?? 0 };
+  }
+
+  /**
+   * Erasing and writing an answer take the same row lock, so a `DELETE` either
+   * removes the answer too or leaves nothing for it to answer.
+   */
+  private locked<T>(
+    conversationId: string,
+    work: (manager: EntityManager) => Promise<T>,
+  ): Promise<T> {
+    return this.conversations.manager.transaction(async (manager) => {
+      await manager.findOne(ClientConversationEntity, {
+        where: { id: conversationId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      return work(manager);
+    });
+  }
+
+  /** Null when the question was erased in the meantime. */
+  private saveAnswer(
+    conversation: ClientConversationEntity,
+    questionId: string,
+    message: Parameters<OrionPrivateConversationService['save']>[1],
+  ): Promise<ClientConversationMessageEntity | null> {
+    return this.locked(conversation.id, async (manager) => {
+      const messages = manager.getRepository(ClientConversationMessageEntity);
+      const asked = await messages.findOne({
+        where: { id: questionId, conversationId: conversation.id },
+      });
+      if (!asked) return null;
+      const answer = await this.save(conversation, message, messages);
+      await manager.update(
+        ClientConversationEntity,
+        { id: conversation.id },
+        { lastMessageAt: answer.createdAt },
+      );
+      return answer;
+    });
   }
 
   private where(context: ClientAreaContext) {
@@ -209,15 +247,16 @@ export class OrionPrivateConversationService {
       ClientConversationMessageEntity,
       'id' | 'senderSurface' | 'senderUserId' | 'body' | 'metadata'
     >,
+    messages: Repository<ClientConversationMessageEntity> = this.messages,
   ): Promise<ClientConversationMessageEntity> {
     const find = () =>
-      this.messages.findOne({
+      messages.findOne({
         where: { id: message.id, conversationId: conversation.id },
       });
     const existing = await find();
     if (existing) return existing;
     try {
-      await this.messages.insert({
+      await messages.insert({
         ...message,
         metadata: message.metadata as never,
         tenantId: conversation.tenantId,
@@ -281,10 +320,9 @@ export class OrionPrivateConversationService {
     );
   }
 
-  /** Retention, applied by use: at most once an hour per process. */
-  private async purgeExpired(): Promise<void> {
-    if (Date.now() - this.purgedAt < PURGE_EVERY_MS) return;
-    this.purgedAt = Date.now();
+  /** Retention, hourly and independent of anybody using the conversation. */
+  @Cron('23 * * * *')
+  async purgeExpired(): Promise<void> {
     await this.messages.query(
       `DELETE FROM client_conversation_messages m
         USING client_conversations c

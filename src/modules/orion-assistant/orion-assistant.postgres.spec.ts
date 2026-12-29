@@ -24,10 +24,18 @@ import { ClientAreaModule } from '../client-area/client-area.module';
 import { ClientAreaMembershipService } from '../client-area/services/client-area-membership.service';
 import { ClientConversationOrionModule } from '../client-conversations/client-conversation-orion.module';
 import { ClientConversationsModule } from '../client-conversations/client-conversations.module';
+import { OrionBudgetService } from '../orion/orion-budget.service';
 import { PRIVATE_ONLY_TEXT } from './orion-assistant.answers';
 import { OrionAssistantDataService } from './orion-assistant-data.service';
 import { OrionAssistantModule } from './orion-assistant.module';
-import { REDACTED_TEXT } from './orion-private-conversation.service';
+import {
+  OrionAssistantService,
+  type OrionAskInput,
+} from './orion-assistant.service';
+import {
+  OrionPrivateConversationService,
+  REDACTED_TEXT,
+} from './orion-private-conversation.service';
 
 jest.mock('otplib', () => ({
   verify: jest.fn(() => Promise.resolve({ valid: false })),
@@ -379,6 +387,84 @@ run('F7 Orion private conversation (PostgreSQL, real guards)', () => {
       .expect(200);
     expect((await history('owner-a')).messages).toEqual([]);
     expect((await history('member-a')).messages).toHaveLength(others);
+  });
+
+  it('erasing wins over an answer still being written', async () => {
+    const assistant = app.get(OrionAssistantService, { strict: false });
+    const answer = assistant.ask.bind(
+      assistant,
+    ) as OrionAssistantService['ask'];
+    const bearer = `Bearer ${await token('owner-a')}`;
+    // The other tab erases the history while this question is being answered.
+    const spy = jest
+      .spyOn(assistant, 'ask')
+      .mockImplementation(async (input: OrionAskInput) => {
+        await http()
+          .delete(`${orion(A)}/messages`)
+          .set('Authorization', bearer)
+          .expect(200);
+        return answer(input);
+      });
+    try {
+      expect(await ask('owner-a', 'oi')).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await history('owner-a')).messages).toEqual([]);
+  });
+
+  it('the scheduled job removes expired messages without any new send', async () => {
+    const id = await assistantConversation(OTHER_A);
+    const count = async () =>
+      (
+        await db.query<Array<{ total: number }>>(
+          `SELECT count(*)::int AS total FROM client_conversation_messages WHERE conversation_id = $1`,
+          [id],
+        )
+      )[0].total;
+    await db.query(
+      `UPDATE client_conversation_messages SET created_at = now() - interval '91 days' WHERE conversation_id = $1`,
+      [id],
+    );
+    expect(await count()).toBeGreaterThan(0);
+    await app
+      .get(OrionPrivateConversationService, { strict: false })
+      .purgeExpired();
+    expect(await count()).toBe(0);
+  });
+
+  it('keeps the classification of a settled turn for a retried send', async () => {
+    const budget = app.get(OrionBudgetService, { strict: false });
+    const scope = {
+      tenantId: T,
+      workspaceId: W,
+      agencyClientId: clientX,
+      companyContextId: A,
+      userId: MEMBER_A,
+      principal: 'client_area' as const,
+      surface: 'assistant' as const,
+    };
+    const key = `classify:${randomUUID()}`;
+    const reservation = await budget.reserve({
+      scope,
+      idempotencyKey: key,
+      provider: 'mock',
+      model: 'mock',
+      promptVersion: 'test',
+    });
+    expect(await budget.classificationOf(scope, key)).toBeNull();
+    const classification = { intent: 'tasks', period: 'last_7_days' };
+    await budget.succeed(reservation, {
+      usage: {},
+      rounds: 1,
+      attempts: 1,
+      latencyMs: 1,
+      toolCalls: [{ name: 'classify', outcome: 'ok', classification }],
+    });
+    expect(await budget.classificationOf(scope, key)).toEqual(classification);
+    expect(
+      await budget.classificationOf({ ...scope, userId: OTHER_A }, key),
+    ).toBeNull();
   });
 
   it('refuses a blank message', async () => {

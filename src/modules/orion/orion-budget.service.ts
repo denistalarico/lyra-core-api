@@ -177,6 +177,23 @@ export class OrionBudgetService {
     });
   }
 
+  /** What a settled classification understood, or null if it did not succeed. */
+  async classificationOf(
+    scope: Pick<OrionTurnScope, 'tenantId' | 'userId'>,
+    idempotencyKey: string,
+  ): Promise<OrionToolCallRecord['classification'] | null> {
+    const rows: Array<{
+      classification: OrionToolCallRecord['classification'] | null;
+    }> = await this.dataSource.query(
+      `SELECT tool_calls->0->'classification' AS classification FROM orion_turns
+        WHERE tenant_id = $1 AND user_id = $2 AND idempotency_key = $3
+          AND status = 'succeeded'
+        LIMIT 1`,
+      [scope.tenantId, scope.userId, idempotencyKey],
+    );
+    return rows[0]?.classification ?? null;
+  }
+
   /** Whether the next turn would still fit under the tenant's monthly ceiling. */
   async monthlyBudgetAvailable(tenantId: string): Promise<boolean> {
     const [spend]: Array<{ spent: string }> = await this.dataSource.query(

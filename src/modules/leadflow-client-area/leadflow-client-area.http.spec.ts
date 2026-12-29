@@ -60,6 +60,7 @@ import { LeadFlowAnalyticsController } from '../leadflow-analytics/leadflow-anal
 import { LeadFlowAnalyticsDashboardsController } from '../leadflow-analytics/dashboards/leadflow-analytics-dashboards.controller';
 import { LeadFlowAnalyticsReportsController } from '../leadflow-analytics/leadflow-analytics-reports.controller';
 import { OrionController } from '../orion/orion.controller';
+import { OrionAssistantController } from '../orion-assistant/orion-assistant.controller';
 import { LeadFlowClientAreaScopeService } from './leadflow-client-area-scope.service';
 import { LeadFlowClientAreaInterceptor } from './leadflow-client-area.interceptor';
 import {
@@ -123,6 +124,7 @@ const controllers = [
   LeadFlowAnalyticsDashboardsController,
   LeadFlowAnalyticsReportsController,
   OrionController,
+  OrionAssistantController,
 ];
 describe('CA11 actual product controllers through the real HTTP bridge', () => {
   let app: INestApplication, jwt: JwtService, level: ClientAreaAccessLevel;
@@ -443,7 +445,8 @@ describe('CA11 actual product controllers through the real HTTP bridge', () => {
       return;
     }
     const input = calls[0]?.[0] as { ctx?: unknown };
-    const ctx = (route.kind === 'outbound' ? input.ctx : input) as {
+    const wrapped = route.kind === 'outbound' || route.path === '/orion/ask';
+    const ctx = (wrapped ? input.ctx : input) as {
       userId: string;
       managedContext: { companyContextId: string };
     };
@@ -632,6 +635,32 @@ describe('CA11 actual product controllers through the real HTTP bridge', () => {
     expect((refused.body as { code?: string }).code).toBe(
       'client_area_cost_action_disabled',
     );
+    expect(calls).toHaveLength(0);
+  });
+  it('F7: the ready answers reach the controller, scope-free and company-proved', async () => {
+    const ask = LEADFLOW_CLIENT_AREA_ROUTES.find(
+      (item) => item.path === '/orion/ask',
+    )!;
+    accountRole = 'client_member';
+    level = 'viewer';
+    await call(ask, company, own, { text: 'oi' }).expect(403);
+    level = 'operator';
+    await call(ask, company, own, { text: 'oi' }).expect(200);
+    await call(ask, company, own, {
+      text: 'oi',
+      agentId: own,
+      clientTurnId: own,
+    }).expect(200);
+    expect(calls).toHaveLength(2);
+    calls.length = 0;
+    for (const extra of [
+      { agentId: foreign },
+      { companyContextId: company },
+      { surface: 'operations_room' },
+    ])
+      await call(ask, company, own, { text: 'oi', ...extra }).expect(404);
+    allowAiCostActions = false;
+    await call(ask, company, own, { text: 'oi' }).expect(403);
     expect(calls).toHaveLength(0);
   });
   it('denies viewer writes, operator items owned by others, and routes without exposure', async () => {

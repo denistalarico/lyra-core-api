@@ -258,10 +258,11 @@ for (const action of ['confirm', 'cancel'])
 // OR3: the room chat KPIs, company-scoped by the analytics services.
 for (const path of ['commercial-journey', 'operational-overview'])
   add('leadflow_agents', 'analytics', 'GET', `/leadflow/analytics/${path}`);
-// OR4: the Orion in the room. Status follows the Agents level; a turn is an
-// AI-cost action (operator/manager, company AI switch on).
+// OR4: the Orion in the room. Status follows the Agents level; a turn and the
+// F7 ready answers are AI-cost actions (operator/manager, company AI switch on).
 add('leadflow_agents', 'orion', 'GET', '/orion/status');
 add('leadflow_agents', 'orion', 'POST', '/orion/turns');
+add('leadflow_agents', 'orion', 'POST', '/orion/ask');
 // CA-AN1: the Analytics module (D-AN-13). PDF preview/export is a read;
 // dashboard writes and public report links go to every level but Viewer
 // (AR-1/AR-2, D-AR-11), and the services keep each Client Area user to their

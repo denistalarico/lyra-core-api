@@ -127,7 +127,16 @@ export class OrionAssistantService {
     let understood: OrionInterpretation = interpretQuestion(text);
     let layer: OrionAskResult['layer'] = 'rules';
     let limited = false;
-    if (understood.intent === 'unknown' && text && this.config.available) {
+    // The company's AI cost switch covers the classifier; rules keep answering.
+    const mayClassify =
+      input.access.kind !== 'client_area' ||
+      input.access.context.allowAiCostActions === true;
+    if (
+      understood.intent === 'unknown' &&
+      text &&
+      mayClassify &&
+      this.config.available
+    ) {
       const classified = await this.classify(input, text);
       if (classified === 'daily_limit') limited = true;
       else if (classified) {
@@ -252,11 +261,13 @@ export class OrionAssistantService {
     input: OrionAskInput,
     text: string,
   ): Promise<OrionInterpretation | 'daily_limit' | null> {
+    const scope = turnScope(input);
+    const idempotencyKey = `classify:${input.requestKey}`;
     let reservation: OrionReservation;
     try {
       reservation = await this.budget.reserve({
-        scope: turnScope(input),
-        idempotencyKey: `classify:${input.requestKey}`,
+        scope,
+        idempotencyKey,
         provider: this.provider.providerName,
         model: this.provider.classifierModelName,
         promptVersion: ORION_CLASSIFIER_PROMPT_VERSION,
@@ -268,6 +279,15 @@ export class OrionAssistantService {
           code: error.code,
           message: 'Esta pergunta já foi enviada.',
         });
+      // A retry of a send that failed after the model answered: same result,
+      // no second charge.
+      if (error.code === 'orion_turn_replayed') {
+        const stored = await this.budget.classificationOf(
+          scope,
+          idempotencyKey,
+        );
+        return stored ? parseClassification(JSON.stringify(stored)) : null;
+      }
       return error.code === 'orion_daily_limit' ? 'daily_limit' : null;
     }
 
@@ -282,14 +302,16 @@ export class OrionAssistantService {
       });
       usage = completion.usage;
       attempts = completion.attempts;
+      const classification = parseClassification(completion.content);
       await this.budget.succeed(reservation, {
         usage,
         rounds: 1,
         attempts,
         latencyMs: Date.now() - started,
-        toolCalls: [],
+        // The two enums only, so a retried send can reuse them.
+        toolCalls: [{ name: 'classify', outcome: 'ok', classification }],
       });
-      return parseClassification(completion.content);
+      return classification;
     } catch (error) {
       await this.budget.fail(reservation, {
         errorCode:
