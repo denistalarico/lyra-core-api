@@ -89,6 +89,7 @@ export class SocialPublicationService {
         ...(query.contentItemId ? { contentItemId: query.contentItemId } : {}),
         ...(query.status ? { status: query.status } : {}),
       },
+      relations: { destination: true, asset: true },
       order: { scheduledAt: 'DESC', createdAt: 'DESC' },
     });
 

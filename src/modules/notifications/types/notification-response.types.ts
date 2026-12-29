@@ -10,6 +10,8 @@ import {
 export type NotificationListItem = {
   id: string;
   recipientId: string;
+  groupKey?: string;
+  groupKind?: string;
 
   productKey: NotificationProductKey;
   moduleKey: string;

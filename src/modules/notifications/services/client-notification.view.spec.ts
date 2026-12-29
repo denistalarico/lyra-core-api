@@ -85,6 +85,8 @@ describe('client notification projection', () => {
     expect(item).toEqual({
       id: 'notification-1',
       recipientId: 'recipient-1',
+      groupKey: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+      groupKind: 'approvalPending',
       title: 'Uma aprovação aguarda você',
       body: 'Post de lançamento (r2) foi enviado para a sua aprovação.',
       category: NotificationCategory.APPROVAL,
@@ -99,6 +101,59 @@ describe('client notification projection', () => {
       isSeen: false,
       isRead: false,
     });
+  });
+
+  it('uses the same opaque key for different targets only in the same company, event and local day', () => {
+    const first = makeRecipient();
+    first.notification.occurredAt = new Date('2026-12-29T02:58:00Z');
+    const second = makeRecipient();
+    second.notification.id = 'another-notification';
+    second.notification.occurredAt = new Date('2026-12-29T02:59:59Z');
+    const project = (recipient: NotificationRecipientEntity) =>
+      toClientNotificationItem(recipient, companyContextIdOf(recipient.notification) ?? 'unknown');
+
+    expect(project(first).groupKey).toBe(project(second).groupKey);
+    expect(project(first).groupKey).toBe(mapNotificationRecipientToListItem(first).groupKey);
+
+    second.notification.occurredAt = new Date('2026-12-29T03:00:00Z');
+    expect(project(first).groupKey).not.toBe(project(second).groupKey);
+
+    second.notification.occurredAt = first.notification.occurredAt;
+    second.notification.metadata.companyContextId = 'company-b';
+    expect(project(first).groupKey).not.toBe(project(second).groupKey);
+
+    second.notification.metadata.companyContextId = 'company-a';
+    second.notification.eventType = 'social.approval.reminder';
+    expect(project(first).groupKey).not.toBe(project(second).groupKey);
+  });
+
+  it('does not publish group keys for conversations, mentions, security or critical notices', () => {
+    const recipient = makeRecipient();
+    for (const [event, category] of [
+      ['client_conversation.message.created', NotificationCategory.MESSAGE],
+      ['activity.user_mentioned', NotificationCategory.MENTION],
+      ['security.account_changed', NotificationCategory.SECURITY],
+      ['social.approval.agency_reply', NotificationCategory.COMMENT],
+    ] as const) {
+      recipient.notification.eventType = event;
+      recipient.notification.category = category;
+      expect(toClientNotificationItem(recipient, 'company-a').groupKey).toBeUndefined();
+    }
+    recipient.notification.eventType = 'social.approval.awaiting_client';
+    recipient.notification.category = NotificationCategory.APPROVAL;
+    recipient.notification.priority = NotificationPriority.CRITICAL;
+    expect(toClientNotificationItem(recipient, 'company-a').groupKey).toBeUndefined();
+  });
+
+  it('uses generic presentation for other scoped events without disclosing the event key', () => {
+    const recipient = makeRecipient();
+    recipient.notification.eventType = 'internal.workflow.status_changed';
+    recipient.notification.category = NotificationCategory.STATUS;
+    const result = toClientNotificationItem(recipient, 'company-a');
+
+    expect(result.groupKind).toBe('sameType');
+    expect(result.groupKey).toBeDefined();
+    expect(JSON.stringify(result)).not.toContain(recipient.notification.eventType);
   });
 
   it('leaks no internal identifier, actor or metadata', () => {

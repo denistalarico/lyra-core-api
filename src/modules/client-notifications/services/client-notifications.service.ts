@@ -24,6 +24,8 @@ import {
   type ClientNotificationItem,
 } from '../../notifications/services/client-notification.view';
 
+import { includeNotificationGroupMembers } from '../../notifications/services/notification-group';
+
 const AGENCY_CONNECTION = 'agency';
 
 /**
@@ -144,15 +146,15 @@ export class ClientNotificationsService {
   ): Promise<ClientNotificationListResponse> {
     const limit = Math.min(Math.max(options.limit ?? 30, 1), 50);
 
-    const qb = this.baseQuery(reader)
-      .leftJoinAndSelect('recipient.notification', 'notification')
-      .orderBy('recipient.createdAt', 'DESC')
-      .addOrderBy('recipient.id', 'DESC')
-      .take(limit + 1);
-
-    if (options.unreadOnly) {
-      qb.andWhere('recipient.readAt IS NULL');
-    }
+    const scopedQuery = () => {
+      const qb = this.baseQuery(reader)
+        .leftJoinAndSelect('recipient.notification', 'notification')
+        .orderBy('recipient.createdAt', 'DESC')
+        .addOrderBy('recipient.id', 'DESC');
+      if (options.unreadOnly) qb.andWhere('recipient.readAt IS NULL');
+      return qb;
+    };
+    const qb = scopedQuery().take(limit + 1);
 
     if (options.cursor) {
       const cursor = this.decodeCursor(options.cursor);
@@ -175,7 +177,9 @@ export class ClientNotificationsService {
     const last = page.at(-1);
 
     return {
-      items: page.flatMap((recipient) => this.project(recipient)),
+      items: (await includeNotificationGroupMembers(scopedQuery, page)).flatMap(
+        (recipient) => this.project(recipient),
+      ),
       nextCursor:
         hasMore && last
           ? this.encodeCursor({

@@ -14,11 +14,18 @@ export function toSocialPublicationView(
    */
   channelCondition?: SocialPublicationChannelCondition | null,
 ) {
+  const assetType = publication.asset?.assetType;
+  const metaChannel = assetType === 'instagram_professional'
+    ? 'instagram'
+    : assetType === 'facebook_page' ? 'facebook' : null;
+  const channel = publication.destination?.channel ?? metaChannel;
+
   return {
     id: publication.id,
     contentItemId: publication.contentItemId,
     destinationId: publication.destinationId,
     provider: publication.provider,
+    ...(channel ? { channel } : {}),
     connectionId: publication.connectionId,
     assetId: publication.assetId,
     externalAssetId: publication.externalAssetId,

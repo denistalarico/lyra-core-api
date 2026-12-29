@@ -1,5 +1,6 @@
 import { NotificationRecipientEntity } from '../entities';
 import { NotificationListItem } from '../types';
+import { notificationPresentationGroup } from './notification-group';
 
 export function mapNotificationRecipientToListItem(
   recipient: NotificationRecipientEntity,
@@ -8,6 +9,7 @@ export function mapNotificationRecipientToListItem(
   const now = Date.now();
 
   return {
+    ...notificationPresentationGroup(recipient),
     id: notification.id,
     recipientId: recipient.id,
 

@@ -36,6 +36,20 @@ describe('toSocialPublicationView', () => {
     expect(view.status).toBe('published');
   });
 
+  it('projects the channel without exposing the publication destination or account', () => {
+    const publication = {
+      provider: 'meta',
+      destination: { channel: 'instagram', socialAccountId: 'account-not-in-view' },
+      asset: { assetType: 'facebook_page', username: 'asset-not-in-view' },
+    } as unknown as SocialPublicationEntity;
+    const result = toSocialPublicationView(publication);
+    expect(result.channel).toBe('instagram');
+    expect(result).not.toHaveProperty('destination');
+    expect(result).not.toHaveProperty('asset');
+
+    expect(toSocialPublicationView({ ...publication, destination: null }).channel).toBe('facebook');
+  });
+
   it('exposes mediaAssetId as a bare reference but never storagePath or media metadata', () => {
     const publication = {
       id: 'pub-1',

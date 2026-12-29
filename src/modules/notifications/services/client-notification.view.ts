@@ -1,4 +1,5 @@
 import { NotificationRecipientEntity } from '../entities';
+import { notificationPresentationGroup } from './notification-group';
 import {
   NotificationActionType,
   NotificationCategory,
@@ -34,6 +35,8 @@ import {
 export type ClientNotificationItem = {
   id: string;
   recipientId: string;
+  groupKey?: string;
+  groupKind?: string;
 
   title: string;
   body: string;
@@ -92,6 +95,7 @@ export function toClientNotificationItem(
   const actionUrl = clientActionUrl(metadata);
 
   return {
+    ...notificationPresentationGroup(recipient),
     id: notification.id,
     recipientId: recipient.id,
 

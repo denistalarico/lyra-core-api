@@ -19,6 +19,7 @@ import {
   NotificationListResponse,
   NotificationUnreadCountResponse,
 } from '../types';
+import { includeNotificationGroupMembers } from './notification-group';
 import { mapNotificationRecipientToListItem } from './notification-list-item.mapper';
 
 type NotificationsContext = {
@@ -61,13 +62,15 @@ export class NotificationsService {
 
     const limit = query.limit ?? 30;
 
-    const qb = this.createUserQuery(context)
-      .leftJoinAndSelect('recipient.notification', 'notification')
-      .orderBy('recipient.createdAt', 'DESC')
-      .addOrderBy('recipient.id', 'DESC')
-      .take(limit + 1);
-
-    this.applyListFilters(qb, query);
+    const scopedQuery = () => {
+      const qb = this.createUserQuery(context)
+        .leftJoinAndSelect('recipient.notification', 'notification')
+        .orderBy('recipient.createdAt', 'DESC')
+        .addOrderBy('recipient.id', 'DESC');
+      this.applyListFilters(qb, query);
+      return qb;
+    };
+    const qb = scopedQuery().take(limit + 1);
 
     if (query.cursor) {
       const cursor = this.decodeCursor(query.cursor);
@@ -99,8 +102,8 @@ export class NotificationsService {
     const last = pageRows.at(-1);
 
     return {
-      items: pageRows.map((recipient) =>
-        mapNotificationRecipientToListItem(recipient),
+      items: (await includeNotificationGroupMembers(scopedQuery, pageRows)).map(
+        (recipient) => mapNotificationRecipientToListItem(recipient),
       ),
       nextCursor:
         hasMore && last
