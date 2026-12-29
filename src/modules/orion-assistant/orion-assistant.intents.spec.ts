@@ -2,6 +2,8 @@ import {
   interpretQuestion,
   parseClassification,
   type OrionAssistantIntent,
+  analysisPeriodOf,
+  analysisTopicOf,
 } from './orion-assistant.intents';
 
 describe('interpretQuestion (layer 1, no AI)', () => {
@@ -67,5 +69,33 @@ describe('parseClassification (layer 2)', () => {
         intent: 'unknown',
         period: 'today',
       });
+  });
+});
+
+describe('analysis subject and period (F8)', () => {
+  it.each([
+    ['como melhorar o atendimento?', 'service'],
+    ['analise as conversas do instagram', 'service'],
+    ['por que as vendas caíram?', 'sales'],
+    ['compare a conversão do funil', 'sales'],
+    ['como aumentar seguidores?', 'social'],
+    ['o que melhorar?', null],
+  ])('%s', (text, topic) => {
+    expect(analysisTopicOf(text)).toBe(topic);
+  });
+
+  it('looks at 30 days unless the period was said', () => {
+    expect(analysisPeriodOf('analise as vendas', 'sales', 'today')).toBe(
+      'last_30_days',
+    );
+    expect(analysisPeriodOf('analise as vendas hoje', 'sales', 'today')).toBe(
+      'today',
+    );
+    expect(
+      analysisPeriodOf('analise as vendas de ontem', 'sales', 'yesterday'),
+    ).toBe('yesterday');
+    expect(analysisPeriodOf('analise o social hoje', 'social', 'today')).toBe(
+      'last_30_days',
+    );
   });
 });

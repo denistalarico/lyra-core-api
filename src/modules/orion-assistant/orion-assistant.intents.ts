@@ -130,6 +130,53 @@ export function interpretQuestion(text: string): OrionInterpretation {
   return result(subject ? subject[0] : 'unknown');
 }
 
+/** F8 — what an AI analysis can be about. */
+export type OrionAnalysisTopic = 'service' | 'sales' | 'social';
+
+/** The ready-answer subject that gives the same data, and its permission. */
+export const ANALYSIS_TOPIC_INTENT: Record<
+  OrionAnalysisTopic,
+  OrionQueryIntent
+> = {
+  service: 'conversations',
+  sales: 'opportunities',
+  social: 'social',
+};
+
+const TOPICS: ReadonlyArray<readonly [OrionAnalysisTopic, RegExp]> = [
+  [
+    'service',
+    /\b(atendimentos?|conversas?|respostas?|responder|mensage(m|ns)|transferencias?|handoffs?)\b/,
+  ],
+  [
+    'sales',
+    /\b(vendas?|vendemos|oportunidades?|leads?|funil|negocios?|conversao|conversoes)\b/,
+  ],
+  [
+    'social',
+    /\b(social|redes|seguidor(es)?|instagram|facebook|youtube|tiktok|linkedin|threads|visualizac(ao|oes))\b/,
+  ],
+];
+
+/** By rule only; `null` makes the Orion ask which subject. */
+export function analysisTopicOf(text: string): OrionAnalysisTopic | null {
+  const normalized = normalizeQuestion(text);
+  return TOPICS.find(([, pattern]) => pattern.test(normalized))?.[0] ?? null;
+}
+
+/** An analysis of a single day says little: "hoje" only when written. */
+export function analysisPeriodOf(
+  text: string,
+  topic: OrionAnalysisTopic,
+  period: OrionPeriod,
+): OrionPeriod {
+  // The social source has fixed windows (7 and 30 days).
+  if (topic === 'social') return 'last_30_days';
+  return period === 'today' && !/\bhoje\b/.test(normalizeQuestion(text))
+    ? 'last_30_days'
+    : period;
+}
+
 /** The classifier's JSON, reduced to the two enums; anything else is unknown. */
 export function parseClassification(content: string): OrionInterpretation {
   let value: { intent?: unknown; period?: unknown } = {};

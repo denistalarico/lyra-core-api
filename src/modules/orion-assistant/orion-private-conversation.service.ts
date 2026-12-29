@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
@@ -9,10 +9,16 @@ import { ClientConversationMessageEntity } from '../client-conversations/entitie
 import { ClientConversationEntity } from '../client-conversations/entities/client-conversation.entity';
 import { messageIdForDedupeKey } from '../client-conversations/services/client-conversations.service';
 import { OrionConfigService } from '../orion/orion-config.service';
+import {
+  OrionAnalysisService,
+  type OrionAnalysisCard,
+} from './orion-analysis.service';
 import type { OrionLink } from './orion-assistant.answers';
 import { OrionAssistantDataService } from './orion-assistant-data.service';
 import {
+  ANALYSIS_TOPIC_INTENT,
   isQueryIntent,
+  type OrionAnalysisTopic,
   type OrionAssistantIntent,
 } from './orion-assistant.intents';
 import { OrionAssistantService } from './orion-assistant.service';
@@ -31,12 +37,18 @@ export type OrionPrivateMessage = {
   createdAt: string;
   intent: OrionAssistantIntent | null;
   links: OrionLink[];
+  /** F8 — the card of a proposal, as it stands now. */
+  analysis?: OrionAnalysisCard;
 };
 
 type StoredAnswer = {
   intent?: OrionAssistantIntent;
   links?: OrionLink[];
   fromData?: boolean;
+  /** A proposal's card. */
+  analysisId?: string;
+  /** A delivered analysis: its data permission is the topic's. */
+  topic?: OrionAnalysisTopic;
 };
 
 /**
@@ -56,6 +68,7 @@ export class OrionPrivateConversationService {
     private readonly assistant: OrionAssistantService,
     private readonly data: OrionAssistantDataService,
     private readonly config: OrionConfigService,
+    private readonly analyses: OrionAnalysisService,
   ) {}
 
   /** Newest page first in the query, oldest first in the response. */
@@ -150,6 +163,7 @@ export class OrionPrivateConversationService {
             intent: result.intent,
             links: result.links,
             fromData: result.fromData,
+            analysisId: result.analysis?.id,
           },
         },
       });
@@ -158,15 +172,80 @@ export class OrionPrivateConversationService {
     return { messages: await this.project(context, [question, answer]) };
   }
 
+  /**
+   * F8 — confirms an analysis of this person and, when it was asked here,
+   * stores its answer in the private conversation. Repeating it returns the
+   * same answer without a second credit.
+   */
+  async confirmAnalysis(context: ClientAreaContext, analysisId: string) {
+    const analysis = await this.analyses.find(context, analysisId);
+    const chat = analysis.surface === 'assistant';
+    // The route has no module: each surface keeps its own.
+    if (
+      chat
+        ? !context.permissions.has('client_area.conversations.send')
+        : !context.memberAccess?.leadflow_agents?.available
+    )
+      throw new ForbiddenException({
+        code: 'client_area_permission_denied',
+        message: 'Seu acesso não permite confirmar esta análise.',
+      });
+    const conversation = chat ? await this.ensure(context) : null;
+    const messageId = messageIdForDedupeKey(`orion-analysis:${analysis.id}`);
+    const result = await this.analyses.confirm(context, analysis, {
+      transaction: (work) =>
+        conversation
+          ? this.locked(conversation.id, work)
+          : this.conversations.manager.transaction(work),
+      write: async (manager, text, links) => {
+        if (!conversation) return;
+        const stored = await this.save(
+          conversation,
+          {
+            id: messageId,
+            senderSurface: 'agency',
+            senderUserId: null,
+            body: text,
+            metadata: {
+              assistant: 'orion',
+              orion: {
+                intent: 'analysis',
+                topic: analysis.topic,
+                links,
+                fromData: true,
+              },
+            },
+          },
+          manager.getRepository(ClientConversationMessageEntity),
+        );
+        await manager.update(
+          ClientConversationEntity,
+          { id: conversation.id },
+          { lastMessageAt: stored.createdAt },
+        );
+      },
+    });
+    const message = conversation
+      ? await this.messages.findOne({
+          where: { id: messageId, conversationId: conversation.id },
+        })
+      : null;
+    return {
+      ...result,
+      messages: message ? await this.project(context, [message]) : [],
+    };
+  }
+
   /** The person erases their own history; nothing is recoverable. */
   async clear(context: ClientAreaContext): Promise<{ deleted: number }> {
     const conversation = await this.find(context);
     if (!conversation) return { deleted: 0 };
-    const result = await this.locked(conversation.id, (manager) =>
-      manager.delete(ClientConversationMessageEntity, {
+    const result = await this.locked(conversation.id, async (manager) => {
+      await this.analyses.erase(context, manager);
+      return manager.delete(ClientConversationMessageEntity, {
         conversationId: conversation.id,
-      }),
-    );
+      });
+    });
     return { deleted: result.affected ?? 0 };
   }
 
@@ -295,13 +374,21 @@ export class OrionPrivateConversationService {
       }
       return check;
     };
+    const cards = await this.analyses.cards(
+      context,
+      rows.flatMap(
+        (row) => (row.metadata?.orion as StoredAnswer)?.analysisId ?? [],
+      ),
+    );
     return Promise.all(
       rows.map(async (row) => {
         const user = row.senderSurface === 'client_area';
         const stored = (row.metadata?.orion ?? {}) as StoredAnswer;
         // Refusals and ready texts carry no data: nothing to hide.
-        const allowed =
-          user || !stored.fromData || (await readable(stored.intent));
+        const subject = stored.topic
+          ? ANALYSIS_TOPIC_INTENT[stored.topic]
+          : stored.intent;
+        const allowed = user || !stored.fromData || (await readable(subject));
         return {
           id: row.id,
           role: user ? ('user' as const) : ('orion' as const),
@@ -309,6 +396,9 @@ export class OrionPrivateConversationService {
           createdAt: row.createdAt.toISOString(),
           intent: user ? null : (stored.intent ?? null),
           links: allowed && !user ? (stored.links ?? []) : [],
+          analysis: stored.analysisId
+            ? cards.get(stored.analysisId)
+            : undefined,
         };
       }),
     );
@@ -330,5 +420,6 @@ export class OrionPrivateConversationService {
           AND m.created_at < $1`,
       [this.cutoff()],
     );
+    await this.analyses.purge(this.cutoff());
   }
 }

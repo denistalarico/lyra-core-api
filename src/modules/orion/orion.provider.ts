@@ -150,6 +150,49 @@ export class OrionProvider {
     };
   }
 
+  /**
+   * F8 — the text of one analysis. The caller sends aggregated numbers only:
+   * no tools and nothing typed by the person.
+   */
+  async analyze(input: {
+    system: string;
+    user: string;
+    idempotencyKey: string;
+  }): Promise<{ content: string; usage: OrionUsage; attempts: number }> {
+    if (this.config.mode === 'disabled')
+      throw new OrionProviderError('orion_provider_disabled');
+    if (this.config.mode === 'mock')
+      return {
+        content:
+          'Análise simulada (modo mock): o Orion ainda não está conectado a um modelo de IA.',
+        usage: {},
+        attempts: 1,
+      };
+
+    const response = await this.request(
+      {
+        model: this.config.model,
+        messages: [
+          { role: 'system', content: input.system },
+          { role: 'user', content: input.user },
+        ],
+      },
+      input.idempotencyKey,
+    );
+    const body = (await response.response.json().catch(() => null)) as Record<
+      string,
+      unknown
+    > | null;
+    const content = body ? firstMessage(body)?.content : null;
+    if (typeof content !== 'string' || !content.trim())
+      throw new OrionProviderError('orion_response_invalid', response.attempts);
+    return {
+      content: content.trim(),
+      usage: providerUsage(body!),
+      attempts: response.attempts,
+    };
+  }
+
   private async request(
     payload: Record<string, unknown>,
     idempotencyKey: string,

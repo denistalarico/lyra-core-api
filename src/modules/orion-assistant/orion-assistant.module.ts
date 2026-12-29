@@ -11,10 +11,14 @@ import { LeadFlowAgentsModule } from '../leadflow-agents/leadflow-agents.module'
 import { LeadFlowAnalyticsModule } from '../leadflow-analytics/leadflow-analytics.module';
 import { OrionModule } from '../orion/orion.module';
 import { PermissionsModule } from '../permissions';
+import { OrionAnalysisService } from './orion-analysis.service';
 import { OrionAssistantDataService } from './orion-assistant-data.service';
 import { OrionAssistantController } from './orion-assistant.controller';
 import { OrionAssistantService } from './orion-assistant.service';
-import { OrionPrivateConversationController } from './orion-private-conversation.controller';
+import {
+  OrionAnalysisController,
+  OrionPrivateConversationController,
+} from './orion-private-conversation.controller';
 import { OrionPrivateConversationService } from './orion-private-conversation.service';
 
 /**
@@ -39,8 +43,13 @@ import { OrionPrivateConversationService } from './orion-private-conversation.se
     LeadFlowAnalyticsModule,
     LeadFlowAgendaModule,
   ],
-  controllers: [OrionAssistantController, OrionPrivateConversationController],
+  controllers: [
+    OrionAssistantController,
+    OrionPrivateConversationController,
+    OrionAnalysisController,
+  ],
   providers: [
+    OrionAnalysisService,
     OrionAssistantDataService,
     OrionAssistantService,
     OrionPrivateConversationService,

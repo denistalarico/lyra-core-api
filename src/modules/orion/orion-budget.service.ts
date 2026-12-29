@@ -33,6 +33,8 @@ export type OrionReservation = {
   provider: string;
   model: string;
   promptVersion: string;
+  /** F8 — set when the turn generates an analysis, one per credit. */
+  analysisId?: string;
 };
 
 type OrionTurnOutcome = {
@@ -81,6 +83,7 @@ export class OrionBudgetService {
     provider: string;
     model: string;
     promptVersion: string;
+    analysisId?: string;
   }): Promise<OrionReservation> {
     const reservedCostUsd = this.config.turnReserveUsd;
     const { scope } = input;
@@ -173,6 +176,7 @@ export class OrionBudgetService {
         provider: input.provider,
         model: input.model,
         promptVersion: input.promptVersion,
+        analysisId: input.analysisId,
       };
     });
   }
@@ -299,9 +303,11 @@ export class OrionBudgetService {
           sourceDomain: 'orion',
           sourceType: 'orion_turn',
           sourceId: reservation.id,
-          logicalType: 'orion_turn',
-          logicalId: reservation.id,
-          operationKind: 'chat_completion',
+          logicalType: reservation.analysisId ? 'orion_analysis' : 'orion_turn',
+          logicalId: reservation.analysisId ?? reservation.id,
+          operationKind: reservation.analysisId
+            ? 'analysis'
+            : 'chat_completion',
           provider: reservation.provider,
           model: reservation.model,
           outcome,

@@ -141,5 +141,11 @@ export function examplesText(
 export const ANALYSIS_TEXT =
   'Análises com IA ainda não estão disponíveis aqui.';
 
+export const ANALYSIS_TOPIC_QUESTION =
+  'posso analisar o atendimento, as vendas ou as redes sociais. Sobre qual você quer a análise?';
+
+export const NO_CREDITS_TEXT =
+  'As análises de IA deste mês acabaram. Elas voltam no dia 1º.';
+
 export const ACTION_TEXT =
   'Isso eu ainda não faço por aqui, então não alterei nada. Você consegue fazer na tela do próprio assunto.';

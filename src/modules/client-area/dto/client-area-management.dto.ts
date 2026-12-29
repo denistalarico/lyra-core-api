@@ -8,6 +8,9 @@ import {
   ValidateIf,
   Matches,
   MaxLength,
+  IsInt,
+  Min,
+  Max,
 } from 'class-validator';
 import {
   CLIENT_AREA_ANALYTICS_PRODUCTS,
@@ -73,6 +76,12 @@ export class PatchClientAreaCompanySettingsDto {
   @ValidateIf((_object: unknown, value: unknown) => value !== undefined)
   @IsBoolean()
   allowMediaSpendActions?: boolean;
+  /** F8 (D17) — only the agency sets the monthly quota. */
+  @ValidateIf((_object: unknown, value: unknown) => value !== undefined)
+  @IsInt()
+  @Min(0)
+  @Max(10000)
+  aiAnalysesPerMonth?: number;
   @IsOptional() @IsBoolean() enabled?: boolean;
   @IsOptional() @IsBoolean() approvalsEnabled?: boolean;
   @IsOptional() @IsBoolean() conversationsEnabled?: boolean;

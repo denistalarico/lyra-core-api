@@ -2,7 +2,6 @@ import {
   ConflictException,
   Injectable,
   Logger,
-  NotFoundException,
   Optional,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -24,8 +23,13 @@ import { OrionProvider } from '../orion/orion.provider';
 import type { OrionPeriod } from '../orion/tools/orion-period';
 import type { OrionAccess } from '../orion/tools/orion-tool-access.service';
 import {
+  OrionAnalysisService,
+  type OrionAnalysisCard,
+} from './orion-analysis.service';
+import {
   ACTION_TEXT,
   ANALYSIS_TEXT,
+  ANALYSIS_TOPIC_QUESTION,
   DAILY_LIMIT_TEXT,
   deniedText,
   examplesText,
@@ -40,9 +44,12 @@ import {
 import {
   AGENT_INTENTS,
   OrionAssistantDataService,
-  type OrionAgentScope,
+  resolveAgentScope,
 } from './orion-assistant-data.service';
 import {
+  ANALYSIS_TOPIC_INTENT,
+  analysisPeriodOf,
+  analysisTopicOf,
   interpretQuestion,
   isQueryIntent,
   ORION_CLASSIFIER_PROMPT,
@@ -84,6 +91,8 @@ export type OrionAskResult = {
   /** The text carries data of this subject, so access to it is re-checked. */
   fromData: boolean;
   limit: 'daily_limit' | null;
+  /** F8 — present when an analysis waits for the confirmation of a credit. */
+  analysis?: OrionAnalysisCard;
   responder:
     | { type: 'orion' }
     | { type: 'agent'; agentId: string; name: string };
@@ -91,7 +100,6 @@ export type OrionAskResult = {
 
 const CHANNEL_INTENTS: readonly OrionQueryIntent[] = ['tasks', 'approvals'];
 const MAX_QUESTION = 1000;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * F7 (D16) — one question to the Orion, in three steps: a rule recognizes it
@@ -112,6 +120,7 @@ export class OrionAssistantService {
     private readonly provider: OrionProvider,
     private readonly budget: OrionBudgetService,
     private readonly agents: LeadFlowAgentService,
+    private readonly analyses: OrionAnalysisService,
     @InjectDataSource('agency') private readonly dataSource: DataSource,
     @Optional() private readonly clientArea?: ClientAreaBridgeRegistry,
   ) {}
@@ -119,7 +128,7 @@ export class OrionAssistantService {
   async ask(input: OrionAskInput): Promise<OrionAskResult> {
     const text = input.text.trim().slice(0, MAX_QUESTION);
     const agent = input.agentId
-      ? await this.agentScope(input.ctx, input.agentId)
+      ? await resolveAgentScope(this.agents, input.ctx, input.agentId)
       : undefined;
     const room = input.surface === 'operations_room';
     const channel = input.surface === 'client_chat';
@@ -175,8 +184,30 @@ export class OrionAssistantService {
     if (intent === 'greeting') return reply(greetingText(firstName));
     if (intent === 'action') return reply(ACTION_TEXT);
     if (intent === 'analysis') {
-      if (room && !agent) return passOn();
-      return reply(ANALYSIS_TEXT);
+      // Nothing to offer here (provider off, or the agency's own people, who
+      // have no quota): same answer as before, and the room keeps its turn.
+      const unready = () => (room && !agent ? passOn() : reply(ANALYSIS_TEXT));
+      if (input.access.kind !== 'client_area' || !this.config.available)
+        return unready();
+      const topic = analysisTopicOf(text);
+      if (!topic)
+        return room && !agent
+          ? passOn()
+          : reply(greet(firstName, ANALYSIS_TOPIC_QUESTION));
+      if (agent && !AGENT_INTENTS.includes(ANALYSIS_TOPIC_INTENT[topic]))
+        return reply(NOT_MY_AREA_TEXT);
+      const proposal = await this.analyses.propose({
+        context: input.access.context,
+        surface: room ? 'operations_room' : 'assistant',
+        requestKey: input.requestKey,
+        topic,
+        period: analysisPeriodOf(text, topic, period),
+        agent,
+        firstName,
+      });
+      return reply(proposal.text, {
+        analysis: proposal.card ?? undefined,
+      });
     }
     if (intent === 'help' || !isQueryIntent(intent)) {
       if (room && !agent) return passOn();
@@ -222,35 +253,6 @@ export class OrionAssistantService {
       });
     if (!answer) return reply(UNAVAILABLE_TEXT);
     return reply(answer.text, { links: answer.links, fromData: true });
-  }
-
-  /** The agent is taken from the caller's own list, never trusted by id. */
-  private async agentScope(
-    ctx: RequestContext,
-    agentId: string,
-  ): Promise<OrionAgentScope> {
-    const listed = await this.agents.list(ctx);
-    const agent = listed.items.find(
-      (item) => item.id === agentId && !item.deletedAt,
-    );
-    if (!agent)
-      throw new NotFoundException({
-        code: 'orion_agent_not_found',
-        message: 'Agente não encontrado.',
-      });
-    const channelIds = agent.channels
-      .filter((binding) => binding.status !== 'disabled')
-      .map((binding) => binding.externalRef ?? binding.config?.channelId)
-      .filter(
-        (value): value is string =>
-          typeof value === 'string' && UUID.test(value),
-      );
-    return {
-      id: agent.id,
-      name: agent.name,
-      status: agent.status,
-      channelIds: [...new Set(channelIds)],
-    };
   }
 
   /**

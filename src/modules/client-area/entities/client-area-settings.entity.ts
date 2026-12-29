@@ -204,6 +204,9 @@ export class ClientAreaCompanySettingsEntity {
   moduleSettings!: ClientAreaModuleSettings;
   @Column({ name: 'allow_ai_cost_actions', type: 'boolean', default: false })
   allowAiCostActions!: boolean;
+  /** F8 (D17) — AI analyses the company may consume per month; 0 = none. */
+  @Column({ name: 'ai_analyses_per_month', type: 'int', default: 0 })
+  aiAnalysesPerMonth!: number;
   @Column({
     name: 'allow_media_spend_actions',
     type: 'boolean',

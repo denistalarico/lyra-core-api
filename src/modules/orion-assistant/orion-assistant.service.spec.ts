@@ -64,12 +64,18 @@ function build(options: { available?: boolean; permission?: string } = {}) {
       ],
     }),
   };
+  const analyses = {
+    propose: jest
+      .fn()
+      .mockResolvedValue({ text: 'cartão', card: { id: 'an-1' } }),
+  };
   const service = new OrionAssistantService(
     data as never,
     { available: options.available ?? true } as never,
     provider as never,
     budget as never,
     agents as never,
+    analyses as never,
     { query: jest.fn().mockResolvedValue([]) } as never,
     {
       resolveActorNames: jest.fn().mockResolvedValue({ u: 'Ana Souza' }),
@@ -84,7 +90,7 @@ function build(options: { available?: boolean; permission?: string } = {}) {
       requestKey: 'k',
       ...extra,
     });
-  return { ask, data, provider, budget, agents };
+  return { ask, data, provider, budget, agents, analyses };
 }
 
 describe('OrionAssistantService', () => {
@@ -257,6 +263,69 @@ describe('OrionAssistantService', () => {
       }),
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(deps.data.read).not.toHaveBeenCalled();
+  });
+
+  it('an analysis becomes a card, with no model call', async () => {
+    const deps = build();
+    await expect(deps.ask('por que as vendas caíram?')).resolves.toMatchObject({
+      intent: 'analysis',
+      text: 'cartão',
+      analysis: { id: 'an-1' },
+      fromData: false,
+    });
+    expect(deps.analyses.propose).toHaveBeenCalledWith(
+      expect.objectContaining({
+        topic: 'sales',
+        period: 'last_30_days',
+        surface: 'assistant',
+        requestKey: 'k',
+      }),
+    );
+    expect(deps.provider.classify).not.toHaveBeenCalled();
+    expect(deps.budget.reserve).not.toHaveBeenCalled();
+  });
+
+  it('without a subject, asks which; the room keeps its free turn', async () => {
+    const deps = build();
+    const asked = await deps.ask('o que melhorar?');
+    expect(asked.text).toContain('Sobre qual você quer a análise?');
+    await expect(
+      deps.ask('o que melhorar?', { surface: 'operations_room' }),
+    ).resolves.toMatchObject({ handled: false });
+    expect(deps.analyses.propose).not.toHaveBeenCalled();
+  });
+
+  it('an agent does not analyze what is not its area', async () => {
+    const deps = build();
+    await expect(
+      deps.ask('analise o instagram', {
+        surface: 'operations_room',
+        agentId: AGENT,
+      }),
+    ).resolves.toMatchObject({ text: NOT_MY_AREA_TEXT });
+    await deps.ask('analise o atendimento', {
+      surface: 'operations_room',
+      agentId: AGENT,
+    });
+    expect(deps.analyses.propose).toHaveBeenCalledTimes(1);
+    expect(deps.analyses.propose).toHaveBeenCalledWith(
+      expect.objectContaining({
+        topic: 'service',
+        agent: expect.objectContaining({ channelIds: [CHANNEL] }) as unknown,
+      }),
+    );
+  });
+
+  it('the agency has no quota: no card', async () => {
+    const deps = build();
+    const agency = {
+      access: { kind: 'agency', permission: { userId: 'u' } } as never,
+      surface: 'operations_room' as const,
+    };
+    await expect(deps.ask('analise as vendas', agency)).resolves.toMatchObject({
+      handled: false,
+    });
+    expect(deps.analyses.propose).not.toHaveBeenCalled();
   });
 
   it('the channel speaks only of tasks and approvals, in summary', async () => {

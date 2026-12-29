@@ -21,10 +21,14 @@ import { describePostgresIntegration } from '../../testing/postgres-integration'
 import { AgencyAuthModule } from '../agency/agency-auth.module';
 import { JwtStrategy } from '../auth/strategies/jwt.strategy';
 import { ClientAreaModule } from '../client-area/client-area.module';
+import { ClientAreaAuthorizationService } from '../client-area/services/client-area-authorization.service';
 import { ClientAreaMembershipService } from '../client-area/services/client-area-membership.service';
 import { ClientConversationOrionModule } from '../client-conversations/client-conversation-orion.module';
 import { ClientConversationsModule } from '../client-conversations/client-conversations.module';
 import { OrionBudgetService } from '../orion/orion-budget.service';
+import { OrionConfigService } from '../orion/orion-config.service';
+import { OrionProviderError } from '../orion/orion.errors';
+import { OrionProvider } from '../orion/orion.provider';
 import { PRIVATE_ONLY_TEXT } from './orion-assistant.answers';
 import { OrionAssistantDataService } from './orion-assistant-data.service';
 import { OrionAssistantModule } from './orion-assistant.module';
@@ -565,5 +569,193 @@ run('F7 Orion private conversation (PostgreSQL, real guards)', () => {
       intent: 'conversations',
     });
     expect(conversations?.text).toContain('0 conversas');
+  });
+
+  describe('F8 analyses with credits', () => {
+    type Card = {
+      id: string;
+      status: string;
+      remaining: number;
+      canConfirm: boolean;
+    };
+    type Reply = Message & { analysis?: Card };
+    let analyze: jest.SpyInstance;
+    let aggregates: jest.SpyInstance;
+    const question = 'analise as redes sociais';
+
+    const settings = (quota: number, cost = true) =>
+      db.query(
+        `UPDATE client_area_company_settings
+            SET ai_analyses_per_month = $2, allow_ai_cost_actions = $3
+          WHERE company_context_id = $1`,
+        [A, quota, cost],
+      );
+    const propose = async (label: string) =>
+      (await ask(label, question))[1] as Reply;
+    const confirm = async (label: string, id: string, company = A) =>
+      http()
+        .post(`${orion(company)}/analyses/${id}/confirm`)
+        .set('Authorization', `Bearer ${await token(label)}`);
+    const delivered = async () =>
+      (
+        await db.query<Array<{ total: number }>>(
+          `SELECT count(*)::int AS total FROM orion_analyses
+            WHERE company_context_id = $1 AND status = 'delivered'`,
+          [A],
+        )
+      )[0].total;
+    const code = (response: { body: unknown }) =>
+      (response.body as { code?: string }).code;
+
+    beforeAll(async () => {
+      // A provider is available (mock: no network); only the call is watched.
+      Object.assign(app.get(OrionConfigService, { strict: false }), {
+        mode: 'mock',
+      });
+      analyze = jest.spyOn(
+        app.get(OrionProvider, { strict: false }),
+        'analyze',
+      );
+      aggregates = jest
+        .spyOn(data, 'aggregates')
+        .mockResolvedValue({ windows: [{ days: 7, current: { views: 10 } }] });
+      await db.query(
+        `UPDATE client_area_company_settings
+            SET module_settings = module_settings || '{"analytics":{"enabled":true}}'
+          WHERE company_context_id = $1`,
+        [A],
+      );
+      await db.query(
+        `INSERT INTO client_area_member_module_access (membership_id,module_key,level,granted_by_user_id,granted_by_surface) VALUES ($1,'analytics','operator',$2,'agency')`,
+        [memberMembership, OP],
+      );
+    });
+    afterAll(() => {
+      analyze.mockRestore();
+      aggregates.mockRestore();
+      Object.assign(app.get(OrionConfigService, { strict: false }), {
+        mode: 'disabled',
+      });
+    });
+
+    it('without quota, cost switch or permission there is no card', async () => {
+      await settings(0);
+      const none = await propose('owner-a');
+      expect(none.text).toContain('não está ativo');
+      expect(none.analysis).toBeUndefined();
+      await settings(1, false);
+      expect((await propose('owner-a')).analysis).toBeUndefined();
+      await settings(1);
+      const member = await propose('member-a');
+      expect(member.text).toContain('não permite pedir análises');
+      expect(member.analysis).toBeUndefined();
+      expect(analyze).not.toHaveBeenCalled();
+    });
+
+    it('a double click spends one credit', async () => {
+      await settings(1);
+      const card = (await propose('owner-a')).analysis!;
+      expect(card).toMatchObject({
+        status: 'proposed',
+        remaining: 1,
+        canConfirm: true,
+      });
+      // Nobody else's, and nothing before the confirmation.
+      expect((await confirm('member-a', card.id)).status).toBe(404);
+      expect((await confirm('owner-b', card.id)).status).toBe(404);
+      expect(analyze).not.toHaveBeenCalled();
+
+      const results = await Promise.all([
+        confirm('owner-a', card.id),
+        confirm('owner-a', card.id),
+      ]);
+      expect(results.map((r) => r.status)).toContain(200);
+      const again = await confirm('owner-a', card.id);
+      expect(again.status).toBe(200);
+      expect(again.body).toMatchObject({
+        analysis: { status: 'delivered', remaining: 0, canConfirm: false },
+        messages: [{ role: 'orion', intent: 'analysis' }],
+      });
+      expect(analyze).toHaveBeenCalledTimes(1);
+      expect(await delivered()).toBe(1);
+      expect((await propose('owner-a')).text).toContain('acabaram');
+    });
+
+    it('two proposals cannot share the last credit', async () => {
+      await settings(3);
+      const one = (await propose('owner-a')).analysis!;
+      const two = (await propose('owner-a')).analysis!;
+      await settings(2);
+      const results = await Promise.all([
+        confirm('owner-a', one.id),
+        confirm('owner-a', two.id),
+      ]);
+      expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(results.map(code)).toContain('orion_analysis_no_credits');
+      expect(await delivered()).toBe(2);
+    });
+
+    it('a failure or a closed switch debits nothing', async () => {
+      await settings(3);
+      const card = (await propose('owner-a')).analysis!;
+      analyze.mockClear();
+      await settings(3, false);
+      const off = await confirm('owner-a', card.id);
+      expect(off.status).toBe(403);
+      expect(code(off)).toBe('client_area_cost_action_disabled');
+      expect(analyze).not.toHaveBeenCalled();
+
+      await settings(3);
+      aggregates.mockResolvedValueOnce(null);
+      expect(code(await confirm('owner-a', card.id))).toBe(
+        'orion_analysis_no_data',
+      );
+      expect(analyze).not.toHaveBeenCalled();
+
+      analyze.mockRejectedValueOnce(
+        new OrionProviderError('orion_provider_timeout', 2),
+      );
+      const failure = await confirm('owner-a', card.id);
+      expect(failure.status).toBe(503);
+      expect(await delivered()).toBe(2);
+      expect((await confirm('owner-a', card.id)).status).toBe(200);
+      expect(await delivered()).toBe(3);
+    });
+
+    it('erasing the history removes the text and keeps the credit', async () => {
+      await settings(5);
+      const spent = (await propose('owner-a')).analysis!;
+      expect((await confirm('owner-a', spent.id)).status).toBe(200);
+      const open = (await propose('owner-a')).analysis!;
+      await http()
+        .delete(`${orion(A)}/messages`)
+        .set('Authorization', `Bearer ${await token('owner-a')}`)
+        .expect(200);
+      for (const id of [spent.id, open.id])
+        expect(code(await confirm('owner-a', id))).toBe(
+          'orion_analysis_unavailable',
+        );
+      expect(await delivered()).toBe(4);
+    });
+
+    it('the real readers accept a company with nothing to analyze', async () => {
+      aggregates.mockRestore();
+      const context = await app
+        .get(ClientAreaAuthorizationService, { strict: false })
+        .authorize({
+          identity: {
+            tenantId: T,
+            userId: OWNER_A,
+            sessionId: randomUUID(),
+          } as never,
+          companyContextId: A,
+          module: null,
+          permission: null,
+        });
+      for (const topic of ['service', 'sales', 'social'] as const)
+        await expect(
+          data.aggregates({ context, topic, period: 'last_30_days' }),
+        ).resolves.toBeNull();
+    });
   });
 });

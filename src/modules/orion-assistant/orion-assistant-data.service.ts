@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { resolveCompanyAwareScope } from '../../common/context/company-aware-scope';
@@ -44,6 +48,7 @@ import {
 } from './orion-assistant.answers';
 import {
   ORION_QUERY_INTENTS,
+  type OrionAnalysisTopic,
   type OrionQueryIntent,
 } from './orion-assistant.intents';
 
@@ -101,6 +106,37 @@ const AGENCY_TOOL: Partial<Record<OrionQueryIntent, OrionToolName>> = {
   appointments: 'agenda_for_day',
   agent_status: 'list_agents',
 };
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The agent is taken from the caller's own list, never trusted by id. */
+export async function resolveAgentScope(
+  agents: LeadFlowAgentService,
+  ctx: RequestContext,
+  agentId: string,
+): Promise<OrionAgentScope> {
+  const listed = await agents.list(ctx);
+  const agent = listed.items.find(
+    (item) => item.id === agentId && !item.deletedAt,
+  );
+  if (!agent)
+    throw new NotFoundException({
+      code: 'orion_agent_not_found',
+      message: 'Agente não encontrado.',
+    });
+  const channelIds = agent.channels
+    .filter((binding) => binding.status !== 'disabled')
+    .map((binding) => binding.externalRef ?? binding.config?.channelId)
+    .filter(
+      (value): value is string => typeof value === 'string' && UUID.test(value),
+    );
+  return {
+    id: agent.id,
+    name: agent.name,
+    status: agent.status,
+    channelIds: [...new Set(channelIds)],
+  };
+}
 
 const OPEN_INVOICES = ['issued', 'partially_paid', 'overdue'];
 const TOP = 5;
@@ -233,6 +269,90 @@ export class OrionAssistantDataService {
         );
       return null;
     }
+  }
+
+  /**
+   * F8 — everything an analysis receives: counts and averages of the period and
+   * of the one before it, with no name, title or text of anyone. `null` when
+   * there is nothing to analyze. The caller checks the permission first.
+   */
+  async aggregates(input: {
+    context: ClientAreaContext;
+    topic: OrionAnalysisTopic;
+    period: OrionPeriod;
+    agent?: OrionAgentScope;
+  }): Promise<Record<string, unknown> | null> {
+    const access = { kind: 'client_area' as const, context: input.context };
+    if (input.topic === 'social') return this.socialAggregates(access);
+    const read: OrionReadInput = {
+      access,
+      ctx: this.leadflowContext({ access } as OrionReadInput),
+      intent: 'conversations',
+      period: input.period,
+      firstName: null,
+      agent: input.agent,
+    };
+    const range = resolveOrionPeriod(input.period, this.config.timeZone);
+    const before = {
+      from: new Date(2 * range.from.getTime() - range.to.getTime()),
+      to: range.from,
+    };
+    const totals = (window: { from: Date; to: Date }) =>
+      input.topic === 'service'
+        ? this.serviceTotals(read, window)
+        : this.salesTotals(read, window);
+    const [current, previous] = await Promise.all([
+      totals(range),
+      totals(before),
+    ]);
+    const empty = (values: object) =>
+      Object.values(values).every((value) => !value);
+    if (empty(current) && empty(previous)) return null;
+    // "Em aberto" is today's stock, not something the window before had.
+    return {
+      current,
+      previous:
+        'open' in previous ? { ...previous, open: undefined } : previous,
+    };
+  }
+
+  private async socialAggregates(
+    access: OrionAccess,
+  ): Promise<Record<string, unknown> | null> {
+    type Totals = { views: number | null; followersGained: number | null };
+    let data: {
+      windows: Array<{
+        days: number;
+        current: Totals;
+        previous: Totals | null;
+      }>;
+    };
+    try {
+      data = await this.source('social.organic', access);
+    } catch (error) {
+      if (
+        error instanceof AnalyticsSourceUnavailable &&
+        error.reason === 'source_not_configured'
+      )
+        return null;
+      throw error;
+    }
+    // Field by field: nothing else of the source reaches the model.
+    const numbers = (totals: Totals | null) =>
+      totals && {
+        views: totals.views,
+        followersGained: totals.followersGained,
+      };
+    const windows = data.windows.map((window) => ({
+      days: window.days,
+      current: numbers(window.current),
+      previous: numbers(window.previous),
+    }));
+    return windows.some(
+      (window) => window.current?.views || window.current?.followersGained,
+    )
+      ? { windows }
+      : null;
   }
 
   private source<T>(key: string, access: OrionAccess): Promise<T> {
@@ -417,9 +537,13 @@ export class OrionAssistantDataService {
     ]);
   }
 
-  private async serviceTotals(input: OrionReadInput) {
+  private async serviceTotals(
+    input: OrionReadInput,
+    window?: { from: Date; to: Date },
+  ) {
     const ctx = this.leadflowContext(input);
-    const { from, to } = resolveOrionPeriod(input.period, this.config.timeZone);
+    const { from, to } =
+      window ?? resolveOrionPeriod(input.period, this.config.timeZone);
     const range = { from: from.toISOString(), to: to.toISOString() };
     const channels: (string | undefined)[] = input.agent
       ? input.agent.channelIds
@@ -462,12 +586,35 @@ export class OrionAssistantDataService {
   }
 
   private async opportunities(input: OrionReadInput): Promise<OrionAnswer> {
+    const totals = await this.salesTotals(
+      input,
+      resolveOrionPeriod(input.period, this.config.timeZone),
+    );
+    const owner = input.agent ? 'nos meus canais, ' : '';
+    return answer(
+      greet(
+        input.firstName,
+        `${periodLabel(input.period).toLowerCase()}, ${owner}${plural(totals.created, 'oportunidade nova', 'oportunidades novas')}, ${plural(totals.won, 'ganha', 'ganhas')} e ${plural(totals.lost, 'perdida', 'perdidas')}. Em aberto: ${totals.open.toLocaleString('pt-BR')}.`,
+      ),
+      [{ target: 'crm' }],
+    );
+  }
+
+  private async salesTotals(
+    input: OrionReadInput,
+    { from, to }: { from: Date; to: Date },
+  ) {
     const ctx = this.leadflowContext(input);
-    const { from, to } = resolveOrionPeriod(input.period, this.config.timeZone);
-    let totals: { created: number; open: number; won: number; lost: number };
+    type Totals = {
+      created: number;
+      open: number;
+      won: number;
+      lost: number;
+    };
+    let totals: Totals;
     if (input.agent) {
       const scope = resolveCompanyAwareScope(ctx);
-      const [row]: Array<typeof totals> = await this.dataSource.query(
+      const [row]: Totals[] = await this.dataSource.query(
         `SELECT count(*) FILTER (WHERE o.created_at >= $6 AND o.created_at < $7)::int AS created,
                 count(*) FILTER (WHERE o.status = 'open')::int AS open,
                 count(*) FILTER (WHERE o.won_at >= $6 AND o.won_at < $7)::int AS won,
@@ -503,14 +650,7 @@ export class OrionAssistantDataService {
         lost: summary.lost,
       };
     }
-    const owner = input.agent ? 'nos meus canais, ' : '';
-    return answer(
-      greet(
-        input.firstName,
-        `${periodLabel(input.period).toLowerCase()}, ${owner}${plural(totals.created, 'oportunidade nova', 'oportunidades novas')}, ${plural(totals.won, 'ganha', 'ganhas')} e ${plural(totals.lost, 'perdida', 'perdidas')}. Em aberto: ${totals.open.toLocaleString('pt-BR')}.`,
-      ),
-      [{ target: 'crm' }],
-    );
+    return totals;
   }
 
   private async appointments(input: OrionReadInput): Promise<OrionAnswer> {

@@ -505,6 +505,7 @@ export class ClientAreaManagementService {
         ),
         allowAiCostActions: false,
         allowMediaSpendActions: false,
+        aiAnalysesPerMonth: 0,
         analyticsOverviewFirst: 'leadflow',
       })
     );

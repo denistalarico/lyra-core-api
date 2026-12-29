@@ -4,6 +4,8 @@ import {
   Delete,
   Get,
   HttpCode,
+  Param,
+  ParseUUIDPipe,
   Post,
   Query,
   UseGuards,
@@ -61,5 +63,29 @@ export class OrionPrivateConversationController {
   @RequireClientAreaPermission('client_area.conversations.view')
   clear(@ClientAreaContextData() context: ClientAreaContext) {
     return this.orion.clear(context);
+  }
+}
+
+/**
+ * F8 (D17) — the confirmation of an analysis, asked in the private
+ * conversation or in the Agentes room. No module or permission on the route:
+ * both depend on the analysis and are checked by the service.
+ */
+@Controller('client-area/companies/:companyContextId/orion/analyses')
+@UseGuards(
+  ClientAreaEnabledGuard,
+  ClientAreaAuthGuard,
+  ClientAreaMembershipGuard,
+)
+export class OrionAnalysisController {
+  constructor(private readonly orion: OrionPrivateConversationService) {}
+
+  @Post(':analysisId/confirm')
+  @HttpCode(200)
+  confirm(
+    @ClientAreaContextData() context: ClientAreaContext,
+    @Param('analysisId', ParseUUIDPipe) analysisId: string,
+  ) {
+    return this.orion.confirmAnalysis(context, analysisId);
   }
 }
