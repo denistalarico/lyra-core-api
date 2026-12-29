@@ -25,7 +25,7 @@ describe('CA10 Social routes on the Surface Bridge', () => {
     // +2 (2026-11-24, F3): Studio retention GET/PUT (Settings › Armazenamento, level manager).
     // +2 (2026-12-03): Campaigns settings — action policy and monitor policy (Manager).
     // +2 (2026-12-28, F5): one piece's approval state and its send (Planner).
-    expect(ca10).toHaveLength(144);
+    expect(ca10).toHaveLength(145);
     // +1 (2026-11-20, AN-CRM): GET social/analytics/crm-leads (Owner only).
     // +4 (2026-12-04, AR-2): public report links — share, :id/shares (POST/GET)
     // and the revoke DELETE reports/shares/:shareId.
@@ -78,7 +78,11 @@ describe('CA10 Social routes on the Surface Bridge', () => {
         route.handler,
         true,
       ]);
-      if (route.verb === 'GET')
+      // F5: a read that only who publishes needs has no Viewer grant.
+      if (
+        route.verb === 'GET' &&
+        !SOCIAL_CLIENT_AREA_ROUTES[route.key]?.publisher
+      )
         expect([route.handler, grants('viewer').length > 0]).toEqual([
           route.handler,
           true,

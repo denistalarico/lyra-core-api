@@ -187,7 +187,8 @@ function projectSocialPermissions(
     // F5: a Publicador schedules, publishes and cancels approved pieces; the
     // publication service holds them to that.
     const publishing = [
-      grant('social.publishing.publication.create.manager', ['POST']),
+      // GET: TikTok's creator options, part of creating a publication.
+      grant('social.publishing.publication.create.manager', [...read, 'POST']),
       grant('social.publishing.publication.publish_now.manager', [
         'POST',
         'PATCH',

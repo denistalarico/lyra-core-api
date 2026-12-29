@@ -471,6 +471,7 @@ describe('CA7 production route boundaries and Agency preservation', () => {
        "social-organic/analytics/social-organic-analytics.controller.ts:topPosts",
        "social-organic/analytics/social-organic-analytics.controller.ts:topStories",
        "social-organic/analytics/social-organic-analytics.controller.ts:weekday",
+       "social-organic/connections/social-organic.controller.ts:tiktokPublishOptions",
        "social-organic/publication/destination-creative.controller.ts:list",
        "social-organic/publication/destination-creative.controller.ts:remove",
        "social-organic/publication/destination-creative.controller.ts:replace",

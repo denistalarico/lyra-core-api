@@ -382,7 +382,8 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     // +2 (2026-11-24, F3): Studio retention GET/PUT (Settings › Armazenamento, level manager).
     // +2 (2026-12-03): Campaigns settings — action policy and monitor policy (Manager).
     // +2 (2026-12-28, F5): one piece's approval state and its send (Planner).
-    expect(exposed).toHaveLength(144);
+    // +1 (2026-12-29, F5): TikTok's creator options for who publishes.
+    expect(exposed).toHaveLength(145);
     levels('viewer');
     for (const route of exposed) {
       const at = `${route.verb} ${route.path}`;
@@ -530,6 +531,13 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
   });
 
   it('F5: publishing takes a Manager or a Publicador; any Operator may send a piece', async () => {
+    const tiktok = async () =>
+      (
+        await call(
+          'get',
+          `/social/organic/assets/${own}/tiktok/publish-options`,
+        )
+      ).status;
     const publishing = [
       '/social/publishing/publications',
       `/social/publishing/publications/${own}/publish-now`,
@@ -544,6 +552,7 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     for (const path of publishing)
       expect([path, await refused(path)]).toEqual([path, true]);
     expect(await refused(send)).toBe(false);
+    expect(await tiktok()).toBe(403);
     // A colleague's piece and a planned one: sending edits nothing.
     authorless = true;
     inPlan = true;
@@ -557,7 +566,22 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     };
     for (const path of publishing)
       expect([path, await refused(path)]).toEqual([path, false]);
+    expect(await tiktok()).toBe(200);
+    // Another company's account, and the agency's own route, stay closed.
+    expect(
+      (
+        await call(
+          'get',
+          `/social/organic/assets/${foreign}/tiktok/publish-options`,
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (await call('get', `/social/organic/assets/${own}/tiktok/creator-info`))
+        .status,
+    ).toBe(401);
     levels('viewer');
+    expect(await tiktok()).toBe(403);
     for (const path of [...publishing, send])
       expect([path, await refused(path)]).toEqual([path, true]);
   });

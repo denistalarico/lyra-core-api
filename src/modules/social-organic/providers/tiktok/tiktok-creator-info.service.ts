@@ -46,7 +46,7 @@ export type TiktokCreatorInfoView = {
 
 /**
  * `creator_info/query` for the FE screen TikTok requires before a post. Live,
- * never cached, agency-only. The token never leaves the credential resolver.
+ * never cached. The token never leaves the credential resolver.
  */
 @Injectable()
 export class TiktokCreatorInfoService {

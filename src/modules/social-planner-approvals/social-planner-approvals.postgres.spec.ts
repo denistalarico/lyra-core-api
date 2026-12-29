@@ -1211,6 +1211,7 @@ run('AR3 Planner send and client text edit (real PostgreSQL)', () => {
     const user = (userId: string) => ({ type: 'user' as const, userId });
     let publications: SocialPublicationService;
     const stored = new Map<string, Record<string, unknown>>();
+    let provider = 'meta';
 
     beforeAll(async () => {
       await db.query(
@@ -1263,7 +1264,7 @@ run('AR3 Planner send and client text edit (real PostgreSQL)', () => {
         {
           findOne: async () => ({
             id: randomUUID(),
-            provider: 'meta',
+            provider,
             assetType: 'instagram_account',
             connectionId: randomUUID(),
             externalAssetId: 'x',
@@ -1608,6 +1609,43 @@ run('AR3 Planner send and client text edit (real PostgreSQL)', () => {
       await approveAll(again.state);
       expect((await stateOf(row.id)).publishable).toBe(true);
       await expect(post(row.id, instagram, files)).resolves.toBeDefined();
+    });
+
+    it('a Publicador posts an approved piece to TikTok with the creator options', async () => {
+      const row = await item((await plan(scopeB)).id, scopeB, {
+        createdById: author,
+      });
+      const files = [randomUUID()];
+      const tiktok = await carousel(row.id, 'tiktok', files);
+      await approveAll((await send(row.id)).state);
+      const providerOptions = {
+        privacyLevel: 'SELF_ONLY',
+        disableComment: true,
+        disableDuet: true,
+        disableStitch: true,
+      };
+
+      provider = 'tiktok';
+      try {
+        await expect(
+          publications.create(
+            scopeB,
+            author,
+            {
+              contentItemId: row.id,
+              destinationId: tiktok,
+              assetId: randomUUID(),
+              mediaAssetIds: files,
+              providerOptions,
+            },
+            true,
+          ),
+        ).resolves.toMatchObject({
+          payloadSnapshot: expect.objectContaining({ providerOptions }),
+        });
+      } finally {
+        provider = 'meta';
+      }
     });
   });
 });

@@ -31,6 +31,7 @@ import {
 } from '../social-creative-studio/creative-video-generation.controller';
 import { SocialAnalyticsController } from '../social-integrations/social-analytics.controller';
 import { SocialOrganicAnalyticsController } from '../social-organic/analytics/social-organic-analytics.controller';
+import { SocialOrganicController } from '../social-organic/connections/social-organic.controller';
 import { SocialAnalyticsDashboardsController } from '../social-analytics-dashboards/social-analytics-dashboards.controller';
 import { Ga4AnalyticsController } from '../social-ga4/ga4-analytics.controller';
 import { SocialAnalyticsCrmController } from '../forms/social-analytics-crm.controller';
@@ -61,6 +62,7 @@ export const SOCIAL_CLIENT_AREA_CONTROLLERS = [
   SocialAnalyticsController,
   // CA-AN1 — the Analytics module.
   SocialOrganicAnalyticsController,
+  SocialOrganicController,
   SocialAnalyticsDashboardsController,
   SocialAnalyticsReportsController,
   Ga4AnalyticsController,

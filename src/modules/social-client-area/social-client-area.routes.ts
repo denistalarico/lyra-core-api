@@ -386,6 +386,11 @@ export const SOCIAL_CLIENT_AREA_ROUTES: Readonly<
     subject: { ref: 'publication', param: 'publicationId' },
     publisher: true,
   }),
+  // TikTok's creator options, asked before every post: who publishes only.
+  'GET /social/organic/assets/:assetId/tiktok/publish-options': planner({
+    subject: { ref: 'organicAsset', param: 'assetId' },
+    publisher: true,
+  }),
   // Publishing media (common/media-assets)
   [`GET ${MEDIA}`]: planner(),
   [`POST ${MEDIA}`]: planner(),

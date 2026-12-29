@@ -17,6 +17,7 @@ import { resolveCompanyAwareScope } from '../../../common/context/company-aware-
 import { RequestContextData } from '../../../common/context/request-context.decorator';
 import type { RequestContext } from '../../../common/context/request-context.interface';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { ClientAreaExposed } from '../../client-area/client-area.decorators';
 import {
   PermissionsGuard,
   RequirePermission,
@@ -183,14 +184,32 @@ export class SocialOrganicController {
 
   /**
    * TikTok requires `creator_info/query` before every post and that the user
-   * sees these options (D-I10). Live, no cache, agency-only (not exposed to
-   * the Client Area).
+   * sees these options (D-I10). Live, no cache. This route is the agency's;
+   * the Client Area reads the same view through `publish-options`.
    */
   @Get('assets/:assetId/tiktok/creator-info')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequireProductEntitlement('social')
   @RequirePermission(SOCIAL_INTEGRATIONS_PERMISSION)
   tiktokCreatorInfo(
+    @RequestContextData() ctx: RequestContext,
+    @Param('assetId', ParseUUIDPipe) assetId: string,
+  ) {
+    return this.tiktokCreator.read({ ...this.requireScope(ctx), assetId });
+  }
+
+  /**
+   * F5 — the same read for who publishes in the Client Area: a Planner Manager
+   * or a Publicador (the bridge scope adapter decides, and proves the account
+   * belongs to the company). Asks for the publishing key, never the one that
+   * manages integrations.
+   */
+  @ClientAreaExposed('social_planner')
+  @Get('assets/:assetId/tiktok/publish-options')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequireProductEntitlement('social')
+  @RequirePermission('social.publishing.publication.create.manager')
+  tiktokPublishOptions(
     @RequestContextData() ctx: RequestContext,
     @Param('assetId', ParseUUIDPipe) assetId: string,
   ) {
