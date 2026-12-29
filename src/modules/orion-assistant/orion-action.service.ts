@@ -257,7 +257,7 @@ export class OrionActionService {
   ): Promise<{ proposal: OrionProposal }> {
     const row = await this.ownWork(access, ctx, actionId);
     if (row) {
-      if (!(await this.allowed(access, ctx, row.intent)))
+      if (!(await this.work.visible(access, ctx, row)))
         throw new ForbiddenException({
           code: 'orion_action_denied',
           message: 'Seu acesso não permite mais esta ação.',
@@ -348,7 +348,7 @@ export class OrionActionService {
       (rows ?? []).map((row) => [row.id, toOrionProposal(row)] as const),
     );
     for (const row of await this.work.list(ctx, access, ids))
-      if (await this.allowed(access, ctx, row.intent))
+      if (await this.work.visible(access, ctx, row))
         cards.set(row.id, this.work.view(row));
     return cards;
   }

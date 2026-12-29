@@ -202,7 +202,10 @@ export class SocialApprovalFeedbackService {
 
   async submit(
     scope: CompanyAwareScope,
-    input: Pick<ApprovalFeedbackDto, 'decision' | 'richBody' | 'approvalId'>,
+    input: Pick<
+      ApprovalFeedbackDto,
+      'decision' | 'richBody' | 'approvalId' | 'expectedApprovalIds'
+    >,
     files: readonly ApprovalFeedbackFile[],
     targets: ApprovalFeedbackTargets,
     actions: ApprovalFeedbackActions,
@@ -215,6 +218,18 @@ export class SocialApprovalFeedbackService {
     const ids = decision === 'comment' ? allowed.slice(0, 1) : allowed;
     if (ids.length === 0)
       throw new ConflictException('Esta peça não aguarda mais esta ação.');
+    // A resend or an edit opens new requests: never decide what was not shown.
+    const expected = input.expectedApprovalIds;
+    if (
+      decision !== 'comment' &&
+      expected &&
+      (expected.length !== ids.length ||
+        !ids.every((id) => expected.includes(id)))
+    )
+      throw new ConflictException({
+        code: 'approval_round_changed',
+        message: 'Esta peça mudou desde que foi exibida.',
+      });
     if (decision === 'approve') {
       for (const id of ids) await actions.approve(id);
       return;

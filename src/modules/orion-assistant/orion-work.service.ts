@@ -179,6 +179,19 @@ export type OrionWorkRun = {
 
 type Resolved = OrionWorkPayload | { problem: OrionWorkProblem };
 
+/** A refusal whose effect on the card has to outlive the failed click. */
+class Refused extends Error {
+  constructor(
+    readonly change: Pick<OrionWorkPayload, 'issues' | 'scheduled'>,
+    readonly reason: unknown,
+  ) {
+    super('refused');
+  }
+}
+
+const ROUND_CHANGED =
+  'A peça mudou depois deste cartão. Confira a versão nova e peça de novo.';
+
 const COLUMNS = `id, surface, agent_id AS "agentId", intent, status, payload, result, revision`;
 const OWNED = `tenant_id = $1 AND workspace_id = $2 AND agency_client_id IS NOT DISTINCT FROM $3::uuid AND company_context_id IS NOT DISTINCT FROM $4::uuid AND user_id = $5`;
 
@@ -341,7 +354,10 @@ export class OrionWorkService {
       async (row, manager) => {
         if ((await this.permission(access, ctx, row.intent)) !== 'ok')
           throw new ForbiddenException('Insufficient permission.');
-        const draft = editDraft(row.intent, row.payload.draft, edits);
+        // After a partial publication the card's day and time are settled.
+        const draft = row.payload.scheduled
+          ? row.payload.draft
+          : editDraft(row.intent, row.payload.draft, edits);
         const payload = { ...row.payload, draft };
         const missing = missingFields(row.intent, draft);
         if (missing.length)
@@ -352,12 +368,21 @@ export class OrionWorkService {
           });
         const issues = cardIssues(row.intent, payload, this.config.timeZone);
         if (issues.length) throw this.rejected(issues);
-        const result = await this.execute(access, ctx, {
-          ...row,
-          payload,
-        }).catch((error: unknown) => {
-          throw this.domainError(row.intent, error);
-        });
+        let result: NonNullable<OrionProposal['result']>;
+        try {
+          result = await this.execute(access, ctx, { ...row, payload });
+        } catch (error) {
+          if (!(error instanceof Refused))
+            throw this.domainError(row.intent, error);
+          // Committed with the card still pending; the click then fails.
+          await manager.query(
+            `UPDATE orion_work_actions
+               SET payload = $2, revision = revision + 1
+             WHERE id = $1`,
+            [id, JSON.stringify({ ...payload, ...error.change })],
+          );
+          return this.domainError(row.intent, error.reason) as Error;
+        }
         await manager.query(
           `UPDATE orion_work_actions
              SET status = 'confirmed', payload = $2, result = $3, revision = revision + 1, confirmed_at = now()
@@ -380,7 +405,8 @@ export class OrionWorkService {
       id,
       expectedRevision,
       'cancelled',
-      async (_row, manager) => {
+      async (row, manager) => {
+        await this.assertVisible(access, ctx, row);
         await manager.query(
           `UPDATE orion_work_actions
              SET status = 'cancelled', revision = revision + 1, cancelled_at = now()
@@ -389,6 +415,110 @@ export class OrionWorkService {
         );
       },
     );
+  }
+
+  /**
+   * Whether a stored card may still be shown: the action's permission and the
+   * record it names, as they are now.
+   */
+  async visible(
+    access: OrionAccess,
+    ctx: RequestContext,
+    row: OrionWorkRow,
+  ): Promise<boolean> {
+    if ((await this.permission(access, ctx, row.intent)) !== 'ok') return false;
+    try {
+      await this.assertRecord(access, ctx, row);
+      return true;
+    } catch (error) {
+      if (
+        error instanceof ForbiddenException ||
+        error instanceof NotFoundException
+      )
+        return false;
+      throw error;
+    }
+  }
+
+  private async assertVisible(
+    access: OrionAccess,
+    ctx: RequestContext,
+    row: OrionWorkRow,
+  ): Promise<void> {
+    if (!(await this.visible(access, ctx, row)))
+      throw new ForbiddenException('Insufficient permission.');
+  }
+
+  private async assertRecord(
+    access: OrionAccess,
+    ctx: RequestContext,
+    { id, intent, status, payload, agentId }: OrionWorkRow,
+  ): Promise<void> {
+    // What a creation made carries the row's id; before it, there is nothing.
+    const created = intent === 'create_task' || intent === 'create_content';
+    if (created && status !== 'confirmed') return;
+    const recordId = created ? id : payload.targetId!;
+    if (isRouted(intent) && !created)
+      await this.allows(access, intent, recordId);
+    switch (intent) {
+      case 'create_task':
+      case 'complete_task':
+        await this.assertTask(access, ctx, recordId);
+        return;
+      case 'reschedule_appointment': {
+        const item = await this.agenda.getAppointment(ctx, recordId);
+        if (agentId) await this.assertAgentReach(ctx, agentId, item.contactId);
+        return;
+      }
+      case 'create_content':
+      case 'send_for_approval':
+      case 'schedule_publication':
+        await this.planner.getContent(resolveCompanyAwareScope(ctx), recordId);
+        return;
+      case 'approve':
+      case 'request_changes':
+        if (access.kind !== 'client_area')
+          throw new ForbiddenException('Only the company decides.');
+        await this.board.piece(
+          toCompanyAwareScope(access.context),
+          recordId,
+          this.reader(access.context),
+        );
+    }
+  }
+
+  private async assertTask(
+    access: OrionAccess,
+    ctx: RequestContext,
+    taskId: string,
+  ): Promise<void> {
+    const context = this.taskContext(access, ctx);
+    if (
+      followsOnly(context) &&
+      !(await canSee(
+        (sql, params) => this.dataSource.query(sql, params),
+        context,
+        'task',
+        taskId,
+      ))
+    )
+      throw new NotFoundException('Task not found');
+    await this.tasks.findOne(context, taskId);
+  }
+
+  private async assertAgentReach(
+    ctx: RequestContext,
+    agentId: string,
+    contactId: string | null | undefined,
+  ): Promise<void> {
+    const agent = await resolveAgentScope(this.agents, ctx, agentId);
+    const reach = await this.agentContacts(
+      ctx,
+      agent,
+      contactId ? [contactId] : [],
+    );
+    if (!reach?.has(contactId ?? ''))
+      throw new ForbiddenException('Outside the agent scope.');
   }
 
   private owner(ctx: RequestContext, access: OrionAccess) {
@@ -409,25 +539,32 @@ export class OrionWorkService {
     expectedRevision: number,
     /** The status this click leads to: repeating it changes nothing. */
     outcome: OrionWorkRow['status'],
-    work: (row: OrionWorkRow, manager: EntityManager) => Promise<void>,
+    /** Returns what to throw once its writes are committed. */
+    work: (row: OrionWorkRow, manager: EntityManager) => Promise<Error | void>,
   ): Promise<OrionWorkRow> {
     const params = [...this.owner(ctx, access), id];
     const select = `SELECT ${COLUMNS} FROM orion_work_actions WHERE ${OWNED} AND id = $6`;
-    return this.dataSource.transaction(async (manager) => {
+    const done = await this.dataSource.transaction(async (manager) => {
       const [row] = await manager.query<OrionWorkRow[]>(
         `${select} FOR UPDATE`,
         params,
       );
-      if (row?.status === outcome) return row;
+      if (row?.status === outcome) {
+        // A repeat hands the card out again: only to who may still see it.
+        await this.assertVisible(access, ctx, row);
+        return { row };
+      }
       if (
         row?.status !== 'pending_confirmation' ||
         row.revision !== expectedRevision
       )
         throw new ConflictException('The proposal is no longer pending.');
-      await work(row, manager);
+      const refusal = await work(row, manager);
       const [next] = await manager.query<OrionWorkRow[]>(select, params);
-      return next;
+      return { row: next, refusal };
     });
+    if (done.refusal) throw done.refusal;
+    return done.row;
   }
 
   private rejected(issues: string[]) {
@@ -732,16 +869,18 @@ export class OrionWorkService {
       item.plannedDate
         ? `${item.title} (${shortDay(item.plannedDate)})`
         : item.title;
-    // Nothing named ("envie essa"): the last piece this person created.
+    // Nothing named ("envie essa"): the last piece this person created, never
+    // somebody else's just because it is the only one.
+    const unnamed = !args.content && !args.targetDate;
     const latest = items.find((item) => item.createdById === userIdOf(access));
-    const chosen =
-      !args.content && !args.targetDate && latest
-        ? { item: latest }
-        : this.choose(items, args.content, args.targetDate, {
-            names: (item) => [item.title, item.caption],
-            day: (item) => item.plannedDate,
-            label,
-          });
+    if (unnamed && !latest) return not({ kind: 'ask' });
+    const chosen = unnamed
+      ? { item: latest! }
+      : this.choose(items, args.content, args.targetDate, {
+          names: (item) => [item.title, item.caption],
+          day: (item) => item.plannedDate,
+          label,
+        });
     if ('problem' in chosen) return chosen;
     const item = chosen.item;
     if (!(await this.permitted(access, intent, item.id)))
@@ -809,7 +948,7 @@ export class OrionWorkService {
           items: Array<{
             id: string;
             title: string;
-            planning?: { plannedDate?: string | null } | null;
+            plannedDate?: string | null;
           }>;
         };
       };
@@ -822,7 +961,7 @@ export class OrionWorkService {
       });
     const chosen = this.choose(waiting, args.content, args.targetDate, {
       names: (piece) => [piece.title],
-      day: (piece) => piece.planning?.plannedDate?.slice(0, 10) ?? null,
+      day: (piece) => piece.plannedDate?.slice(0, 10) ?? null,
       label: (piece) => piece.title,
     });
     if ('problem' in chosen)
@@ -833,7 +972,8 @@ export class OrionWorkService {
           })
         : chosen;
     const detail = await this.board.piece(scope, chosen.item.id, reader);
-    if (!clientFeedbackTargets(detail).decide.length)
+    const { decide } = clientFeedbackTargets(detail);
+    if (!decide.length)
       return not({
         kind: 'text',
         text: `"${chosen.item.title}" não espera a sua aprovação.`,
@@ -843,6 +983,7 @@ export class OrionWorkService {
         intent === 'request_changes' ? compact({ comment: args.comment }) : {},
       targetId: chosen.item.id,
       name: chosen.item.title,
+      approvalIds: decide,
     };
   }
 
@@ -967,27 +1108,26 @@ export class OrionWorkService {
         return { taskId: targetId };
       }
       case 'reschedule_appointment': {
-        if (row.agentId) {
-          const agent = await resolveAgentScope(this.agents, ctx, row.agentId);
-          const reach = await this.agentContacts(
-            ctx,
-            agent,
-            payload.contactId ? [payload.contactId] : [],
-          );
-          if (!reach?.has(payload.contactId ?? ''))
-            throw new ForbiddenException('Outside the agent scope.');
-        }
         const start = momentOf(draft, zone)!;
-        await this.agenda.patchAppointment(ctx, targetId, {
-          startAt: start.toISOString(),
-          ...(payload.durationMs
-            ? {
-                endAt: new Date(
-                  start.getTime() + payload.durationMs,
-                ).toISOString(),
-              }
-            : {}),
-        });
+        const { agentId } = row;
+        await this.agenda.patchAppointment(
+          ctx,
+          targetId,
+          {
+            startAt: start.toISOString(),
+            ...(payload.durationMs
+              ? {
+                  endAt: new Date(
+                    start.getTime() + payload.durationMs,
+                  ).toISOString(),
+                }
+              : {}),
+          },
+          // D24: the contact the appointment has now, not the one proposed.
+          agentId
+            ? (item) => this.assertAgentReach(ctx, agentId, item.contactId)
+            : undefined,
+        );
         return { appointmentId: targetId };
       }
       case 'create_content':
@@ -1005,8 +1145,13 @@ export class OrionWorkService {
         const plan = await this.publicationPlan(access, ctx, targetId);
         if (plan.issues.length) throw this.rejected(plan.issues);
         const scheduledAt = momentOf(draft, zone)!.toISOString();
+        const labels = plan.items.map(({ channel, placement }) => {
+          const name = CHANNEL_NAMES[channel] ?? channel;
+          return placement === 'feed' ? name : `${name} (${placement})`;
+        });
+        const done = new Set(payload.scheduled?.done);
         let scheduled = 0;
-        for (const item of plan.items) {
+        for (const [index, item] of plan.items.entries()) {
           try {
             await this.publications.create(
               scope,
@@ -1021,16 +1166,28 @@ export class OrionWorkService {
               plan.approvedOnly,
             );
             scheduled += 1;
+            done.add(labels[index]);
           } catch (error) {
             // Already scheduled or published there: a retry goes on.
             if (
-              !(error instanceof ConflictException) ||
-              !error.message.includes('already been sent')
+              error instanceof ConflictException &&
+              error.message.includes('already been sent')
             )
-              throw error;
+              continue;
+            if (!done.size) throw error;
+            // What went out stays out: record it before anyone tries again.
+            throw new Refused(
+              {
+                scheduled: {
+                  done: [...done],
+                  left: labels.slice(index).filter((name) => !done.has(name)),
+                },
+              },
+              error,
+            );
           }
         }
-        if (!scheduled)
+        if (!scheduled && !done.size)
           throw this.rejected(['Essa peça já está programada ou publicada.']);
         return {
           contentId: targetId,
@@ -1051,11 +1208,16 @@ export class OrionWorkService {
           targetId,
           this.reader(access.context),
         );
-        await this.feedback.submit(
-          company,
+        const decision =
           intent === 'approve'
-            ? { decision: 'approve' }
-            : { decision: 'revise', richBody: paragraphs(draft.comment!) },
+            ? { decision: 'approve' as const }
+            : {
+                decision: 'revise' as const,
+                richBody: paragraphs(draft.comment!),
+              };
+        const submit = this.feedback.submit(
+          company,
+          { ...decision, expectedApprovalIds: payload.approvalIds ?? [] },
           [],
           clientFeedbackTargets(piece),
           {
@@ -1074,6 +1236,16 @@ export class OrionWorkService {
               this.review.comment(company, id, userId, content),
           },
         );
+        await submit.catch((error: unknown) => {
+          if (!isRoundChange(error)) throw error;
+          throw new Refused(
+            { issues: [ROUND_CHANGED] },
+            new ConflictException({
+              code: 'orion_action_changed',
+              message: ROUND_CHANGED,
+            }),
+          );
+        });
         return { pieceId: targetId };
       }
     }
@@ -1143,6 +1315,10 @@ const compact = (draft: OrionDraft): OrionDraft =>
   Object.fromEntries(
     Object.entries(draft).filter(([, value]) => value !== undefined),
   );
+
+const isRoundChange = (error: unknown) =>
+  error instanceof ConflictException &&
+  (error.getResponse() as { code?: string }).code === 'approval_round_changed';
 
 const missing = (error: unknown): null => {
   if (error instanceof NotFoundException) return null;

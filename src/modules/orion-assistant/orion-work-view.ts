@@ -19,6 +19,10 @@ export type OrionWorkPayload = {
   contactId?: string | null;
   /** What the record's state refuses; the person asks again after fixing. */
   issues?: string[];
+  /** Approval: the requests the person was shown; a new round is refused. */
+  approvalIds?: string[];
+  /** Publication cut short: what went out at the card's time, what did not. */
+  scheduled?: { done: string[]; left: string[] };
 };
 
 export type OrionWorkRow = {
@@ -212,7 +216,11 @@ export function cardIssues(
   ) {
     const at = momentOf(draft, timeZone);
     if (at && at.getTime() <= now.getTime())
-      issues.push('Escolha um dia e um horário no futuro.');
+      issues.push(
+        payload.scheduled
+          ? 'Esse horário já passou: programe pelo Planner as redes que faltam.'
+          : 'Escolha um dia e um horário no futuro.',
+      );
   }
   return issues;
 }
@@ -250,8 +258,13 @@ function summaryOf(
     }
     case 'send_for_approval':
       return `Enviar "${name}" para aprovação`;
-    case 'schedule_publication':
-      return `Programar "${name}"${until}`;
+    case 'schedule_publication': {
+      const { done, left } = payload.scheduled ?? { done: [], left: [] };
+      const state = done.length
+        ? ` · já programado: ${done.join(', ')} · falta: ${left.join(', ')}`
+        : '';
+      return `Programar "${name}"${until}${state}`;
+    }
     case 'approve':
       return `Aprovar "${name}"`;
     case 'request_changes':
@@ -280,7 +293,8 @@ export function toWorkProposal(
     effectiveUntil: null,
     timezone: timeZone,
     draft: payload.draft,
-    editable: pending ? CARD[intent].editable : [],
+    // Part already went out: the rest goes at the same time or not at all.
+    editable: pending && !payload.scheduled ? CARD[intent].editable : [],
     missing,
     ...(row.result ? { result: row.result } : {}),
   };

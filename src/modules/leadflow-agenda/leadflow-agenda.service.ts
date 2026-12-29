@@ -136,8 +136,9 @@ export class LeadFlowAgendaService {
     context: RequestContext,
     id: string,
     dto: PatchScheduledItemDto,
+    guard?: Parameters<AppointmentsService['patchScheduledItem']>[3],
   ) {
-    return this.appointmentsService.patchScheduledItem(context, id, dto);
+    return this.appointmentsService.patchScheduledItem(context, id, dto, guard);
   }
 
   patchAppointmentLifecycle(

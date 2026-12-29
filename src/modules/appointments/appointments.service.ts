@@ -238,9 +238,12 @@ export class AppointmentsService {
     ctx: RequestContext,
     id: string,
     dto: PatchScheduledItemDto,
+    /** Refuses on the record as it is now, locked: throwing changes nothing. */
+    guard?: (item: ScheduledItemEntity) => Promise<void>,
   ): Promise<ScheduledItemEntity> {
     return this.dataSource.transaction(async (manager) => {
       const item = await this.getScheduledItemForUpdate(manager, ctx, id);
+      await guard?.(item);
       const previousLifecycleStatus = this.resolveLifecycleStatus(item);
 
       this.validateDateRange(

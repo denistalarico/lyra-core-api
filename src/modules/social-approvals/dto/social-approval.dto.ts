@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsIn,
   IsInt,
@@ -47,6 +47,11 @@ export class ApprovalFeedbackDto {
   @IsOptional() @IsString() @MaxLength(40000) richBody?: string;
   /** One step of a piece whose steps are decided apart; absent means all. */
   @IsOptional() @IsUUID() approvalId?: string;
+  /** The requests the reader was shown; a decision on any other set is 409. */
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => [value].flat())
+  @IsUUID('all', { each: true })
+  expectedApprovalIds?: string[];
   @IsOptional() @IsIn(['internal', 'client']) visibility?: 'internal' | 'client';
 }
 export class ListSocialApprovalsDto {

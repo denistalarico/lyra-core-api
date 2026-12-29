@@ -1,4 +1,10 @@
-import { Module, ValidationPipe, type INestApplication } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Module,
+  ValidationPipe,
+  type INestApplication,
+} from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
@@ -30,6 +36,9 @@ import { LeadFlowOperationsActionAccessService } from '../leadflow-agents/servic
 import { LeadFlowOperationsActionService } from '../leadflow-agents/services/leadflow-operations-action.service';
 import { LeadFlowClientAreaModule } from '../leadflow-client-area/leadflow-client-area.module';
 import { SocialClientAreaModule } from '../social-client-area/social-client-area.module';
+import { SocialPublicationService } from '../social-organic/publication/social-publication.service';
+import { SocialPlannerApprovalsService } from '../social-planner-approvals/social-planner-approvals.service';
+import { SocialPlannerService } from '../social-planner/services/social-planner.service';
 import { OrionBudgetService } from '../orion/orion-budget.service';
 import { OrionConfigService } from '../orion/orion-config.service';
 import { OrionProviderError } from '../orion/orion.errors';
@@ -37,6 +46,7 @@ import { OrionProvider } from '../orion/orion.provider';
 import { PRIVATE_ONLY_TEXT } from './orion-assistant.answers';
 import { OrionAssistantDataService } from './orion-assistant-data.service';
 import { OrionAssistantModule } from './orion-assistant.module';
+import { OrionWorkService } from './orion-work.service';
 import {
   OrionAssistantService,
   type OrionAskInput,
@@ -1268,6 +1278,198 @@ run('F7 Orion private conversation (PostgreSQL, real guards)', () => {
       );
       expect(moved.start_at.toISOString()).toContain('T18:00:00');
       expect(moved.end_at.getTime() - moved.start_at.getTime()).toBe(1_800_000);
+    });
+
+    const agencyCtx = () => ({
+      tenantId: T,
+      workspaceId: W,
+      userId: OP,
+      managedContext: {
+        productKey: 'social' as const,
+        operatingMode: 'client' as const,
+        clientId: clientX,
+        companyContextId: A,
+        managedTenantId: null,
+      },
+    });
+    const readCard = async (label: string, card: Card) =>
+      http()
+        .get(`${orion(A)}/actions/${card.id}`)
+        .set('Authorization', `Bearer ${await token(label)}`);
+
+    it('"essa" never picks a piece somebody else created', async () => {
+      const reply = await order('owner-a', 'envie essa para aprovação');
+      expect(reply.proposal).toBeUndefined();
+      expect(reply.text).toContain('diga qual peça');
+    });
+
+    it('decides only the round that was on the screen', async () => {
+      const create = (
+        await order('member-a', 'crie um post no instagram dia 22: Inverno', {
+          hasAttachment: true,
+        })
+      ).proposal!;
+      const contentId = (await done('member-a', create, { title: 'Inverno' }))
+        .result!.contentId!;
+      await done(
+        'member-a',
+        (await order('member-a', 'envie o post Inverno para aprovação'))
+          .proposal!,
+      );
+      const { day, pieceId } = await one<{ day: string; pieceId: string }>(
+        `SELECT to_char(c.planned_date, 'DD/MM') AS day, p.id AS "pieceId"
+           FROM social_content_items c JOIN social_approval_pieces p ON p.source_id = c.id
+          WHERE c.id = $1`,
+        [contentId],
+      );
+      const rounds = async () =>
+        (
+          await db.query<Array<{ id: string }>>(
+            `SELECT r.id FROM social_approval_requests r
+               JOIN social_approval_steps s ON s.id = r.step_id
+              WHERE s.piece_id = $1 AND r.status = 'awaiting_client'`,
+            [pieceId],
+          )
+        ).map((row) => row.id);
+      const shown = await rounds();
+      // Asked by the planned day, as the board projects it.
+      const card = (await order('owner-a', `aprove a peça de ${day}`))
+        .proposal!;
+      expect(card.summary).toContain('Inverno');
+
+      // The agency changes the text and sends again before the click.
+      const planner = app.get(SocialPlannerService, { strict: false });
+      await planner.createRevision(
+        {
+          tenantId: T,
+          workspaceId: W,
+          agencyClientId: clientX,
+          companyContextId: A,
+        },
+        contentId,
+        OP,
+        { caption: 'Outro texto', source: 'human' },
+      );
+      await app
+        .get(SocialPlannerApprovalsService, { strict: false })
+        .sendContent(agencyCtx(), contentId, 'auto');
+      expect(await rounds()).not.toEqual(shown);
+
+      const refused = await confirm('owner-a', card);
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({ code: 'orion_action_changed' });
+      const after = (await readCard('owner-a', card)).body as {
+        proposal: Card;
+      };
+      expect(after.proposal).toMatchObject({
+        status: 'pending_confirmation',
+        canConfirm: false,
+      });
+
+      // The approval cards of the chat go through the screen's route.
+      const stale = await http()
+        .post(
+          `/client-area/companies/${A}/approvals/pieces/${pieceId}/feedback`,
+        )
+        .set('Authorization', `Bearer ${await token('owner-a')}`)
+        .field('decision', 'approve')
+        .field('expectedApprovalIds', shown[0]);
+      expect(stale.status).toBe(409);
+      expect(stale.body).toMatchObject({ code: 'approval_round_changed' });
+      const [current] = await rounds();
+      await http()
+        .post(
+          `/client-area/companies/${A}/approvals/pieces/${pieceId}/feedback`,
+        )
+        .set('Authorization', `Bearer ${await token('owner-a')}`)
+        .field('decision', 'approve')
+        .field('expectedApprovalIds', current)
+        .expect(201);
+    });
+
+    it('a repeated click shows nothing to who lost the access', async () => {
+      const card = (await order('member-a', 'crie a tarefa conferir a arte'))
+        .proposal!;
+      await done('member-a', card);
+      const access = (enabled: boolean) =>
+        db.query(
+          `UPDATE client_area_company_settings
+              SET module_settings = jsonb_set(module_settings, '{agency_projects,enabled}', to_jsonb($2::boolean))
+            WHERE company_context_id = $1`,
+          [A, enabled],
+        );
+      await access(false);
+      try {
+        const again = await confirm('member-a', card);
+        expect(again.status).toBe(403);
+        expect(again.body).not.toHaveProperty('proposal');
+        expect((await readCard('member-a', card)).status).toBe(403);
+      } finally {
+        await access(true);
+      }
+      expect((await confirm('member-a', card)).status).toBe(200);
+    });
+
+    it('a partial publication keeps one time for every network', async () => {
+      // Private: the test stands in for a piece with media and accounts.
+      const work: unknown = app.get(OrionWorkService, { strict: false });
+      const plan = jest
+        .spyOn(
+          work as { publicationPlan: () => Promise<unknown> },
+          'publicationPlan',
+        )
+        .mockResolvedValue({
+          issues: [],
+          approvedOnly: false,
+          plannedAt: null,
+          items: ['instagram', 'facebook'].map((channel) => ({
+            id: randomUUID(),
+            channel,
+            placement: 'feed',
+            assetId: randomUUID(),
+            mediaAssetIds: [randomUUID()],
+          })),
+        });
+      const create = jest
+        .spyOn(app.get(SocialPublicationService, { strict: false }), 'create')
+        .mockResolvedValueOnce({} as never)
+        .mockRejectedValueOnce(new BadRequestException('provider refused'));
+      try {
+        const card = (
+          await order('owner-a', 'programe o post Verão para dia 20 às 10h')
+        ).proposal!;
+        const failed = await confirm('owner-a', card);
+        expect(failed.status).toBe(400);
+        const { proposal } = (await readCard('owner-a', card)).body as {
+          proposal: Card & { editable: string[] };
+        };
+        expect(proposal).toMatchObject({
+          status: 'pending_confirmation',
+          canConfirm: true,
+          editable: [],
+        });
+        expect(proposal.summary).toContain(
+          'já programado: Instagram · falta: Facebook',
+        );
+        // The old card is stale, and a new time is not taken.
+        expect((await confirm('owner-a', card)).status).toBe(409);
+        create
+          .mockRejectedValueOnce(
+            new ConflictException(
+              'This destination or Story frame has already been sent.',
+            ),
+          )
+          .mockResolvedValueOnce({} as never);
+        await done('owner-a', proposal, { plannedTime: '18:00' });
+        const times = create.mock.calls.map(
+          (call) => (call[2] as { scheduledAt: string }).scheduledAt,
+        );
+        expect(times).toHaveLength(4);
+        expect(new Set(times).size).toBe(1);
+      } finally {
+        plan.mockRestore();
+        create.mockRestore();
+      }
     });
 
     it('erasing the conversation cancels and forgets the words', async () => {
