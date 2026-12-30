@@ -168,3 +168,17 @@ describe('Meta lead normalizer — localized field names', () => {
     expect(lead?.isTest).toBe(true);
   });
 });
+
+describe('Meta lead phone, Brazil and US', () => {
+  it.each([
+    ['+55 11 90000-0000', '+5511900000000'],
+    ['11900000000', '+5511900000000'],
+    ['+1 (212) 555-0100', '+12125550100'],
+    ['1 212 555 0100', '+12125550100'],
+  ])('fills the contact phone from %s', (typed, stored) => {
+    const lead = parseMetaLead(
+      raw({ field_data: [{ name: 'telefone', values: [typed] }] }),
+    )!;
+    expect(normalizeMetaLead(lead).lead.phone).toBe(stored);
+  });
+});

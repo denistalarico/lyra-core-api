@@ -37,6 +37,10 @@ export function normalizePhone(value: string): string | null {
   if (!hasPlus && digits.startsWith('00')) digits = digits.slice(2);
   else if (!hasPlus && digits.length === 12 && digits.startsWith('0'))
     digits = digits.slice(1);
+  // US/Canada typed without the "+": 1 + area code (2–9, never x9x). A Brazilian
+  // 11-digit mobile has 9 in that position. 10 digits stay ambiguous → Brazil.
+  if (!hasPlus && /^1[2-9]\d{9}$/.test(digits) && digits[2] !== '9')
+    return `+${digits}`;
   if (!hasPlus && (digits.length === 10 || digits.length === 11))
     digits = `55${digits}`;
   if (digits.length < 8 || digits.length > 15) return null;

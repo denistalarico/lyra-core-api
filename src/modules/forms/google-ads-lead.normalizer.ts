@@ -249,12 +249,12 @@ export function normalizeGoogleAdsLead(
 
   // Whatever did not become a contact field stays visible as "label: value"
   // (an e-mail or phone that failed validation included), so no answer is lost.
-  const summaryLines = [...first.values(), ...extras]
+  const answers = [...first.values(), ...extras]
     .filter((column) => !consumed.has(column))
-    .map(
-      (column) =>
-        `${COLUMN_LABELS[column.id] ?? column.name ?? humanize(column.id)}: ${column.value}`,
-    );
+    .map((column) => ({
+      label: COLUMN_LABELS[column.id] ?? column.name ?? humanize(column.id),
+      value: column.value,
+    }));
 
   return {
     values,
@@ -266,6 +266,7 @@ export function normalizeGoogleAdsLead(
       position: position?.slice(0, 200) ?? null,
     },
     opportunity: { title: null, valueAmount: null, notes: null },
-    summaryLines,
+    summaryLines: answers.map(({ label, value }) => `${label}: ${value}`),
+    answers,
   };
 }

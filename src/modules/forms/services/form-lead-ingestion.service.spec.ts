@@ -496,3 +496,48 @@ describe('FormLeadIngestionService', () => {
     );
   });
 });
+
+describe('FormLeadIngestionService — ad answers in the Business Mode fields', () => {
+  const run = async (mode: string | null) => {
+    const { service, crm, crmOpportunities } = setup();
+    Object.assign(crmOpportunities, {
+      manager: { query: jest.fn().mockResolvedValue([{ mode }]) },
+    });
+    const submission = makeSubmission({ source: 'meta_lead_ads' });
+    submission.normalized!.answers = [
+      { label: 'Orçamento mensal em anúncios?', value: 'R$ 500–1.000' },
+      { label: 'Quando pretende começar?', value: 'Imediato' },
+    ];
+    await service.process(
+      makeForm({
+        destination: {
+          ...DEFAULT_FORM_DESTINATION,
+          target: 'leadflow_crm',
+        },
+      }),
+      submission,
+    );
+    return (crm.createOpportunity.mock.calls[0] as unknown[])[1] as Record<
+      string,
+      unknown
+    >;
+  };
+
+  it('opens the deal in the context mode, with budget, urgency and phone', async () => {
+    expect(await run('agency_services')).toMatchObject({
+      contactPhone: '+5511987654321',
+      businessMode: 'agency_services',
+      businessContext: {
+        estimatedBudget: 'R$ 500–1.000',
+        urgency: 'Imediato',
+        desiredDeadline: 'Imediato',
+      },
+      priority: 'urgent',
+    });
+  });
+
+  it('keeps only the description when no mode is configured', async () => {
+    const dto = await run(null);
+    expect(dto).not.toHaveProperty('businessContext');
+  });
+});

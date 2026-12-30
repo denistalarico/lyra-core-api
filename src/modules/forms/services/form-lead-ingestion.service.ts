@@ -11,6 +11,7 @@ import { SocialAdEntity } from '../../social-integrations/entities/social-ad-ent
 import { FormEntity } from '../entities/form.entity';
 import { FormSubmissionEntity } from '../entities/form-submission.entity';
 import { hasLeadIdentity } from '../form-capture.mapper';
+import { mapLeadAnswers } from '../lead-answer-mapping';
 import {
   FORM_CARD_COLORS,
   type FormSubmissionOutcome,
@@ -375,6 +376,11 @@ export class FormLeadIngestionService {
     const destination = form.destination;
     const adSource = AD_LEAD_SOURCES[submission.source];
     if (destination.target === 'leadflow_crm') {
+      // The card only shows the niche's fields when the deal carries its mode.
+      const businessMode = adSource ? await this.businessModeOf(form) : null;
+      const mapped = businessMode
+        ? mapLeadAnswers(businessMode, normalized.answers ?? [])
+        : null;
       const saved = await this.crm.createOpportunity(
         formRequestContext(form),
         {
@@ -392,6 +398,9 @@ export class FormLeadIngestionService {
               ? undefined
               : normalized.opportunity.valueAmount.toFixed(2),
           source: adSource?.leadflowSource ?? 'form',
+          ...(businessMode ? { businessMode } : {}),
+          ...(mapped ? { businessContext: mapped.businessContext } : {}),
+          ...(mapped?.priority ? { priority: mapped.priority } : {}),
           assignedUserId: destination.ownerUserId ?? undefined,
           ...(destination.cardColor
             ? { cardColor: FORM_CARD_COLORS[destination.cardColor] }
@@ -434,6 +443,39 @@ export class FormLeadIngestionService {
       },
     );
     return saved.id;
+  }
+
+  /**
+   * The mode the CRM shows for this scope: the pipeline's own when it has one,
+   * else the LeadFlow settings of the company. `null` never blocks the lead.
+   */
+  private async businessModeOf(form: FormEntity): Promise<string | null> {
+    const client = Boolean(form.agencyClientId && form.companyContextId);
+    try {
+      const rows: Array<{ mode: string | null }> =
+        await this.crmOpportunities.manager.query(
+          `SELECT COALESCE(
+                    (SELECT NULLIF(business_mode, 'general') FROM crm_pipelines
+                      WHERE id = $6 AND tenant_id = $1 AND workspace_id = $2),
+                    (SELECT business_mode_key FROM leadflow_client_settings
+                      WHERE tenant_id = $1 AND workspace_id = $2 AND context_type = $3
+                        AND agency_client_id IS NOT DISTINCT FROM $4::uuid
+                        AND company_context_id IS NOT DISTINCT FROM $5::uuid
+                      LIMIT 1)
+                  ) AS mode`,
+          [
+            form.tenantId,
+            form.workspaceId,
+            client ? 'client' : 'agency',
+            client ? form.agencyClientId : null,
+            client ? form.companyContextId : null,
+            form.destination.pipelineId,
+          ],
+        );
+      return rows[0]?.mode ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /** D-F10: an open opportunity of the same contact in the same pipeline within the window gets the new submission instead. */

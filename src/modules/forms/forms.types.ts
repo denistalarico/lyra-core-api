@@ -431,6 +431,8 @@ export type NormalizedSubmission = {
   opportunity: NormalizedOpportunity;
   /** "Label: value" lines in field order, for the opportunity description. */
   summaryLines: string[];
+  /** Ad leads: the other answers, for the Business Mode fields of the CRM. */
+  answers?: Array<{ label: string; value: string }>;
   /** E-mail leads: who found the contact data (§6.5.4). */
   extractedBy?: 'rules' | 'ai';
 };

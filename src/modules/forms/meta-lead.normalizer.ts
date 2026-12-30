@@ -1,4 +1,5 @@
 import { normalizeEmail, normalizePhone } from './form-submission.normalizer';
+import { foldLabel as fold } from './lead-answer-mapping';
 import type { NormalizedSubmission } from './forms.types';
 
 /**
@@ -241,15 +242,6 @@ export function parseMetaQuestions(raw: unknown): MetaLeadQuestion[] {
   });
 }
 
-function fold(name: string): string {
-  return name
-    .normalize('NFD')
-    .replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
-}
-
 function humanize(key: string): string {
   const text = key.replace(/[_?]+/g, ' ').replace(/\s+/g, ' ').trim();
   return text.charAt(0).toUpperCase() + text.slice(1);
@@ -315,7 +307,7 @@ export function normalizeMetaLead(lead: ParsedMetaLead): NormalizedSubmission {
 
   // Whatever did not become a contact field stays visible as "label: value"
   // (custom questions included), so no answer is lost (D-L2).
-  const summaryLines = lead.fields
+  const answers = lead.fields
     .filter((field) => !consumed.has(field))
     .map((field) => {
       const question = questionOf(field);
@@ -326,7 +318,7 @@ export function normalizeMetaLead(lead: ParsedMetaLead): NormalizedSubmission {
       const value =
         question?.options.find((option) => option.key === field.value)?.value ??
         field.value;
-      return `${label.replace(/[:\s]+$/, '')}: ${value}`;
+      return { label: label.replace(/[:\s]+$/, ''), value };
     });
 
   return {
@@ -339,6 +331,7 @@ export function normalizeMetaLead(lead: ParsedMetaLead): NormalizedSubmission {
       position: position?.slice(0, 200) ?? null,
     },
     opportunity: { title: null, valueAmount: null, notes: null },
-    summaryLines,
+    summaryLines: answers.map(({ label, value }) => `${label}: ${value}`),
+    answers,
   };
 }
