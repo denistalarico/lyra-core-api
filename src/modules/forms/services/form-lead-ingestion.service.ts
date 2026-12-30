@@ -13,7 +13,6 @@ import { FormSubmissionEntity } from '../entities/form-submission.entity';
 import { hasLeadIdentity } from '../form-capture.mapper';
 import { mapLeadAnswers } from '../lead-answer-mapping';
 import {
-  FORM_CARD_COLORS,
   type FormSubmissionOutcome,
   type NormalizedLead,
   type NormalizedSubmission,
@@ -402,9 +401,8 @@ export class FormLeadIngestionService {
           ...(mapped ? { businessContext: mapped.businessContext } : {}),
           ...(mapped?.priority ? { priority: mapped.priority } : {}),
           assignedUserId: destination.ownerUserId ?? undefined,
-          ...(destination.cardColor
-            ? { cardColor: FORM_CARD_COLORS[destination.cardColor] }
-            : {}),
+          // No card color here: the "Cor automática" automation owns it in
+          // LeadFlow, matching on `source`.
           metadata: this.metadata(form, submission, campaignName),
         },
         {

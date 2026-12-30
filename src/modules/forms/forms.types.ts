@@ -81,9 +81,9 @@ export type FormDestination = {
   duplicateWindowDays: number;
   createContact: boolean;
   /**
-   * Color of the cards this form opens (e.g. Google Ads → amber). A key of
-   * {@link FORM_CARD_COLORS}: the Agency CRM stores the key, LeadFlow the hex.
-   * Only new opportunities get it; one that receives a repeat submission keeps its own.
+   * Color of the cards this form opens in the Agency CRM (a key of
+   * {@link FORM_CARD_COLORS}). Ignored for LeadFlow, where the "Cor automática"
+   * automation colors cards. Only new opportunities get it.
    */
   cardColor?: FormCardColor | null;
 };
