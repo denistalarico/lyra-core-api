@@ -104,6 +104,9 @@ export const FIXTURE_DELETE_ORDER: readonly string[] = [
   'crm_opportunities',
   'crm_stages',
   'crm_pipelines',
+  // Submissions reference their form.
+  'form_submissions',
+  'forms',
   'contacts',
   // Social Ads. The three child tables carry `ON DELETE CASCADE` foreign keys
   // to `social_ad_account_connections`, so the connection has to go last —

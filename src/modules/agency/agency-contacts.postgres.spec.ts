@@ -38,6 +38,8 @@ run('AgencyContactsService permanent deletion PostgreSQL', () => {
       'crm_opportunities',
       'crm_stages',
       'crm_pipelines',
+      'form_submissions',
+      'forms',
       'contacts',
     ]);
 
@@ -168,6 +170,32 @@ run('AgencyContactsService permanent deletion PostgreSQL', () => {
       contact_name: null,
       contact_email: null,
     });
+  });
+
+  it('unlinks a form submission and keeps it on record', async () => {
+    const contactId = await insertContact();
+    const [form] = await AgencyDataSource.query<Array<{ id: string }>>(
+      `INSERT INTO forms
+        (tenant_id,workspace_id,type,name,public_key,destination)
+       VALUES ($1,$2,'lead_capture','Form',$3,'{}'::jsonb)
+       RETURNING id`,
+      [tenantId, workspaceId, randomUUID()],
+    );
+    const [submission] = await AgencyDataSource.query<Array<{ id: string }>>(
+      `INSERT INTO form_submissions
+        (tenant_id,workspace_id,form_id,schema_version,source,payload,status,
+         contact_id,external_lead_id)
+       VALUES ($1,$2,$3,1,'meta_lead_ads','{}'::jsonb,'accepted',$4,$5)
+       RETURNING id`,
+      [tenantId, workspaceId, form.id, contactId, randomUUID()],
+    );
+    await expect(
+      service.permanentlyDeleteContact(ctx, contactId),
+    ).resolves.toEqual({ deleted: true });
+    const [row] = await AgencyDataSource.query<
+      Array<{ contact_id: string | null }>
+    >('SELECT contact_id FROM form_submissions WHERE id=$1', [submission.id]);
+    expect(row.contact_id).toBeNull();
   });
 
   it('does not expose or delete a contact from another workspace', async () => {

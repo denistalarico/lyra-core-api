@@ -1675,7 +1675,8 @@ export class AgencyContactsService {
   }
 
   /**
-   * LeadFlow records (conversations, opportunities, appointments, CSAT) survive
+   * LeadFlow records (conversations, opportunities, appointments, CSAT, form
+   * submissions) survive
    * the contact: they lose the link and go back to "no contact", offering
    * "add contact" again. The opportunity's contact snapshot is cleared with
    * it, since it is a copy of the deleted person's data. Commercial,
@@ -1702,6 +1703,9 @@ export class AgencyContactsService {
       'leadflow_csat_responses',
       'scheduled_items',
       'scheduled_item_participants',
+      // The received lead stays on record (and keeps the Meta/Google import
+      // from creating it again); only the link to the person goes.
+      'form_submissions',
     ]) {
       await manager.query(
         `UPDATE ${table} SET contact_id = NULL, updated_at = now() WHERE ${scope}`,
