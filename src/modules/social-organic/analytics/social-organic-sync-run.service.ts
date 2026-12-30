@@ -1,6 +1,13 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, IsNull, QueryFailedError, Repository } from 'typeorm';
+import {
+  DataSource,
+  In,
+  IsNull,
+  QueryFailedError,
+  Repository,
+  Raw,
+} from 'typeorm';
 import type { ResolvedOrganicAnalyticsCredential } from '../credentials/social-organic-credential.resolver';
 import { SocialOrganicCredentialResolver } from '../credentials/social-organic-credential.resolver';
 import { SocialOrganicAssetEntity } from '../entities/social-organic-asset.entity';
@@ -117,6 +124,8 @@ export class SocialOrganicSyncRunService {
           provider: In(SCHEDULED_ORGANIC_PROVIDERS),
           connectionStatus: 'connected',
           credentialRemovedAt: IsNull(),
+          // Pages connected from a form only receive leads: no insights.
+          metadata: Raw((column) => `${column} ->> 'leadAdsFormId' IS NULL`),
         },
       },
       order: { createdAt: 'ASC' },

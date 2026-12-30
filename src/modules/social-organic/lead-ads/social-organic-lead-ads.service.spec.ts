@@ -9,6 +9,8 @@ const PAGE = {
   pageId: '777',
   name: 'Página Fictícia',
   permission: 'ready' as const,
+  connectionId: 'connection-1',
+  leadAdsOnly: false,
   tenantId: 'tenant-1',
   workspaceId: 'ws-1',
   agencyClientId: null,

@@ -63,7 +63,13 @@ export function metaLeadsView(
 /** Page picker row (§5.4 `GET forms/meta-leads/pages`). */
 export type FormMetaLeadsPageView = Pick<
   OrganicLeadAdsPage,
-  'pageId' | 'name' | 'permission' | 'agencyClientId' | 'companyContextId'
+  | 'pageId'
+  | 'name'
+  | 'permission'
+  | 'agencyClientId'
+  | 'companyContextId'
+  | 'connectionId'
+  | 'leadAdsOnly'
 >;
 
 /**
@@ -112,15 +118,15 @@ export class FormMetaLeadsService implements OnModuleInit {
       workspaceId,
       ...(form ? { exact: formScope(form) } : {}),
     });
-    return pages.map(
-      ({ pageId, name, permission, agencyClientId, companyContextId }) => ({
-        pageId,
-        name,
-        permission,
-        agencyClientId,
-        companyContextId,
-      }),
-    );
+    return pages.map((page) => ({
+      pageId: page.pageId,
+      name: page.name,
+      permission: page.permission,
+      agencyClientId: page.agencyClientId,
+      companyContextId: page.companyContextId,
+      connectionId: page.connectionId,
+      leadAdsOnly: page.leadAdsOnly,
+    }));
   }
 
   async listPageForms(

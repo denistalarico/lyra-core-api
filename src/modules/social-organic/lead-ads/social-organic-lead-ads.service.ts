@@ -36,6 +36,9 @@ export type OrganicLeadAdsPage = OrganicLeadAdsScope & {
    * call is the real proof; this is the hint the panel can show beforehand.
    */
   permission: 'ready' | 'reconnect_required';
+  connectionId: string;
+  /** Connected from a form, for leads only (the form may disconnect it). */
+  leadAdsOnly: boolean;
 };
 
 export type OrganicLeadAdsSubscription =
@@ -113,6 +116,8 @@ export class SocialOrganicLeadAdsService {
       )
         ? 'ready'
         : 'reconnect_required',
+      connectionId: asset.connectionId,
+      leadAdsOnly: Boolean(asset.connection?.metadata?.leadAdsFormId),
     }));
   }
 

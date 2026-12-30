@@ -1,5 +1,6 @@
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -291,6 +292,16 @@ export class UpdateFormMetaLeadsDto {
   @IsOptional()
   @IsBoolean()
   sendTestLeadsToCrm?: boolean;
+}
+
+/** `POST forms/:id/meta-leads/connection/:connectionId/select`. */
+export class SelectFormMetaPagesDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @Matches(/^\d{1,30}$/, { each: true })
+  pageIds!: string[];
 }
 
 /** ML1: optional form whose exact scope filters the Page picker. */

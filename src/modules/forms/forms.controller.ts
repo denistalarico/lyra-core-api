@@ -33,6 +33,7 @@ import {
   MetaLeadsPagesQueryDto,
   PatchFormDto,
   RemoveFormQueryDto,
+  SelectFormMetaPagesDto,
   SetFormsAddonDto,
   UpdateFormGoogleAdsLeadsDto,
   UpdateFormInboundEmailDto,
@@ -44,6 +45,7 @@ import {
 } from './services/form-google-ads-leads.service';
 import { FormGoogleAdsLeadsImportService } from './services/form-google-ads-leads-import.service';
 import { FormInboundEmailService } from './services/form-inbound-email.service';
+import { FormMetaConnectionService } from './services/form-meta-connection.service';
 import { FormMetaLeadsService } from './services/form-meta-leads.service';
 import { FormsAddonService } from './services/forms-addon.service';
 import { FormsService } from './services/forms.service';
@@ -65,6 +67,7 @@ export class FormsController {
     private readonly googleAdsLeads: FormGoogleAdsLeadsService,
     private readonly googleAdsLeadsImport: FormGoogleAdsLeadsImportService,
     private readonly metaLeads: FormMetaLeadsService,
+    private readonly metaConnection: FormMetaConnectionService,
     private readonly files: FilesService,
   ) {}
 
@@ -352,6 +355,62 @@ export class FormsController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.metaLeads.importLeads(await this.forms.get(ctx, id));
+  }
+
+  /** Meta login to connect a Page in the form's company, for leads only. */
+  @Post(':id/meta-leads/connection')
+  @RequirePermission('agency.forms.forms.manage.admin')
+  async startMetaConnection(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.metaConnection.start(
+      await this.forms.get(ctx, id),
+      ctx.userId ?? null,
+    );
+  }
+
+  @Get(':id/meta-leads/connection/:connectionId')
+  @RequirePermission('agency.forms.forms.manage.admin')
+  async listMetaConnectionPages(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('connectionId', ParseUUIDPipe) connectionId: string,
+  ) {
+    return this.metaConnection.candidates(
+      await this.forms.get(ctx, id),
+      connectionId,
+    );
+  }
+
+  @Post(':id/meta-leads/connection/:connectionId/select')
+  @RequirePermission('agency.forms.forms.manage.admin')
+  async selectMetaConnectionPages(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('connectionId', ParseUUIDPipe) connectionId: string,
+    @Body() dto: SelectFormMetaPagesDto,
+  ) {
+    return this.metaConnection.select(
+      await this.forms.get(ctx, id),
+      ctx.userId ?? null,
+      connectionId,
+      dto.pageIds,
+    );
+  }
+
+  @Delete(':id/meta-leads/connection/:connectionId')
+  @RequirePermission('agency.forms.forms.manage.admin')
+  async disconnectMetaPage(
+    @RequestContextData() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('connectionId', ParseUUIDPipe) connectionId: string,
+  ) {
+    return this.metaConnection.disconnect(
+      await this.forms.get(ctx, id),
+      ctx.userId ?? null,
+      connectionId,
+    );
   }
 
   @Post(':id/inbound-email/test')

@@ -44,6 +44,11 @@ export type StartSocialOrganicConnectionInput = {
   provider: string;
   connectionMode?: string;
   allowedAssetTypes?: readonly string[];
+  /**
+   * Connection started from a form, to receive Meta leads only: its assets are
+   * never publish-enabled nor synced, and the callback returns to the form.
+   */
+  leadAdsFormId?: string;
 };
 
 export type HandleSocialOrganicCallbackInput =
@@ -155,6 +160,7 @@ export class SocialOrganicOAuthService {
         ...(input.allowedAssetTypes?.length
           ? { allowedAssetTypes: [...input.allowedAssetTypes] }
           : {}),
+        ...(input.leadAdsFormId ? { leadAdsFormId: input.leadAdsFormId } : {}),
       },
       credentialRemovedAt: null,
     });
@@ -178,17 +184,7 @@ export class SocialOrganicOAuthService {
       return this.buildFallbackRedirect('provider_not_configured');
     }
 
-    const navigation =
-      this.clientAreaSettings &&
-      typeof input.state === 'string' &&
-      input.state.length <= 512
-        ? await this.connectionsRepository
-            .findOne({
-              where: { oauthStateHash: hashOAuthState(input.state) },
-              select: { metadata: true },
-            })
-            .catch(() => null)
-        : null;
+    const startedFrom = await this.readStartMetadata(input.state);
     let outcome: CallbackOutcome;
 
     try {
@@ -202,10 +198,16 @@ export class SocialOrganicOAuthService {
       outcome = { ok: false, reason: 'callback_failed' };
     }
 
+    const leadAdsFormId = startedFrom?.leadAdsFormId;
+
     try {
       return clientAreaOAuthRedirect(
-        this.buildFrontendRedirect(hooks, outcome),
-        navigation?.metadata,
+        this.buildFrontendRedirect(
+          hooks,
+          outcome,
+          typeof leadAdsFormId === 'string' ? leadAdsFormId : null,
+        ),
+        startedFrom,
       );
     } catch (error) {
       this.logger.warn(
@@ -214,6 +216,23 @@ export class SocialOrganicOAuthService {
         }`,
       );
       return this.buildFallbackRedirect('callback_failed');
+    }
+  }
+
+  /**
+   * Where the login was started (form, Client Area), read before completing:
+   * the single-use state is gone afterwards. Never breaks the callback.
+   */
+  private async readStartMetadata(state: string | undefined) {
+    if (typeof state !== 'string' || state.length > 512) return undefined;
+    try {
+      const connection = await this.connectionsRepository.findOne({
+        where: { oauthStateHash: hashOAuthState(state) },
+        select: { metadata: true },
+      });
+      return connection?.metadata;
+    } catch {
+      return undefined;
     }
   }
 
@@ -391,7 +410,7 @@ export class SocialOrganicOAuthService {
           // remain NULL. Metadata is deliberately never inspected here.
           asset.assetTimezone =
             preparedTimezone ?? current?.assetTimezone ?? null;
-          asset.isPublishEnabled = true;
+          asset.isPublishEnabled = !connection.metadata.leadAdsFormId;
           asset.capabilitiesSnapshot = discovered.capabilities ?? {};
           asset.status = 'active';
           asset.lastHealthCheckAt = null;
@@ -766,10 +785,13 @@ export class SocialOrganicOAuthService {
   private buildFrontendRedirect(
     hooks: SocialOrganicOAuthProviderHooks,
     outcome: CallbackOutcome,
+    leadAdsFormId: string | null = null,
   ): string {
-    const redirect = new URL(
-      hooks.configuration.frontendRedirectUrl.toString(),
-    );
+    const configured = hooks.configuration.frontendRedirectUrl;
+    // Same web app; only the path changes, and the id is one we stored.
+    const redirect = leadAdsFormId
+      ? new URL(`/forms/${encodeURIComponent(leadAdsFormId)}`, configured)
+      : new URL(configured.toString());
     redirect.searchParams.set('integration', 'social-organic');
     redirect.searchParams.set('provider', hooks.configuration.provider);
 

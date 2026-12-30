@@ -41,6 +41,7 @@ import { FormGoogleAdsLeadsService } from './services/form-google-ads-leads.serv
 import { FormInboundEmailService } from './services/form-inbound-email.service';
 import { FormLeadContactResolver } from './services/form-lead-contact.resolver';
 import { FormLeadIngestionService } from './services/form-lead-ingestion.service';
+import { FormMetaConnectionService } from './services/form-meta-connection.service';
 import { FormMetaLeadsService } from './services/form-meta-leads.service';
 import { FormsAddonService } from './services/forms-addon.service';
 import { FormsService } from './services/forms.service';
@@ -104,6 +105,7 @@ import { GoogleAdsConversionUploadWorker } from './services/google-ads-conversio
     FormGoogleAdsLeadsService,
     FormGoogleAdsLeadsImportService,
     FormMetaLeadsService,
+    FormMetaConnectionService,
     FormEmailImapGateway,
     FormEmailAiExtractor,
     SettingsCryptoService,

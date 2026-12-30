@@ -114,6 +114,8 @@ function createHarness(
     assetResults?: unknown[];
     hooks?: SocialOrganicOAuthProviderHooks;
     crypto?: SettingsCryptoService;
+    /** What the callback reads before completing (client area / form return). */
+    navigation?: Partial<SocialOrganicConnectionEntity>;
   } = {},
 ) {
   const connectionBuilder = queryBuilder(options.connectionResults);
@@ -149,6 +151,7 @@ function createHarness(
       ...row,
     })),
     save: jest.fn(async (row: SocialOrganicConnectionEntity) => row),
+    findOne: jest.fn(async () => options.navigation ?? null),
     delete: jest.fn(async (criteria: unknown) => {
       void criteria;
       return { affected: 1 };
@@ -275,6 +278,26 @@ describe('SocialOrganicOAuthService', () => {
     );
     expect(JSON.stringify(row.metadata)).not.toContain('connection-token');
     expect(new URL(redirect).searchParams.get('status')).toBe('select_assets');
+  });
+
+  it('returns a connection started from a form to that form', async () => {
+    const harness = createHarness({
+      connectionResults: [connectionRow()],
+      navigation: { metadata: { leadAdsFormId: 'form-1' } },
+    });
+
+    const redirect = new URL(
+      await harness.service.handleCallback({
+        provider: PROVIDER,
+        state: 'valid-state',
+        code: 'authorization-code',
+      }),
+    );
+
+    expect(redirect.origin + redirect.pathname).toBe(
+      'https://app.example.test/forms/form-1',
+    );
+    expect(redirect.searchParams.get('status')).toBe('select_assets');
   });
 
   describe.each([
@@ -469,6 +492,38 @@ describe('SocialOrganicOAuthService', () => {
     });
     expect(JSON.stringify(view)).not.toContain('connection-token');
     expect(view.assets[0].maskedExternalAssetId).not.toBe('asset-external-1');
+  });
+
+  it('never enables publishing on a Page connected from a form', async () => {
+    const crypto = new SettingsCryptoService();
+    const row = connectionRow({
+      connectionStatus: 'awaiting_selection',
+      oauthStateHash: null,
+      accessTokenEncrypted: crypto.encrypt('connection-token'),
+      metadata: {
+        leadAdsFormId: 'form-1',
+        selectableAssets: [
+          { externalAssetId: 'asset-external-1', assetType: 'profile' },
+        ],
+      },
+    });
+    const harness = createHarness({
+      connectionResults: [row],
+      assetResults: [[]],
+      crypto,
+    });
+
+    await harness.service.select({
+      tenantId: 'tenant-a',
+      workspaceId: 'workspace-a',
+      agencyClientId: 'client-a',
+      userId: 'user-a',
+      provider: PROVIDER,
+      connectionId: row.id,
+      externalAssetIds: ['asset-external-1'],
+    });
+
+    expect(harness.savedAssets[0].isPublishEnabled).toBe(false);
   });
 
   it('persists a canonical provider-confirmed timezone without leaking provider metadata', async () => {
