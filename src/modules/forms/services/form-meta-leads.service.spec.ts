@@ -122,6 +122,7 @@ function setup(linked: FormEntity[] = [makeForm('form-1')]) {
     subscribe: jest.fn().mockResolvedValue('subscribed'),
     readLead: jest.fn().mockResolvedValue(graphLead()),
     listForms: jest.fn().mockResolvedValue([{ id: '55' }]),
+    listFormQuestions: jest.fn().mockResolvedValue([]),
     listFormLeads: jest
       .fn()
       .mockResolvedValue({ leads: [graphLead()], truncated: false }),
@@ -312,6 +313,37 @@ describe('FormMetaLeadsService admin (ML1)', () => {
     await expect(service.importLeads(makeForm('form-1'))).resolves.toEqual(
       expect.objectContaining({ read: 2, created: 1, duplicates: 1 }),
     );
+  });
+
+  it('does not import a Meta form that another linked form claims', async () => {
+    const catchAll = makeForm('form-1');
+    const { service, leadAds } = setup([
+      catchAll,
+      makeForm('form-2', { formIds: ['55'] }),
+    ]);
+    await service.importLeads(catchAll);
+    expect(leadAds.listFormLeads).not.toHaveBeenCalled();
+  });
+
+  it('automatic import takes only leads of the last 72 h', async () => {
+    const form = makeForm(
+      'form-1',
+      {},
+      { publishedAt: new Date('2026-11-01T00:00:00Z') },
+    );
+    const { service, insert, leadAds } = setup([form]);
+    leadAds.listFormLeads.mockResolvedValue({
+      leads: [
+        graphLead(),
+        graphLead({ id: '9000', created_time: '2026-11-10T08:00:00+0000' }),
+      ],
+      truncated: false,
+    });
+    await service.autoImport(new Date('2026-11-21T00:00:00Z'));
+    expect([
+      insert.execute.mock.calls.length,
+      firstValues(insert).externalLeadId,
+    ]).toEqual([1, '9001']);
   });
 
   it('refuses to import while the channel is off', async () => {

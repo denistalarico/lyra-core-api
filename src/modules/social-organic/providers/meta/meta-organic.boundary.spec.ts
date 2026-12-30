@@ -34,7 +34,7 @@ describe('Meta Organic boundaries', () => {
       // Ads
       'ads_management',
       'ads_read',
-      'pages_manage_ads',
+      // (`pages_manage_ads` left on 2026-12-30: Meta requires it to list lead forms and import leads.)
       'catalog_management',
       // Messaging / Inbox
       'pages_messaging',
@@ -54,7 +54,7 @@ describe('Meta Organic boundaries', () => {
     }
   });
 
-  it('declares exactly discovery, publishing, the two A1.1 analytics scopes and the two ML1 Lead Ads scopes — a single source of truth', () => {
+  it('declares exactly discovery, publishing, the two A1.1 analytics scopes and the three Lead Ads scopes — a single source of truth', () => {
     expect([...SOCIAL_META_ORGANIC_SCOPES].sort()).toEqual(
       [
         'business_management',
@@ -67,6 +67,7 @@ describe('Meta Organic boundaries', () => {
         'instagram_manage_insights',
         'leads_retrieval',
         'pages_manage_metadata',
+        'pages_manage_ads',
       ].sort(),
     );
   });

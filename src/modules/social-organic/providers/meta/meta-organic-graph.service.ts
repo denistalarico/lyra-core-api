@@ -759,6 +759,23 @@ export class MetaOrganicGraphService {
     return forms;
   }
 
+  /** Raw `questions` of one lead form: the type says which answer is the name, the phone… */
+  async getLeadFormQuestions(input: {
+    formId: string;
+    accessToken: string;
+  }): Promise<unknown[]> {
+    const url = this.graphUrl(encodeURIComponent(input.formId));
+    url.searchParams.set('fields', 'questions');
+    const data = await this.requestJson(
+      url,
+      this.authorized(input.accessToken),
+    );
+    if (!isRecord(data) || !Array.isArray(data.questions)) {
+      throw this.invalidResponse();
+    }
+    return data.questions as unknown[];
+  }
+
   /** Fields this app is subscribed to on the Page (`[]` when not installed). */
   async getPageSubscribedFields(input: {
     pageId: string;

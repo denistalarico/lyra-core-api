@@ -16,7 +16,11 @@ const PAGE = {
 };
 
 function setup(
-  assetScopes: string[] = ['leads_retrieval', 'pages_manage_metadata'],
+  assetScopes: string[] = [
+    'leads_retrieval',
+    'pages_manage_metadata',
+    'pages_manage_ads',
+  ],
 ) {
   const assets = {
     find: jest.fn().mockResolvedValue([

@@ -72,6 +72,8 @@ export const META_INSTAGRAM_PROVIDER = 'instagram';
  * the Page token) and `pages_manage_metadata` (install the app on the Page
  * with `subscribed_fields=leadgen`). Same rule: a Page connected before ML1
  * must be reconnected so its stamped scopes say so.
+ * `pages_manage_ads` (2026-12-30) is for `GET /{page-id}/leadgen_forms` and the
+ * lead import, refused without it in the smoke; the webhook read did not need it.
  */
 export const SOCIAL_META_ORGANIC_SCOPES = [
   'business_management',
@@ -84,12 +86,14 @@ export const SOCIAL_META_ORGANIC_SCOPES = [
   'instagram_manage_insights',
   'leads_retrieval',
   'pages_manage_metadata',
+  'pages_manage_ads',
 ] as const;
 
-/** ML1: the two scopes a Page connection must carry before Lead Ads are read. */
+/** ML1: the scopes a Page connection must carry for Lead Ads (webhook and import). */
 export const SOCIAL_META_LEAD_ADS_SCOPES = [
   'leads_retrieval',
   'pages_manage_metadata',
+  'pages_manage_ads',
 ] as const;
 
 export type MetaOrganicLoginConfig = FacebookLoginConfig;

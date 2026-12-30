@@ -43,6 +43,8 @@ type AdLeadSource = {
   agencySource: string;
   /** LeadFlow CRM `source` (free string). */
   leadflowSource: string;
+  /** `contacts.source` of a new contact (catalog code of the contact drawers). */
+  contactSource: string;
 };
 
 const AD_LEAD_SOURCES: Partial<
@@ -52,11 +54,13 @@ const AD_LEAD_SOURCES: Partial<
     provider: 'google_ads',
     agencySource: 'Google Ads',
     leadflowSource: 'google_ads',
+    contactSource: 'google_ads',
   },
   meta_lead_ads: {
     provider: 'meta_ads',
     agencySource: 'Meta Ads',
     leadflowSource: 'meta_lead_ads',
+    contactSource: 'meta_ads',
   },
 };
 
@@ -220,6 +224,7 @@ export class FormLeadIngestionService {
             formId: form.id,
             formName: form.name,
             ownerUserId: form.destination.ownerUserId,
+            source: AD_LEAD_SOURCES[submission.source]?.contactSource,
           });
           outcome.contactAction = 'created';
         } else outcome.contactAction = 'skipped';

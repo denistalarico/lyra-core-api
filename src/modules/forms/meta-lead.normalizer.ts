@@ -7,12 +7,22 @@ import type { NormalizedSubmission } from './forms.types';
  * `{ id, created_time, field_data: [{ name, values: [] }], ad_id, adset_id,
  * campaign_id, form_id, platform, is_organic }`.
  *
- * Standard questions arrive with Meta's own keys (`full_name`, `email`,
- * `phone_number`, …); custom questions with the key Meta derived from their
- * text. Unknown fields are ignored. Nothing here logs.
+ * Field names are not stable: a form built in Portuguese answers with
+ * `nome_completo` and `telefone` (seen in the 2026-12-30 smoke). The question
+ * `type` of the Meta form is the authority when it could be read; the name
+ * aliases below cover the rest. Unknown fields stay in the description.
+ * Nothing here logs.
  */
 
 export type MetaLeadField = { name: string; value: string };
+
+/** One question of the Meta form (`GET /{form-id}?fields=questions`). */
+export type MetaLeadQuestion = {
+  key: string;
+  type: string | null;
+  label: string | null;
+  options: Array<{ key: string; value: string }>;
+};
 
 export type ParsedMetaLead = {
   leadId: string;
@@ -26,6 +36,8 @@ export type ParsedMetaLead = {
   isTest: boolean;
   submittedAt: string | null;
   fields: MetaLeadField[];
+  /** Absent when the Meta form could not be read. */
+  questions?: MetaLeadQuestion[];
 };
 
 const MAX_FIELDS = 100;
@@ -38,6 +50,56 @@ const MAX_ID = 150;
  * lets D-L4 hold for Meta. Unverified until the first test lead (ML1 smoke).
  */
 const TEST_VALUE = /^<test lead: dummy data for /i;
+/** The tool fills the e-mail question with this instead of the placeholder. */
+const TEST_EMAIL = 'test@meta.com';
+
+/** Standard question `type` → the key this module reads. */
+const TYPE_KEYS: Record<string, string> = {
+  FULL_NAME: 'full_name',
+  FIRST_NAME: 'first_name',
+  LAST_NAME: 'last_name',
+  EMAIL: 'email',
+  WORK_EMAIL: 'work_email',
+  PHONE: 'phone_number',
+  WHATSAPP_NUMBER: 'phone_number',
+  WORK_PHONE_NUMBER: 'work_phone_number',
+  COMPANY_NAME: 'company_name',
+  JOB_TITLE: 'job_title',
+};
+
+/** Field names (folded: no accents, `_` between words) → the key this module reads. */
+const NAME_KEYS: Record<string, string> = {
+  full_name: 'full_name',
+  nome_completo: 'full_name',
+  nome: 'full_name',
+  nome_e_sobrenome: 'full_name',
+  nombre_completo: 'full_name',
+  first_name: 'first_name',
+  primeiro_nome: 'first_name',
+  last_name: 'last_name',
+  sobrenome: 'last_name',
+  email: 'email',
+  e_mail: 'email',
+  endereco_de_e_mail: 'email',
+  work_email: 'work_email',
+  e_mail_corporativo: 'work_email',
+  e_mail_de_trabalho: 'work_email',
+  phone_number: 'phone_number',
+  phone: 'phone_number',
+  telefone: 'phone_number',
+  numero_de_telefone: 'phone_number',
+  celular: 'phone_number',
+  whatsapp: 'phone_number',
+  numero_do_whatsapp: 'phone_number',
+  numero_de_whatsapp: 'phone_number',
+  work_phone_number: 'work_phone_number',
+  telefone_comercial: 'work_phone_number',
+  company_name: 'company_name',
+  nome_da_empresa: 'company_name',
+  empresa: 'company_name',
+  job_title: 'job_title',
+  cargo: 'job_title',
+};
 
 /** pt-BR labels of Meta's standard question keys that are not contact fields. */
 const FIELD_LABELS: Record<string, string> = {
@@ -118,7 +180,11 @@ export function parseMetaLead(
     isOrganic: root.is_organic === true || root.is_organic === 'true',
     isTest:
       fields.length > 0 &&
-      fields.every((field) => TEST_VALUE.test(field.value)),
+      fields.every(
+        (field) =>
+          TEST_VALUE.test(field.value) ||
+          field.value.toLowerCase() === TEST_EMAIL,
+      ),
     submittedAt: asIsoDate(root.created_time),
     fields,
   };
@@ -152,26 +218,69 @@ export function metaLeadAttribution(
   );
 }
 
+/** `questions` of a Meta form, keeping only what the normalizer reads. */
+export function parseMetaQuestions(raw: unknown): MetaLeadQuestion[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, MAX_FIELDS).flatMap((entry) => {
+    const item = asRecord(entry);
+    const key = asText(item?.key, 200);
+    if (!item || !key) return [];
+    const options = Array.isArray(item.options) ? item.options : [];
+    return [
+      {
+        key,
+        type: asText(item.type, 60),
+        label: asText(item.label, 200),
+        options: options.slice(0, MAX_FIELDS).flatMap((option) => {
+          const value = asText(asRecord(option)?.value, 200);
+          const optionKey = asText(asRecord(option)?.key, 200);
+          return value && optionKey ? [{ key: optionKey, value }] : [];
+        }),
+      },
+    ];
+  });
+}
+
+function fold(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
 function humanize(key: string): string {
   const text = key.replace(/[_?]+/g, ' ').replace(/\s+/g, ' ').trim();
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 export function normalizeMetaLead(lead: ParsedMetaLead): NormalizedSubmission {
+  const questions = new Map(
+    (lead.questions ?? []).map((q) => [q.key.toLowerCase(), q]),
+  );
+  const questionOf = (field: MetaLeadField) =>
+    questions.get(field.name.toLowerCase());
+  const typedKey = (field: MetaLeadField) =>
+    TYPE_KEYS[questionOf(field)?.type ?? ''];
+
   const values: NormalizedSubmission['values'] = {};
-  const first = new Map<string, MetaLeadField>();
-  const extras: MetaLeadField[] = [];
-  for (const field of lead.fields) {
-    const key = field.name.toLowerCase();
-    if (first.has(key)) extras.push(field);
-    else {
-      first.set(key, field);
-      values[field.name] = field.value;
-    }
+  for (const field of lead.fields) values[field.name] ??= field.value;
+
+  // Standard questions claim their key first, so a custom question with a
+  // look-alike name ("Telefone do sócio?") cannot take the contact's place.
+  const byKey = new Map<string, MetaLeadField>();
+  for (const field of [
+    ...lead.fields.filter((f) => typedKey(f)),
+    ...lead.fields.filter((f) => !typedKey(f)),
+  ]) {
+    const key = typedKey(field) ?? NAME_KEYS[fold(field.name)];
+    if (key && !byKey.has(key)) byKey.set(key, field);
   }
+
   const consumed = new Set<MetaLeadField>();
   const take = (key: string) => {
-    const field = first.get(key);
+    const field = byKey.get(key);
     if (field) consumed.add(field);
     return field?.value ?? null;
   };
@@ -180,7 +289,7 @@ export function normalizeMetaLead(lead: ParsedMetaLead): NormalizedSubmission {
     normalize: (value: string) => string | null,
   ) => {
     for (const key of keys) {
-      const field = first.get(key);
+      const field = byKey.get(key);
       const normalized = field ? normalize(field.value) : null;
       if (field && normalized) {
         consumed.add(field);
@@ -206,12 +315,19 @@ export function normalizeMetaLead(lead: ParsedMetaLead): NormalizedSubmission {
 
   // Whatever did not become a contact field stays visible as "label: value"
   // (custom questions included), so no answer is lost (D-L2).
-  const summaryLines = [...first.values(), ...extras]
+  const summaryLines = lead.fields
     .filter((field) => !consumed.has(field))
-    .map(
-      (field) =>
-        `${FIELD_LABELS[field.name.toLowerCase()] ?? humanize(field.name)}: ${field.value}`,
-    );
+    .map((field) => {
+      const question = questionOf(field);
+      const label =
+        question?.label ??
+        FIELD_LABELS[field.name.toLowerCase()] ??
+        humanize(field.name);
+      const value =
+        question?.options.find((option) => option.key === field.value)?.value ??
+        field.value;
+      return `${label.replace(/[:\s]+$/, '')}: ${value}`;
+    });
 
   return {
     values,

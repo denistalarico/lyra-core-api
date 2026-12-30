@@ -180,6 +180,21 @@ export class SocialOrganicLeadAdsService {
     }
   }
 
+  /** Best effort: `[]` on any failure, so a lead never waits on its form. */
+  async listFormQuestions(
+    page: Pick<OrganicLeadAdsPage, 'assetId'> & OrganicLeadAdsScope,
+    formId: string,
+  ): Promise<unknown[]> {
+    try {
+      return await this.graph.getLeadFormQuestions({
+        formId,
+        accessToken: await this.token(page),
+      });
+    } catch {
+      return [];
+    }
+  }
+
   async listFormLeads(
     page: OrganicLeadAdsPage,
     formId: string,

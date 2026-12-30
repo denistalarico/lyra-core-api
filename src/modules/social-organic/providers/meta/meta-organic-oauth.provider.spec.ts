@@ -88,11 +88,12 @@ describe('MetaOrganicOAuthProvider', () => {
       'instagram_manage_insights',
       'leads_retrieval',
       'pages_manage_metadata',
+      'pages_manage_ads',
     ]);
   });
 
-  it('the persisted scope contract (config_id-applied, not a URL param) contains exactly the 10 expected scopes', () => {
-    expect(SOCIAL_META_ORGANIC_SCOPES).toHaveLength(10);
+  it('the persisted scope contract (config_id-applied, not a URL param) contains exactly the 11 expected scopes', () => {
+    expect(SOCIAL_META_ORGANIC_SCOPES).toHaveLength(11);
     expect([...SOCIAL_META_ORGANIC_SCOPES].sort()).toEqual(
       [
         'business_management',
@@ -105,11 +106,13 @@ describe('MetaOrganicOAuthProvider', () => {
         'instagram_manage_insights',
         'leads_retrieval',
         'pages_manage_metadata',
+        'pages_manage_ads',
       ].sort(),
     );
   });
 
-  it('includes both ML1 Lead Ads scopes', () => {
+  it('includes the ML1 Lead Ads scopes', () => {
+    expect(SOCIAL_META_ORGANIC_SCOPES).toContain('pages_manage_ads');
     expect(SOCIAL_META_ORGANIC_SCOPES).toContain('leads_retrieval');
     expect(SOCIAL_META_ORGANIC_SCOPES).toContain('pages_manage_metadata');
   });
@@ -128,7 +131,7 @@ describe('MetaOrganicOAuthProvider', () => {
     for (const forbidden of [
       'ads_management',
       'ads_read',
-      'pages_manage_ads',
+      // (`pages_manage_ads` left on 2026-12-30: Meta requires it to list lead forms and import leads.)
       'catalog_management',
     ]) {
       expect(SOCIAL_META_ORGANIC_SCOPES).not.toContain(forbidden);

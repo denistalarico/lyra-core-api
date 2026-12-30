@@ -87,7 +87,13 @@ export class FormLeadContactResolver {
   async create(
     scope: FormContactScope,
     lead: NormalizedLead,
-    input: { formId: string; formName: string; ownerUserId: string | null },
+    input: {
+      formId: string;
+      formName: string;
+      ownerUserId: string | null;
+      /** Ad leads name their network; every other form stays `form`. */
+      source?: string;
+    },
   ): Promise<string> {
     const name = lead.name ?? lead.email ?? lead.phone ?? 'Lead de formulário';
     const [firstName, ...rest] = name.split(/\s+/).filter(Boolean);
@@ -101,7 +107,7 @@ export class FormLeadContactResolver {
           firstName: firstName ?? null,
           lastName: rest.length ? rest.join(' ') : null,
           jobTitle: lead.position,
-          source: 'form',
+          source: input.source ?? 'form',
           businessMode: 'agency_service',
           lifecycleStage: 'lead',
           lifecycleStages: ['lead'],

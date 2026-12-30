@@ -7,6 +7,7 @@ import {
   ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
@@ -35,6 +36,7 @@ import {
   metaLeadAttribution,
   normalizeMetaLead,
   parseMetaLead,
+  parseMetaQuestions,
 } from '../meta-lead.normalizer';
 import { FormLeadIngestionService } from './form-lead-ingestion.service';
 import { FormsAddonService } from './forms-addon.service';
@@ -46,6 +48,11 @@ const TEST_HELD_MESSAGE =
 /** 10 pages × 100 leads per Meta form and import. */
 const IMPORT_MAX_PAGES = 10;
 const MAX_LINKED_PAGES = 20;
+/**
+ * Automatic catch-up: Meta gives up redelivering a webhook after 36 h. Older
+ * leads only enter through the manual import.
+ */
+const AUTO_IMPORT_WINDOW_MS = 72 * 60 * 60 * 1000;
 
 export function metaLeadsView(
   form: Pick<FormEntity, 'metaLeads'>,
@@ -185,8 +192,48 @@ export class FormMetaLeadsService implements OnModuleInit {
     return metaLeadsView(fresh);
   }
 
-  /** Earlier leads through `GET /{form-id}/leads` (Meta keeps them for a limited time). */
-  async importLeads(form: FormEntity): Promise<FormMetaLeadsImportResult> {
+  /**
+   * Safety net for a lost notification: every 6 h reads the recent leads of
+   * each active form. Stored ones are skipped by `leadgen_id`.
+   */
+  @Cron('0 20 */6 * * *', {
+    name: 'forms-meta-leads-import',
+    waitForCompletion: true,
+  })
+  async autoImport(now: Date = new Date()): Promise<void> {
+    if (process.env.FORMS_META_LEADS_ENABLED === 'false') return;
+    const forms = await this.forms
+      .createQueryBuilder('f')
+      .where("f.status = 'active' AND f.type = 'lead_capture'")
+      .andWhere("f.meta_leads ->> 'enabled' = 'true'")
+      .getMany();
+    const windowStart = now.getTime() - AUTO_IMPORT_WINDOW_MS;
+    for (const form of forms) {
+      if (!metaLeadsView(form).pageIds.length) continue;
+      try {
+        if (!(await this.addon.isEnabled(form.tenantId, form.workspaceId)))
+          continue;
+        // Never before the form was published: history is a manual choice.
+        const since = new Date(
+          Math.max(windowStart, (form.publishedAt ?? now).getTime()),
+        );
+        await this.importLeads(form, since);
+      } catch (error) {
+        this.logger.warn(
+          `Automatic Meta leads import of form ${form.id} failed (${errorName(error)}).`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Earlier leads through `GET /{form-id}/leads` (Meta keeps them for a limited
+   * time). With `since` (automatic run), only newer ones, one page per form.
+   */
+  async importLeads(
+    form: FormEntity,
+    since?: Date,
+  ): Promise<FormMetaLeadsImportResult> {
     const settings = metaLeadsView(form);
     if (
       !settings.enabled ||
@@ -208,7 +255,7 @@ export class FormMetaLeadsService implements OnModuleInit {
       )) as Array<{ locked: boolean }>;
       if (!locked) throw new ConflictException('import_in_progress');
       try {
-        return await this.runImport(form, settings);
+        return await this.runImport(form, settings, since);
       } finally {
         await runner.query(
           'SELECT pg_advisory_unlock(hashtextextended($1, 0))',
@@ -223,6 +270,7 @@ export class FormMetaLeadsService implements OnModuleInit {
   private async runImport(
     form: FormEntity,
     settings: FormMetaLeads,
+    since?: Date,
   ): Promise<FormMetaLeadsImportResult> {
     const result: FormMetaLeadsImportResult = {
       read: 0,
@@ -238,19 +286,30 @@ export class FormMetaLeadsService implements OnModuleInit {
         const metaFormIds =
           settings.formIds ??
           (await this.leadAds.listForms(page)).map((metaForm) => metaForm.id);
+        const linked = await this.linkedForms(page, page.pageId);
         for (const metaFormId of metaFormIds) {
+          // Same owner as the webhook: a Meta form claimed by another Lyra
+          // form of this Page is not imported here too.
+          const owner = routeLead(linked, metaFormId);
+          if (owner && owner.id !== form.id) continue;
           const { leads, truncated } = await this.leadAds.listFormLeads(
             page,
             metaFormId,
-            IMPORT_MAX_PAGES,
+            since ? 1 : IMPORT_MAX_PAGES,
           );
           result.truncated ||= truncated;
+          let questions: ParsedMetaLead['questions'];
           for (const raw of leads) {
             const lead = parseMetaLead(raw, page.pageId);
             if (!lead) {
               result.skipped += 1;
               continue;
             }
+            if (
+              since &&
+              !(lead.submittedAt && new Date(lead.submittedAt) >= since)
+            )
+              continue;
             result.read += 1;
             lead.formId ??= metaFormId;
             if (
@@ -259,6 +318,8 @@ export class FormMetaLeadsService implements OnModuleInit {
                 lead.submittedAt < result.oldestSubmittedAt)
             )
               result.oldestSubmittedAt = lead.submittedAt;
+            questions ??= await this.questionsOf(page, metaFormId);
+            lead.questions = questions;
             const submission = await this.store(form, lead, 'api');
             if (!submission) {
               result.duplicates += 1;
@@ -282,8 +343,11 @@ export class FormMetaLeadsService implements OnModuleInit {
         );
       throw this.httpError(error);
     }
+    // An automatic run that found nothing keeps the last summary on the panel.
     await this.patchQuietly(form.id, {
-      lastImport: { ...result, at: new Date().toISOString() },
+      ...(!since || result.created
+        ? { lastImport: { ...result, at: new Date().toISOString() } }
+        : {}),
       lastImportError: null,
     });
     this.logger.log(
@@ -306,25 +370,7 @@ export class FormMetaLeadsService implements OnModuleInit {
     if (process.env.FORMS_META_LEADS_ENABLED === 'false')
       return { kind: 'unhandled', safeErrorCode: 'meta_leads_disabled' };
 
-    const linked = await this.forms
-      .createQueryBuilder('f')
-      .where('f.tenantId = :tenantId AND f.workspaceId = :workspaceId', scope)
-      .andWhere(
-        'f.agency_client_id IS NOT DISTINCT FROM CAST(:agencyClientId AS uuid)',
-        { agencyClientId: scope.agencyClientId },
-      )
-      .andWhere(
-        'f.company_context_id IS NOT DISTINCT FROM CAST(:companyContextId AS uuid)',
-        { companyContextId: scope.companyContextId },
-      )
-      .andWhere("f.status = 'active' AND f.type = 'lead_capture'")
-      .andWhere("f.meta_leads ->> 'enabled' = 'true'")
-      .andWhere(
-        "(f.meta_leads -> 'pageIds') @> jsonb_build_array(CAST(:pageId AS text))",
-        { pageId: notification.pageId },
-      )
-      .orderBy('f.createdAt', 'ASC')
-      .getMany();
+    const linked = await this.linkedForms(scope, notification.pageId);
 
     const form = routeLead(linked, notification.formId);
     if (!form) {
@@ -358,6 +404,8 @@ export class FormMetaLeadsService implements OnModuleInit {
     if (!lead) return { kind: 'unhandled', safeErrorCode: 'malformed_payload' };
     lead.formId ??= notification.formId;
     lead.adId ??= notification.adId;
+    if (lead.formId)
+      lead.questions = await this.questionsOf(scope, lead.formId);
 
     let submission: FormSubmissionEntity | null;
     try {
@@ -379,6 +427,44 @@ export class FormMetaLeadsService implements OnModuleInit {
     );
     await this.touch(form.id, lead.isTest, failed ? FAILED_MESSAGE : null);
     return { kind: 'processed' };
+  }
+
+  /** Active forms of exactly this scope that link the Page, oldest first. */
+  private linkedForms(
+    scope: OrganicLeadAdsScope,
+    pageId: string,
+  ): Promise<FormEntity[]> {
+    return this.forms
+      .createQueryBuilder('f')
+      .where('f.tenantId = :tenantId AND f.workspaceId = :workspaceId', {
+        tenantId: scope.tenantId,
+        workspaceId: scope.workspaceId,
+      })
+      .andWhere(
+        'f.agency_client_id IS NOT DISTINCT FROM CAST(:agencyClientId AS uuid)',
+        { agencyClientId: scope.agencyClientId },
+      )
+      .andWhere(
+        'f.company_context_id IS NOT DISTINCT FROM CAST(:companyContextId AS uuid)',
+        { companyContextId: scope.companyContextId },
+      )
+      .andWhere("f.status = 'active' AND f.type = 'lead_capture'")
+      .andWhere("f.meta_leads ->> 'enabled' = 'true'")
+      .andWhere(
+        "(f.meta_leads -> 'pageIds') @> jsonb_build_array(CAST(:pageId AS text))",
+        { pageId },
+      )
+      .orderBy('f.createdAt', 'ASC')
+      .getMany();
+  }
+
+  private async questionsOf(
+    page: Parameters<SocialOrganicLeadAdsService['listFormQuestions']>[0],
+    metaFormId: string,
+  ) {
+    return parseMetaQuestions(
+      await this.leadAds.listFormQuestions(page, metaFormId),
+    );
   }
 
   /** Inserts the submission; `null` when this lead was already stored. */

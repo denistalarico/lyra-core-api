@@ -2,6 +2,7 @@ import {
   metaLeadAttribution,
   normalizeMetaLead,
   parseMetaLead,
+  parseMetaQuestions,
 } from './meta-lead.normalizer';
 
 // Fictional lead: no real data in fixtures.
@@ -100,5 +101,70 @@ describe('Meta lead normalizer (ML1)', () => {
       }),
     );
     expect(lead?.fields).toEqual([]);
+  });
+});
+
+describe('Meta lead normalizer — localized field names', () => {
+  const localized = () =>
+    parseMetaLead(
+      raw({
+        field_data: [
+          { name: 'qual_seu_objetivo?', values: ['mais_vendas'] },
+          { name: 'nome_completo', values: ['Pessoa Fictícia'] },
+          { name: 'telefone', values: ['+5511900000000'] },
+          { name: 'email', values: ['lead.ficticio@example.com'] },
+        ],
+      }),
+    )!;
+
+  it('maps the Portuguese names to the contact without the form questions', () => {
+    const { lead, summaryLines } = normalizeMetaLead(localized());
+    expect([lead.name, lead.phone, summaryLines]).toEqual([
+      'Pessoa Fictícia',
+      '+5511900000000',
+      ['Qual seu objetivo: mais_vendas'],
+    ]);
+  });
+
+  it('trusts the question type over the name and uses the form labels', () => {
+    const lead = parseMetaLead(
+      raw({
+        field_data: [
+          { name: 'telefone', values: ['+5511911111111'] },
+          { name: 'seu_contato', values: ['+5511900000000'] },
+          { name: 'objetivo', values: ['mais_vendas'] },
+        ],
+      }),
+    )!;
+    lead.questions = parseMetaQuestions([
+      { key: 'telefone', type: 'CUSTOM', label: 'Telefone do sócio?' },
+      { key: 'seu_contato', type: 'PHONE', label: 'Telefone' },
+      {
+        key: 'objetivo',
+        type: 'CUSTOM',
+        label: 'Objetivo:',
+        options: [{ key: 'mais_vendas', value: 'Mais vendas' }],
+      },
+    ]);
+    const normalized = normalizeMetaLead(lead);
+    expect([normalized.lead.phone, normalized.summaryLines]).toEqual([
+      '+5511900000000',
+      ['Telefone do sócio?: +5511911111111', 'Objetivo: Mais vendas'],
+    ]);
+  });
+
+  it('recognizes the Testing Tool lead with its test@meta.com e-mail', () => {
+    const lead = parseMetaLead(
+      raw({
+        field_data: [
+          {
+            name: 'nome_completo',
+            values: ['<test lead: dummy data for nome_completo>'],
+          },
+          { name: 'email', values: ['test@meta.com'] },
+        ],
+      }),
+    );
+    expect(lead?.isTest).toBe(true);
   });
 });
