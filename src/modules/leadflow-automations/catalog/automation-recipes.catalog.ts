@@ -11,6 +11,7 @@ import type {
   LeadFlowAutomationTrigger,
   LeadFlowAutomationTriggerConfig,
 } from '../types/leadflow-automation.types';
+import { FIRST_CONTACT_RECIPE_KEY } from './first-contact.catalog';
 
 export type LeadFlowAutomationRecipeTier =
   | 'essential'
@@ -56,6 +57,8 @@ export const LEADFLOW_AUTOMATION_TRIGGER_KINDS: Record<
   'opportunity.score_changed': 'event',
   'opportunity.hot_lead_detected': 'event',
   'opportunity.won': 'event',
+  // A person asks from the card; no event carries it, so no rule ever matches.
+  'opportunity.first_contact_requested': 'derived',
   'opportunity.missing_fields_detected': 'derived',
   'appointment.created': 'event',
   'appointment.confirmation_pending': 'derived',
@@ -641,6 +644,31 @@ const OPTIONAL_SEEDS: RecipeSeed[] = [
       stopIfReplied: false,
       colorRules: [],
     },
+  },
+  {
+    key: FIRST_CONTACT_RECIPE_KEY,
+    templateVersion: 1,
+    requiredDependencies: [
+      LeadFlowAutomationDependency.EventFanOut,
+      LeadFlowAutomationDependency.MessageGeneration,
+    ],
+    name: 'Primeiro contato',
+    description:
+      'Libera o envio de uma mensagem modelo de WhatsApp para o lead que preencheu um formulário.',
+    category: LeadFlowAutomationCategory.Lifecycle,
+    tier: 'optional',
+    trigger: 'opportunity.first_contact_requested',
+    primaryAction: 'send_message',
+    whenLabel: 'Quando alguém da equipe envia pelo card da oportunidade.',
+    limitsLabel:
+      'Um envio por card, só para leads de formulário com aviso de WhatsApp; contato bloqueado ou que pediu para parar não recebe.',
+    conditionConfig: {
+      businessHoursOnly: false,
+      stopIfReplied: false,
+      stopIfHandoff: false,
+    },
+    messageConfig: { channel: 'whatsapp' },
+    extraSafetyRules: ['respect_explicit_contact_opt_out'],
   },
   {
     key: 'post_service_csat',

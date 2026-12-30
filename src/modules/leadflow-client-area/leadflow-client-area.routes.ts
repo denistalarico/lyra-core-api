@@ -130,6 +130,8 @@ crm('opportunity', 'PATCH', '/opportunities/:id');
 crm('opportunity', 'PATCH', '/opportunities/reorder');
 crm('opportunity', 'GET', '/opportunities/:id/fulfillment/notification');
 crm('opportunity', 'POST', '/opportunities/:id/fulfillment/notification');
+crm('opportunity', 'GET', '/opportunities/:id/first-contact');
+crm('opportunity', 'POST', '/opportunities/:id/first-contact');
 for (const [path, method] of [
   ['stage', 'PATCH'],
   ['status', 'PATCH'],

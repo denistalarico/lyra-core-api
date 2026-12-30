@@ -1066,6 +1066,29 @@ export class WhatsAppOutboundService {
     return ctx.workspaceId;
   }
 
+  /**
+   * The "Primeiro contato" template a person sends from a CRM card. Ownership of
+   * the thread does not hold it; block, opt-out and spam still do. `waId` is the
+   * number as WhatsApp knows it, which may differ from the one that was typed.
+   */
+  async sendFirstContactTemplate(input: {
+    conversation: InboxConversationEntity;
+    templateRef: string;
+    language: string;
+    parameters: readonly string[];
+    content: string;
+    automationId: string;
+    idempotencyKey: string;
+  }) {
+    const result = await this.sendAutomationTemplate({
+      ...input,
+      transactional: true,
+    });
+    this.assertAutomationSendConfirmed(result.message);
+    const meta = result.meta as Partial<MetaSendMessageResponse>;
+    return { message: result.message, waId: meta.contacts?.[0]?.wa_id ?? null };
+  }
+
   private async findOrCreateConversation(
     channel: InboxChannelEntity,
     externalThreadId: string,
@@ -1137,6 +1160,8 @@ export class WhatsAppOutboundService {
     idempotencyKey: string;
     outreach?: boolean;
     transactional?: boolean;
+    /** The sentence the thread shows; without it, the template name. */
+    content?: string;
   }) {
     await assertInboxContactNotBlocked(
       this.dataSource.manager,
@@ -1210,9 +1235,11 @@ export class WhatsAppOutboundService {
       messageType: 'template',
       // The parameters go in the thread's own record too: without them the
       // Inbox shows `[template:x]` for a message the lead read as a sentence.
-      content: input.parameters.length
-        ? `[template:${input.templateRef}] ${input.parameters.join(' · ')}`
-        : `[template:${input.templateRef}]`,
+      content:
+        input.content ??
+        (input.parameters.length
+          ? `[template:${input.templateRef}] ${input.parameters.join(' · ')}`
+          : `[template:${input.templateRef}]`),
       status: 'pending',
       attachments: [],
       metadata: {
@@ -1307,7 +1334,7 @@ export class WhatsAppOutboundService {
       await recordOutboundOnConversation(
         manager,
         input.conversation,
-        '[modelo de mensagem]',
+        input.content ?? '[modelo de mensagem]',
         sentAt,
       );
 

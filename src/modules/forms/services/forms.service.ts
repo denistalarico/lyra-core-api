@@ -96,6 +96,24 @@ function requireScope(ctx: RequestContext) {
   return { tenantId: ctx.tenantId, workspaceId: ctx.workspaceId };
 }
 
+/** Who declared the WhatsApp notice and when; never taken from the request. */
+function stampWhatsappConsent(
+  next: FormDestination,
+  previous: FormDestination | null,
+  userId: string | null | undefined,
+): FormDestination {
+  if (!next.whatsappConsent)
+    return { ...next, whatsappConsentAt: null, whatsappConsentByUserId: null };
+  const kept = previous?.whatsappConsent ? previous : null;
+  return {
+    ...next,
+    whatsappConsentAt: kept?.whatsappConsentAt ?? new Date().toISOString(),
+    whatsappConsentByUserId: kept
+      ? (kept.whatsappConsentByUserId ?? null)
+      : (userId ?? null),
+  };
+}
+
 @Injectable()
 export class FormsService {
   constructor(
@@ -213,7 +231,7 @@ export class FormsService {
       fields: validateFieldsConfig(dto.fields),
       presentation: validatePresentation(dto.presentation),
       tracking: validateTracking(dto.tracking),
-      destination,
+      destination: stampWhatsappConsent(destination, null, ctx.userId),
       security: validateSecurity(dto.security),
       afterSubmit: validateAfterSubmit(dto.afterSubmit),
       createdByUserId: ctx.userId ?? null,
@@ -247,7 +265,11 @@ export class FormsService {
     if (dto.destination !== undefined) {
       const destination = validateDestination(dto.destination);
       this.assertDestinationMatchesScope(destination, form.agencyClientId);
-      form.destination = destination;
+      form.destination = stampWhatsappConsent(
+        destination,
+        form.destination,
+        ctx.userId,
+      );
     }
     if (form.status === 'active') {
       this.assertCanPublish(form);

@@ -26,6 +26,42 @@ export class LeadFlowFulfillmentReplyAccessService {
     @InjectDataSource('agency') private readonly dataSource: DataSource,
   ) {}
 
+  /**
+   * Whether this person may open a new conversation: the reply level of the
+   * Inbox, before there is any thread to check record scope against.
+   */
+  async canStartConversation(
+    request: AuthenticatedRequest & { clientAreaContext?: ClientAreaContext },
+  ): Promise<boolean> {
+    const { user } = request;
+    if (user.surface === 'client_area') {
+      const inbox = request.clientAreaContext?.memberAccess?.leadflow_inbox;
+      return Boolean(inbox?.available && inbox.level !== 'viewer');
+    }
+    try {
+      await this.permissions.assertAny(
+        {
+          tenantId: user.tenantId,
+          workspaceId: user.workspaceId,
+          userId: user.sub,
+          role: user.role,
+        },
+        ['leadflow.inbox.conversation.reply.client'],
+        {
+          method: 'POST',
+          routePath: '/inbox/conversations',
+          params: {},
+          query: {},
+          body: {},
+        },
+      );
+      return true;
+    } catch (error) {
+      if (error instanceof ForbiddenException) return false;
+      throw error;
+    }
+  }
+
   async canReply(
     request: AuthenticatedRequest & { clientAreaContext?: ClientAreaContext },
     conversationId: string,

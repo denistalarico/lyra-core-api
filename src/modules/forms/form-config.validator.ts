@@ -215,6 +215,7 @@ export function validateDestination(input: unknown): FormDestination {
     createContact:
       input.createContact === undefined ? true : input.createContact === true,
     cardColor: cardColorOrNull(input.cardColor),
+    whatsappConsent: input.whatsappConsent === true,
   };
 }
 

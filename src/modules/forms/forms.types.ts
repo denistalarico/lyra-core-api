@@ -86,6 +86,14 @@ export type FormDestination = {
    * automation colors cards. Only new opportunities get it.
    */
   cardColor?: FormCardColor | null;
+  /**
+   * The form tells the person they will be contacted on WhatsApp. Without it
+   * the LeadFlow card offers no first-contact template. The server stamps who
+   * declared it and when.
+   */
+  whatsappConsent?: boolean;
+  whatsappConsentAt?: string | null;
+  whatsappConsentByUserId?: string | null;
 };
 
 /** Keys of the Agency card palette, with the LeadFlow preset hex for each. */

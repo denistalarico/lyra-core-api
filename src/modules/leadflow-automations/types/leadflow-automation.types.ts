@@ -30,6 +30,7 @@ export type LeadFlowAutomationTrigger =
   | 'opportunity.score_changed'
   | 'opportunity.hot_lead_detected'
   | 'opportunity.won'
+  | 'opportunity.first_contact_requested'
   | 'opportunity.missing_fields_detected'
   | 'appointment.created'
   | 'appointment.confirmation_pending'

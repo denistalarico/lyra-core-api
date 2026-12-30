@@ -50,6 +50,7 @@ import { FacebookMessengerOutboundController } from '../inbox/channels/facebook-
 import { SmsOutboundController } from '../inbox/channels/sms/sms-outbound.controller';
 import { InboxAgentSimulationController } from '../inbox/inbox-agent-simulation.controller';
 import { CrmController } from '../crm/crm.controller';
+import { LeadFlowFirstContactController } from '../leadflow-fulfillment/leadflow-first-contact.controller';
 import { LeadFlowFulfillmentNotificationController } from '../leadflow-fulfillment/leadflow-fulfillment-notification.controller';
 import { LeadFlowHistoryController } from '../leadflow-history/leadflow-history.controller';
 import { AgencyContactsController } from '../agency/agency-contacts.controller';
@@ -112,6 +113,7 @@ const controllers = [
   SmsOutboundController,
   CrmController,
   LeadFlowFulfillmentNotificationController,
+  LeadFlowFirstContactController,
   LeadFlowHistoryController,
   AgencyContactsController,
   LeadFlowAgendaController,
