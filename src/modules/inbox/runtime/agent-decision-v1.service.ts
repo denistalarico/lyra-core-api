@@ -1,3 +1,5 @@
+import { LeadFlowAgentType } from '../../leadflow-agents/enums/leadflow-agent-type.enum';
+import { activeAttendanceFlow } from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import type { AgendaSlotsLayer } from '../../appointments/agent-appointment-booking';
 import { Injectable, Logger } from '@nestjs/common';
 import { createHash } from 'crypto';
@@ -292,10 +294,54 @@ export class AgentDecisionV1Service {
   }
 }
 
+const CHANNEL_NAMES: Record<string, string> = {
+  whatsapp: 'WhatsApp',
+  sms: 'SMS',
+  phone: 'telefone',
+  email: 'e-mail',
+  instagram: 'Instagram',
+  facebook_messenger: 'Messenger',
+  facebook: 'Facebook',
+  webchat: 'chat do site',
+};
+
+/**
+ * D11 (the server enforces it in `agent-handoff-minimum`; this says why), with
+ * who asks for the data: the flow's steps when there is one, the server when
+ * there is none.
+ */
+function handoffMinimumPolicy(
+  agent: AgentPromptProfile | null | undefined,
+  channel: { type: string; phone: boolean; email: boolean } | null | undefined,
+): string[] {
+  const flow = Boolean(activeAttendanceFlow(agent?.attendance));
+  const reception = flow && agent?.type === LeadFlowAgentType.Reception;
+  const how = reception
+    ? 'Seu papel é entender o que o contato precisa e coletar o que o fluxo pede ANTES de transferir: pergunte você mesmo, uma coisa de cada vez, e não proponha handoff enquanto faltar um campo obrigatório ou você não souber o que ele precisa. Não saber responder (preço, entrega, prazo) não é motivo para transferir antes disso. Exceções: urgência, insistência em falar com uma pessoa ou recusa em informar. Engano, trote, spam ou assunto que a empresa não atende não se transfere: encerre pelo disposition.'
+    : flow
+      ? 'Quando uma etapa do fluxo pedir esses dados, pergunte você mesmo. Na hora de transferir, proponha handoff=true normalmente: se ainda faltar algo, o servidor segura a transferência e pede.'
+      : 'Quando precisar transferir, proponha handoff=true normalmente e não faça você o pedido desses dados: se faltar algo, o servidor segura a transferência e pede.';
+  const known = !channel
+    ? []
+    : [
+        `Canal desta conversa: ${CHANNEL_NAMES[channel.type] ?? 'mensagens'}. ${
+          channel.phone
+            ? 'O telefone do contato já está registrado: não peça telefone.'
+            : channel.email
+              ? 'O e-mail do contato já está registrado e basta para retorno: não peça telefone nem e-mail.'
+              : 'Este canal não informa telefone nem e-mail do contato: antes de transferir, é preciso ter um dos dois.'
+        }`,
+      ];
+  return [
+    `Mínimo antes de transferir, que vale sobre qualquer outra instrução de handoff: nome do contato e um telefone ou e-mail. Registre o que o contato informar em extracted_facts com field_key lead_name, phone ou email, com evidence_refs. ${how} Em risco ou emergência use urgency="urgent": a transferência é imediata.`,
+    ...known,
+  ];
+}
+
 @Injectable()
 export class AgentDecisionPromptBuilder {
   private readonly logger = new Logger(AgentDecisionPromptBuilder.name);
-  readonly version = 'leadflow-prompt-compiler-v22';
+  readonly version = 'leadflow-prompt-compiler-v23';
   /**
    * The fixed instructions alone take 18,000 to 26,000 characters; what is left
    * is the company's registration and the conversation.
@@ -331,6 +377,8 @@ export class AgentDecisionPromptBuilder {
     /** The free slots the server offers, in the company's time zone (AG7). */
     agendaSlots?: AgendaSlotsLayer | null;
     conversationProgress?: unknown;
+    /** The channel and what it already gives to reach the contact. */
+    channel?: { type: string; phone: boolean; email: boolean } | null;
     /** Where the conversation stands in the agent's flow, when it has one. */
     flowState?: AttendanceFlowState | null;
     /** Fields already known, so steps they fill can be offered as skips. */
@@ -387,7 +435,7 @@ export class AgentDecisionPromptBuilder {
       'Com fluxo, handoff=true somente com flow.transition="handoff" (e o inverso). Não afirme na conversa que a etapa mudou nem cite o fluxo ao contato.',
       'Em handoff, informe apenas que uma pessoa da equipe continuará por este mesmo canal.',
       // D11: the server enforces it (`agent-handoff-minimum`); this says why.
-      'Mínimo antes de transferir, que vale sobre qualquer outra instrução de handoff: nome do contato e um telefone ou e-mail (o número do WhatsApp já conta como telefone). Registre o que o contato informar em extracted_facts com field_key lead_name, phone ou email, com evidence_refs. Quando precisar transferir, proponha handoff=true normalmente e não faça você o pedido desses dados: se faltar algo, o servidor segura a transferência, pede uma única vez e transfere na resposta seguinte, informada ou não. Em risco ou emergência use urgency="urgent": a transferência é imediata.',
+      ...handoffMinimumPolicy(input.agent, input.channel),
       PHYSICAL_RISK_GUIDANCE,
       ...(process.env.LEADFLOW_HEALTH_RISK_GUIDANCE_ENABLED === 'true'
         ? [HEALTH_RISK_GUIDANCE]
@@ -460,8 +508,8 @@ export class AgentDecisionPromptBuilder {
     const platformLayer = this.layer(
       'platform_policy',
       input.farewellOnClose
-        ? 'platform-system-policy-v31'
-        : 'platform-system-policy-v30',
+        ? 'platform-system-policy-v33'
+        : 'platform-system-policy-v32',
       'trusted',
       platformPolicy,
     );

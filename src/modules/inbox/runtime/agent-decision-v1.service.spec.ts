@@ -198,8 +198,8 @@ describe('AgentDecision v1 schema and policy', () => {
     const on = build(true);
     expect(on.systemPolicy).toContain('Preencha sempre support');
     expect(on.systemPolicy).toContain('duas tentativas de solução');
-    expect(on.systemPolicy).toContain('platform-system-policy-v30');
-    expect(on.promptVersion).toBe('leadflow-prompt-compiler-v22');
+    expect(on.systemPolicy).toContain('platform-system-policy-v32');
+    expect(on.promptVersion).toBe('leadflow-prompt-compiler-v23');
     const off = build(false);
     expect(off.systemPolicy).not.toContain('Preencha sempre support');
     expect(on.promptHash).not.toBe(off.promptHash);

@@ -1,9 +1,12 @@
+import type { AttendanceFlow } from '../../leadflow-agents/catalog/attendance-flow.catalog';
+import { FlowKnownFields } from '../../leadflow-agents/catalog/attendance-flow.rule';
 import { factualReplyIsSupported } from '../services/inbox-agent-runtime.service';
 import type { AgentDecisionV1 } from './inbox-runtime.contracts';
 import {
   applyHandoffMinimum,
   handoffContactData,
-  isHandoffAskText,
+  handoffFlowFields,
+  askedByText,
   personName,
   readHandoffMinimum,
   recordHandoffMinimum,
@@ -138,7 +141,7 @@ describe('D11: the minimum before transferring', () => {
     expect(resolve(decision({ urgency: 'urgent' }))).toEqual({ kind: 'none' });
   });
 
-  it('asks once: the next message is transferred, answered or not', () => {
+  it('transfers on the next message when nothing was answered', () => {
     const next = { pending, inboundRef: 'message:2' };
     // The contact refused, or asked about something else.
     expect(resolve(decision({ handoff: false }), next)).toEqual({
@@ -169,6 +172,46 @@ describe('D11: the minimum before transferring', () => {
     ).toEqual({ kind: 'none' });
   });
 
+  it('asks for what is still missing while the contact keeps answering', () => {
+    const next = {
+      pending: { ...pending, missing: ['name', 'contact'] as const },
+      inboundRef: 'message:2',
+      data: { name: true, contact: false },
+    } as Parameters<typeof resolve>[1];
+    expect(resolve(decision({ handoff: false }), next)).toEqual({
+      kind: 'hold',
+      missing: ['contact'],
+    });
+    // A transfer asked again with nothing new goes through.
+    expect(resolve(decision(), { ...next, data: nothing })).toMatchObject({
+      kind: 'release',
+    });
+  });
+
+  it('keeps a reception on its flow until the data is there', () => {
+    const field = { key: 'need', label: 'Dúvida principal' };
+    expect(resolve(decision(), { data: complete, required: [field] })).toEqual({
+      kind: 'hold',
+      missing: ['field:need'],
+      field,
+    });
+    const asked = {
+      pending: { ...pending, missing: ['name', 'contact'] as const },
+      inboundRef: 'message:2',
+      required: [],
+    } as Parameters<typeof resolve>[1];
+    // The model is still collecting: its reply stands, the wait goes on.
+    expect(resolve(decision({ handoff: false }), asked)).toEqual({
+      kind: 'waiting',
+      missing: ['name', 'contact'],
+    });
+    // Asking for the transfer again with nothing new: the contact will not say.
+    expect(resolve(decision(), asked)).toMatchObject({ kind: 'release' });
+    expect(
+      resolve(decision({ handoff: false }), { ...asked, data: complete }),
+    ).toMatchObject({ kind: 'release' });
+  });
+
   it('asks instead of transferring, and keeps the flow where it was', () => {
     const held = applyHandoffMinimum(
       decision(),
@@ -184,7 +227,7 @@ describe('D11: the minimum before transferring', () => {
       proposed_actions: [],
     });
     expect(held.reply).toContain('telefone ou e-mail');
-    expect(isHandoffAskText(held.reply as string)).toBe(true);
+    expect(askedByText(held.reply as string)).toEqual(['contact']);
   });
 
   it('carries the reason and the route to the released transfer', () => {
@@ -231,7 +274,7 @@ describe('D11: the minimum before transferring', () => {
     );
     expect(readHandoffMinimum(held)).toEqual({
       have: { name: true, contact: false },
-      pending: { ...pending, routeId: null },
+      pending: { ...pending, routeId: null, missing: ['contact'] },
     });
     const released = recordHandoffMinimum(held, {
       data: nothing,
@@ -260,5 +303,60 @@ describe('D11: the minimum before transferring', () => {
         );
         expect(factualReplyIsSupported(reply as string, '')).toBe(true);
       }
+  });
+
+  it('asks for a flow field by its label', () => {
+    const field = { key: 'need', label: 'Dúvida principal' };
+    const { reply } = applyHandoffMinimum(
+      decision(),
+      { kind: 'hold', missing: ['field:need'], field },
+      'pt',
+    );
+    expect(reply).toContain('Dúvida principal');
+    expect(askedByText(reply as string, [field])).toEqual(['field:need']);
+    expect(factualReplyIsSupported(reply as string, '')).toBe(true);
+  });
+});
+
+describe('D11: the flow fields a reception still owes', () => {
+  const flow = {
+    version: 1,
+    entryNodeId: 'greet',
+    nodes: [
+      { id: 'greet', type: 'greeting', title: 'Abertura', next: 'details' },
+      {
+        id: 'details',
+        type: 'collect_info',
+        title: 'Entender',
+        next: 'call',
+        collects: [
+          { key: 'lead_name', label: 'Nome' },
+          { key: 'need', label: 'Dúvida principal' },
+        ],
+      },
+      { id: 'call', type: 'handoff', title: 'Chamar' },
+    ],
+  } as unknown as AttendanceFlow;
+  const owed = (facts: AgentDecisionV1['extracted_facts']) =>
+    handoffFlowFields({
+      flow,
+      state: null,
+      known: new FlowKnownFields(),
+      facts,
+    });
+
+  it('looks ahead to the transfer and counts what this decision gives', () => {
+    expect(owed([])).toEqual([{ key: 'need', label: 'Dúvida principal' }]);
+    expect(
+      owed([
+        {
+          field_key: 'need',
+          value: 'preço e entrega',
+          evidence_refs: ['message:1'],
+          confidence: 0.9,
+          requires_confirmation: false,
+        },
+      ] as AgentDecisionV1['extracted_facts']),
+    ).toEqual([]);
   });
 });

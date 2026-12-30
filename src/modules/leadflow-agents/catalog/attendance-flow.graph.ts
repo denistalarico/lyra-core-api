@@ -89,6 +89,33 @@ function filled(
 }
 
 /**
+ * Required fields the conversation still lacks before a transfer: the steps
+ * already walked, the current one and what follows it in line. A ramo not yet
+ * chosen hides what is beyond it.
+ */
+export function missingFlowFields(
+  flow: AttendanceFlow,
+  state: AttendanceFlowState | null,
+  known: KnownFlowFields,
+): AttendanceFlowCollect[] {
+  const walked = new Set<string>();
+  for (let id = state?.nodeId ?? flow.entryNodeId; id && !walked.has(id); ) {
+    walked.add(id);
+    id = flowNodeById(flow, id)?.next ?? '';
+  }
+  for (const id of state?.visited ?? []) walked.add(id);
+  return [...walked].flatMap((id) => {
+    const node = flowNodeById(flow, id);
+    if (node?.type !== 'collect_info') return [];
+    const holds = conditionHolds(node, known);
+    if (holds === false || holds === null) return [];
+    return (node.collects ?? []).filter(
+      (collect) => requiredCollect(collect, known) && !filled(collect, known),
+    );
+  });
+}
+
+/**
  * A step the model may merge into the previous reply or pass over: a greeting,
  * a step whose condition does not hold (or that the model judges), or a
  * collection whose required fields the contact already gave (so one message

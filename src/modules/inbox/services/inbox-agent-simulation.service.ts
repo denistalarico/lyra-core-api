@@ -1,3 +1,4 @@
+import { LeadFlowAgentType } from '../../leadflow-agents/enums/leadflow-agent-type.enum';
 import {
   registeredOffers,
   scopeCompanyContext,
@@ -85,9 +86,11 @@ import {
 import { InboxProviderService } from '../runtime/inbox-provider.service';
 import {
   applyHandoffMinimum,
+  askedByText,
+  channelReach,
+  handoffFlowFields,
   handoffContactData,
   type HandoffMinimumOutcome,
-  isHandoffAskText,
   resolveHandoffMinimum,
 } from '../runtime/agent-handoff-minimum';
 import {
@@ -262,8 +265,11 @@ export class InboxAgentSimulationService {
             }),
         )
       : [];
+    const channelType = dto.channelType ?? 'whatsapp';
+    const reach = channelReach(channelType);
     const canonicalFacts = canonicalConversationFacts({
       conversationTitle: dto.leadName ?? null,
+      reach,
     });
     const leadName =
       typeof canonicalFacts.lead_name?.value === 'string'
@@ -387,6 +393,7 @@ export class InboxAgentSimulationService {
       ),
       businessModeVersion: template?.version ?? 1,
       firstAgentReply: priorAgentReplies === 0,
+      channel: { type: channelType, ...reach },
       appointmentHandoffMode:
         rolePolicy.appointmentHandoff && isAppointmentHandoffMode(template),
       appointmentRequest,
@@ -705,16 +712,19 @@ export class InboxAgentSimulationService {
         supportOutcome,
         farewellLanguageOf(agentProfile),
       );
-    // D11, as the live runtime: the simulated contact is a WhatsApp one (the
-    // phone is known), and the server's question in the last reply is what
-    // says the transfer is waiting.
-    const lastAgentText = lastAgent?.content ?? '';
+    // D11, as the live runtime: the channel of the simulated contact says
+    // whether the phone is known, and the server's question in the last reply
+    // is what says the transfer is waiting.
+    const asked = askedByText(
+      lastAgent?.content ?? '',
+      (attendanceFlow?.nodes ?? []).flatMap((node) => node.collects ?? []),
+    );
     const handoffOutcome: HandoffMinimumOutcome =
       !decision || inboundSuppresses(inboundOutcome)
         ? { kind: 'none' }
         : resolveHandoffMinimum(decision, {
             data: handoffContactData({
-              channelType: 'whatsapp',
+              channelType,
               names: [dto.leadName, dto.flowState?.knownValues?.lead_name],
               contacts: [],
               inboundTexts: [],
@@ -722,8 +732,9 @@ export class InboxAgentSimulationService {
                 .filter((fact) => fact.evidence_refs.length > 0)
                 .map((fact) => ({ key: fact.field_key, value: fact.value })),
             }),
-            pending: isHandoffAskText(lastAgentText)
+            pending: asked
               ? {
+                  missing: asked,
                   reason: null,
                   routeId: null,
                   inboundRef: null,
@@ -733,6 +744,16 @@ export class InboxAgentSimulationService {
             inboundRef: lastLead?.evidenceRef ?? null,
             ownershipVersion: ownership.version,
             disposition: dispositionOutcome,
+            ...(attendanceFlow && agent.type === LeadFlowAgentType.Reception
+              ? {
+                  required: handoffFlowFields({
+                    flow: attendanceFlow,
+                    state: sentState,
+                    known: knownFlowFieldsFrom(previous, canonicalFacts),
+                    facts: decision.extracted_facts,
+                  }),
+                }
+              : {}),
           });
     if (decision)
       decision = applyHandoffMinimum(

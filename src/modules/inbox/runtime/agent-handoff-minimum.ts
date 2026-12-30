@@ -1,17 +1,28 @@
+import type {
+  AttendanceFlow,
+  AttendanceFlowState,
+} from '../../leadflow-agents/catalog/attendance-flow.catalog';
+import { missingFlowFields } from '../../leadflow-agents/catalog/attendance-flow.graph';
+import type { FlowKnownFields } from '../../leadflow-agents/catalog/attendance-flow.rule';
 import type { DispositionOutcome } from './agent-disposition';
 import type { AgentDecisionV1 } from './inbox-runtime.contracts';
 
 /**
  * D11 — the minimum before the agent transfers a conversation to a person:
  * the contact's name and a phone or an e-mail. The server guarantees it: a
- * transfer asked for without them is held, the server asks once, and the next
- * message of the contact is transferred with or without the answer (a refusal,
- * or "I want a person", never keeps them waiting). Risk or emergency
- * (`urgency: urgent`) is transferred at once.
+ * transfer asked for without them is held and the server asks. While the
+ * contact keeps answering, it asks for what is still missing; a transfer asked
+ * again with nothing new (a refusal, "I want a person") goes through, so nobody
+ * is kept waiting. Risk or emergency (`urgency: urgent`) is transferred at once.
+ *
+ * A reception working from a flow also owes the flow's required fields: its
+ * role is to collect them before the transfer.
  */
 export const HANDOFF_MINIMUM_METADATA_KEY = 'leadflowHandoffMinimum';
 
-export type HandoffMissing = 'name' | 'contact';
+export type HandoffMissing = 'name' | 'contact' | `field:${string}`;
+/** A required flow field besides name, phone and e-mail. */
+export type HandoffField = { key: string; label: string };
 export type HandoffContactData = { name: boolean; contact: boolean };
 
 type PendingHandoff = {
@@ -19,6 +30,8 @@ type PendingHandoff = {
   routeId: string | null;
   inboundRef: string | null;
   ownershipVersion: number;
+  /** What was missing when the server asked. */
+  missing?: HandoffMissing[];
 };
 
 export type HandoffMinimumState = {
@@ -28,7 +41,9 @@ export type HandoffMinimumState = {
 
 export type HandoffMinimumOutcome =
   | { kind: 'none' }
-  | { kind: 'hold'; missing: HandoffMissing[] }
+  | { kind: 'hold'; missing: HandoffMissing[]; field?: HandoffField }
+  /** A transfer is pending and the agent is still collecting: nothing changes. */
+  | { kind: 'waiting'; missing: HandoffMissing[] }
   | { kind: 'release'; reason: string | null; routeId: string | null };
 
 /** The reason recorded when the pending transfer had none. */
@@ -63,6 +78,46 @@ export function textHasContact(text: string): boolean {
 }
 
 const PHONE_CHANNELS = new Set(['whatsapp', 'sms', 'phone', 'email']);
+
+/** What the channel, or the contact's record, already gives to reach them. */
+export function channelReach(
+  channelType: string | null | undefined,
+  metadata?: Record<string, unknown> | null,
+): { phone: boolean; email: boolean } {
+  const filled = (value: unknown) =>
+    typeof value === 'string' && value.trim().length > 0;
+  return {
+    phone:
+      ['whatsapp', 'sms', 'phone'].includes(channelType ?? '') ||
+      filled(metadata?.contactPhone),
+    email: channelType === 'email' || filled(metadata?.contactEmail),
+  };
+}
+
+const IDENTITY_FIELDS = new Set(['lead_name', 'phone', 'email']);
+
+/**
+ * The flow fields a reception still owes before transferring, counting what
+ * this decision registers. Name, phone and e-mail are the minimum itself.
+ */
+export function handoffFlowFields(input: {
+  flow: AttendanceFlow;
+  state: AttendanceFlowState | null;
+  known: FlowKnownFields;
+  facts: AgentDecisionV1['extracted_facts'];
+}): HandoffField[] {
+  for (const fact of input.facts)
+    if (
+      fact.value !== null &&
+      fact.evidence_refs.length > 0 &&
+      fact.confidence >= 0.65 &&
+      !fact.requires_confirmation
+    )
+      input.known.setValue(fact.field_key, fact.value);
+  return missingFlowFields(input.flow, input.state, input.known)
+    .filter((collect) => !IDENTITY_FIELDS.has(collect.key))
+    .map(({ key, label }) => ({ key, label }));
+}
 
 export function handoffContactData(input: {
   /** A WhatsApp, SMS, phone or e-mail thread already is a way to reach them. */
@@ -118,6 +173,11 @@ export function resolveHandoffMinimum(
     inboundRef: string | null;
     ownershipVersion: number;
     disposition?: DispositionOutcome;
+    /**
+     * Only for a reception working from a flow: the flow fields still missing
+     * (empty when there are none). Present = the transfer waits for the data.
+     */
+    required?: HandoffField[];
   },
 ): HandoffMinimumOutcome {
   // The contact gave the whole service up: nothing to transfer.
@@ -128,25 +188,39 @@ export function resolveHandoffMinimum(
     (end?.kind === 'stop' && end.disposition === 'declined')
   )
     return { kind: 'none' };
-  const { data, pending } = context;
-  // Asked once, and the contact has written again since.
-  if (
-    pending &&
-    pending.ownershipVersion === context.ownershipVersion &&
-    pending.inboundRef !== context.inboundRef
-  )
-    return {
-      kind: 'release',
-      reason: pending.reason,
-      routeId: pending.routeId,
-    };
-  if (!decision.handoff || decision.urgency === 'urgent')
-    return { kind: 'none' };
+  const { data, pending, required } = context;
   const missing: HandoffMissing[] = [
     ...(data.name ? [] : (['name'] as const)),
     ...(data.contact ? [] : (['contact'] as const)),
+    ...(required ?? []).map((field) => `field:${field.key}` as const),
   ];
-  return missing.length ? { kind: 'hold', missing } : { kind: 'none' };
+  const hold: HandoffMinimumOutcome = {
+    kind: 'hold',
+    missing,
+    ...(required?.length ? { field: required[0] } : {}),
+  };
+  // Asked, and the contact has written again since.
+  const asked =
+    pending &&
+    pending.ownershipVersion === context.ownershipVersion &&
+    pending.inboundRef !== context.inboundRef
+      ? pending
+      : null;
+  const release: HandoffMinimumOutcome | null = asked
+    ? { kind: 'release', reason: asked.reason, routeId: asked.routeId }
+    : null;
+  if (decision.urgency === 'urgent') return release ?? { kind: 'none' };
+  if (asked && release) {
+    if (!missing.length) return release;
+    const answered = (asked.missing ?? []).some(
+      (item) => !missing.includes(item),
+    );
+    // A reception goes on with its flow until it asks for the transfer again.
+    if (required && !decision.handoff) return { kind: 'waiting', missing };
+    return answered ? hold : release;
+  }
+  if (!decision.handoff) return { kind: 'none' };
+  return missing.length ? hold : { kind: 'none' };
 }
 
 type Language = 'pt' | 'en' | 'es';
@@ -175,6 +249,25 @@ const ASK_TEXT: Record<Language, Record<string, string>> = {
   },
 };
 
+const ASK_FIELD_TEXT: Record<Language, [string, string]> = {
+  pt: ['Antes de eu chamar alguém da equipe, pode me contar: ', '?'],
+  en: ['Before I call someone from the team, could you tell me: ', '?'],
+  es: ['Antes de llamar a alguien del equipo, ¿me puedes contar: ', '?'],
+};
+
+function askText(
+  language: Language,
+  outcome: { missing: HandoffMissing[]; field?: HandoffField },
+): string {
+  const identity = outcome.missing.filter(
+    (item) => item === 'name' || item === 'contact',
+  );
+  if (identity.length || !outcome.field)
+    return ASK_TEXT[language][identity.join(',')];
+  const [before, after] = ASK_FIELD_TEXT[language];
+  return `${before}${outcome.field.label}${after}`;
+}
+
 const RELEASE_TEXT: Record<Language, string> = {
   pt: 'Certo! Uma pessoa da equipe vai continuar com você por aqui.',
   en: 'All right! Someone from the team will continue with you here.',
@@ -186,11 +279,23 @@ function languageOf(language: string): Language {
   return code.startsWith('en') ? 'en' : code.startsWith('es') ? 'es' : 'pt';
 }
 
-/** Whether a message is the server's question (the simulation keeps no state). */
-export function isHandoffAskText(text: string): boolean {
-  return Object.values(ASK_TEXT).some((texts) =>
-    Object.values(texts).includes(text.trim()),
-  );
+/**
+ * What the server asked for, when a message is its question; null otherwise.
+ * For the simulation, which keeps no state.
+ */
+export function askedByText(
+  text: string,
+  fields: HandoffField[] = [],
+): HandoffMissing[] | null {
+  const asked = text.trim();
+  for (const texts of Object.values(ASK_TEXT))
+    for (const [key, value] of Object.entries(texts))
+      if (value === asked) return key.split(',') as HandoffMissing[];
+  for (const [before, after] of Object.values(ASK_FIELD_TEXT))
+    for (const field of fields)
+      if (asked === `${before}${field.label}${after}`)
+        return [`field:${field.key}`];
+  return null;
 }
 
 /**
@@ -202,7 +307,7 @@ export function applyHandoffMinimum(
   outcome: HandoffMinimumOutcome,
   language: string,
 ): AgentDecisionV1 {
-  if (outcome.kind === 'none') return decision;
+  if (outcome.kind === 'none' || outcome.kind === 'waiting') return decision;
   const others = decision.proposed_actions.filter(
     (action) => action.type !== 'handoff',
   );
@@ -211,7 +316,7 @@ export function applyHandoffMinimum(
     return {
       ...decision,
       ...quiet,
-      reply: ASK_TEXT[languageOf(language)][outcome.missing.join(',')],
+      reply: askText(languageOf(language), outcome),
       handoff: false,
       handoff_reason: null,
       handoff_route_id: null,
@@ -260,18 +365,23 @@ export function recordHandoffMinimum(
   const pending: PendingHandoff | null =
     input.outcome.kind === 'hold'
       ? {
-          reason: input.original.handoff_reason,
-          routeId: input.original.handoff_route_id ?? null,
+          reason:
+            input.original.handoff_reason ?? before.pending?.reason ?? null,
+          routeId:
+            input.original.handoff_route_id ?? before.pending?.routeId ?? null,
           inboundRef: input.inboundRef,
           ownershipVersion: input.ownershipVersion,
+          missing: input.outcome.missing,
         }
-      : input.outcome.kind === 'release'
-        ? null
-        : before.pending &&
-            before.pending.ownershipVersion === input.ownershipVersion &&
-            before.pending.inboundRef === input.inboundRef
-          ? before.pending
-          : null;
+      : input.outcome.kind === 'waiting' && before.pending
+        ? { ...before.pending, missing: input.outcome.missing }
+        : input.outcome.kind === 'release'
+          ? null
+          : before.pending &&
+              before.pending.ownershipVersion === input.ownershipVersion &&
+              before.pending.inboundRef === input.inboundRef
+            ? before.pending
+            : null;
   if (!have.name && !have.contact && !pending) return metadata;
   return { ...metadata, [HANDOFF_MINIMUM_METADATA_KEY]: { have, pending } };
 }

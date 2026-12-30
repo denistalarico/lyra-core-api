@@ -507,6 +507,8 @@ export class InboxFlowTestService {
           {
             messages,
             leadName: 'Maria Souza',
+            // The demanding case: no phone given by the channel.
+            channelType: 'webchat',
             flowState,
             scopeRedirected,
             outOfScopeStreak,

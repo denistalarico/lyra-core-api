@@ -115,6 +115,11 @@ export class SimulateAgentDecisionDto {
   @Type(() => SimulatedMessageDto)
   messages!: SimulatedMessageDto[];
 
+  /** Channel of the simulated contact; absent = WhatsApp (phone known). */
+  @IsOptional()
+  @IsIn(['whatsapp', 'sms', 'instagram', 'facebook_messenger', 'webchat'])
+  channelType?: string;
+
   /** The name the channel would show for the contact (WhatsApp profile name). */
   @IsOptional()
   @IsString()

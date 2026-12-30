@@ -49,6 +49,7 @@ import {
 } from '../../crm/services/crm-stage-transition-policy.service';
 import { LeadFlowAgentEntity } from '../../leadflow-agents/entities/leadflow-agent.entity';
 import { LeadFlowAgentChannelBindingEntity } from '../../leadflow-agents/entities/leadflow-agent-channel-binding.entity';
+import { LeadFlowAgentType } from '../../leadflow-agents/enums/leadflow-agent-type.enum';
 import { LeadFlowAgentVersionEntity } from '../../leadflow-agents/entities/leadflow-agent-version.entity';
 import { LeadFlowOperationsActionEntity } from '../../leadflow-agents/entities/leadflow-operations-action.entity';
 import {
@@ -181,6 +182,8 @@ import {
 } from '../runtime/conversation-playbook-state.service';
 import {
   applyHandoffMinimum,
+  channelReach,
+  handoffFlowFields,
   handoffContactData,
   type HandoffMinimumOutcome,
   personName,
@@ -194,17 +197,30 @@ export type AgentDecisionProposal = AgentDecisionV1;
 export function canonicalConversationFacts(input: {
   conversationTitle?: string | null;
   opportunityContactName?: string | null;
+  /** Ways to reach the contact the channel or their record already gives. */
+  reach?: { phone: boolean; email: boolean };
 }): Record<string, CanonicalConversationFact> {
   const candidate = personName(
     input.opportunityContactName ?? input.conversationTitle,
   );
-  if (!candidate) return {};
+  // A marker, not the number: the model only needs to know it is there.
+  const known = {
+    value: 'já registrado neste atendimento',
+    evidenceRefs: ['channel:identity'],
+    confidence: 1,
+  };
   return {
-    lead_name: {
-      value: candidate.slice(0, 160),
-      evidenceRefs: ['channel:profile_name'],
-      confidence: 1,
-    },
+    ...(candidate
+      ? {
+          lead_name: {
+            value: candidate.slice(0, 160),
+            evidenceRefs: ['channel:profile_name'],
+            confidence: 1,
+          },
+        }
+      : {}),
+    ...(input.reach?.phone ? { phone: known } : {}),
+    ...(input.reach?.email ? { email: known } : {}),
   };
 }
 
@@ -734,9 +750,15 @@ export class InboxAgentRuntimeService {
       const flowState = attendanceFlow
         ? resolveFlowState(attendanceFlow, currentProgress?.flow)
         : null;
+      const reach = channelReach(conversation.source, conversation.metadata);
       const canonicalFacts = canonicalConversationFacts({
         conversationTitle: conversation.title,
         opportunityContactName: opportunity?.contactName,
+        // A phone or e-mail the contact gave is not overwritten by the marker.
+        reach: {
+          phone: reach.phone && !currentProgress?.facts.phone,
+          email: reach.email && !currentProgress?.facts.email,
+        },
       });
       const canonicalLeadName =
         typeof canonicalFacts.lead_name?.value === 'string'
@@ -892,6 +914,7 @@ export class InboxAgentRuntimeService {
         appointmentSchedule,
         supportSignals,
         agendaSlots: appointmentSchedule ? agendaSlots : null,
+        channel: { type: conversation.source, ...reach },
         conversationProgress: {
           ...(currentProgress ?? {}),
           canonicalFacts,
@@ -1276,7 +1299,7 @@ export class InboxAgentRuntimeService {
           conversation.metadata?.contactEmail,
           currentProgress?.facts.phone?.value,
           currentProgress?.facts.email?.value,
-          ...(proposal.handoff
+          ...(proposal.handoff || handoffState.pending
             ? await this.contactReachValues(conversation)
             : []),
         ],
@@ -1294,6 +1317,16 @@ export class InboxAgentRuntimeService {
             inboundRef: lastInboundMessage?.evidenceRef ?? null,
             ownershipVersion: conversation.ownershipVersion,
             disposition: dispositionOutcome,
+            ...(attendanceFlow && agent.type === LeadFlowAgentType.Reception
+              ? {
+                  required: handoffFlowFields({
+                    flow: attendanceFlow,
+                    state: flowState,
+                    known: knownFlowFieldsFrom(currentProgress, canonicalFacts),
+                    facts: proposal.extracted_facts,
+                  }),
+                }
+              : {}),
           });
       // A question that could not be sent would leave the contact with neither
       // an answer nor a person: then the transfer goes on as it is.
