@@ -400,6 +400,8 @@ export class AgentDecisionPromptBuilder {
       outcome: string;
       service: string | null;
     } | null;
+    /** Server text for a day nobody in the company is working. */
+    closureNote?: string | null;
     /** What the company recorded about this contact before (§8.3). */
     customerHistory?: CustomerHistoryContext | null;
   }) {
@@ -453,6 +455,7 @@ export class AgentDecisionPromptBuilder {
           ? ' Este contato já teve um assunto fora do que a empresa oferece: se a nova mensagem insistir nele, o servidor encerra o atendimento depois da sua resposta; então a reply é uma despedida curta e cordial, sem pergunta, que diga com educação que a empresa não oferece isso e cite em poucas palavras o que ela faz. Se a nova mensagem voltou ao que a empresa faz, use continue e atenda normalmente.'
           : ''),
       ...companyContextGapLines(input.companyContext),
+      ...(input.closureNote ? [input.closureNote] : []),
       `Preencha sempre inbound_kind com quem está escrevendo, usando exatamente um destes valores: ${INBOUND_KINDS.map((key) => `${key} (${INBOUND_KIND_SPEC[key]})`).join('; ')}. Na dúvida entre cliente e outra coisa, use customer ou unclear. Para marketing, spam ou automated, cite a mensagem do contato em evidence_refs. Preencha reply e os demais campos normalmente: o efeito da classificação é decidido pelo servidor. Com unclear, faça uma única pergunta curta e neutra ("Em que posso ajudar?"), sem oferecer nada.`,
       ...(input.previousCycle
         ? [
@@ -508,8 +511,8 @@ export class AgentDecisionPromptBuilder {
     const platformLayer = this.layer(
       'platform_policy',
       input.farewellOnClose
-        ? 'platform-system-policy-v33'
-        : 'platform-system-policy-v32',
+        ? 'platform-system-policy-v35'
+        : 'platform-system-policy-v34',
       'trusted',
       platformPolicy,
     );

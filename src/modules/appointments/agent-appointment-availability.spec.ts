@@ -120,7 +120,19 @@ describe('structured availability (AG7)', () => {
         },
       });
       expect(rules.availability?.timezone).toBe('America/Sao_Paulo');
-      expect([...rules.closedDates]).toEqual(['2026-12-25']);
+      expect(rules.closedDates.has('2026-12-25')).toBe(true);
+      expect(rules.closedDates.has('2026-12-24')).toBe(false);
+      // National holidays and the recess close days nobody registered.
+      expect(rules.closedDates.has('2027-01-01')).toBe(true);
+      const recess = agendaRulesFromSettings({
+        appointmentsCalendar: {
+          recessActive: true,
+          recessReturnsOn: '2027-01-11',
+          worksOnHolidays: true,
+        },
+      }).closedDates;
+      expect(recess.has('2027-01-08')).toBe(true);
+      expect(recess.has('2027-01-11')).toBe(false);
       expect(agendaRulesFromSettings({}).availability).toBeNull();
       expect(
         agendaRulesFromSettings({

@@ -1,8 +1,14 @@
 /**
  * The notice a contact gets when the conversation is handed to the team while
  * the company is closed. Written by the server from the company's registered
- * hours, so the model never states a day or a time on its own.
+ * hours, holidays and recess, so the model never states a day or a time on its
+ * own.
  */
+import {
+  isClosedDay,
+  onRecess,
+  type CompanyClosures,
+} from '../../appointments/company-closures';
 import {
   safeTimeZone,
   zonedParts,
@@ -136,6 +142,16 @@ function describeWeek(week: Interval[][], language: Language): string {
   return groups.join('; ');
 }
 
+type CompanyHours = {
+  /** `service.businessHours` of the published company context. */
+  hours: unknown;
+  /** `identity.timezone` of the company; Brasília time when not usable. */
+  timezone: unknown;
+  /** Registered dates, holidays and recess. */
+  closures: CompanyClosures;
+  now: Date;
+};
+
 const NOTICE: Record<Language, (week: string, back: string) => string> = {
   pt: (week, back) =>
     `Só um aviso: agora estamos fora do horário de atendimento, que é ${week}. A equipe vai responder por aqui ${back}.`,
@@ -145,65 +161,147 @@ const NOTICE: Record<Language, (week: string, back: string) => string> = {
     `Solo un aviso: ahora estamos fuera del horario de atención, que es ${week}. El equipo te responderá por aquí ${back}.`,
 };
 
-/**
- * The notice to add to a transfer made at `now`, or null when the company is
- * open or its hours are not registered in a readable form.
- */
-export function outOfHoursNotice(input: {
-  /** `service.businessHours` of the published company context. */
-  hours: unknown;
-  /** `identity.timezone` of the company; Brasília time when not usable. */
-  timezone: unknown;
-  /** `metadata.appointmentsCalendar.closedDates`: holidays and days off. */
-  closedDates: unknown;
-  now: Date;
-  language: string;
-}): string | null {
-  const week = typeof input.hours === 'string' ? parseWeek(input.hours) : null;
-  if (!week) return null;
+const EXCEPT_HOLIDAYS: Record<Language, string> = {
+  pt: ', exceto feriados',
+  en: ', except public holidays',
+  es: ', excepto feriados',
+};
+
+const RECESS_NOTICE: Record<Language, (back: string) => string> = {
+  pt: (back) =>
+    `Só um aviso: estamos em recesso. A equipe vai responder por aqui ${back}.`,
+  en: (back) =>
+    `Just so you know: we are currently on a break. Our team will reply here ${back}.`,
+  es: (back) =>
+    `Solo un aviso: estamos en receso. El equipo te responderá por aquí ${back}.`,
+};
+
+const AFTER_RECESS: Record<Language, string> = {
+  pt: 'assim que o recesso terminar',
+  en: 'as soon as the break is over',
+  es: 'en cuanto termine el receso',
+};
+
+function localNow(input: { timezone: unknown; now: Date }) {
   const timeZone =
     typeof input.timezone === 'string' &&
     safeTimeZone(input.timezone) === input.timezone
       ? input.timezone
       : DEFAULT_TIME_ZONE;
+  const local = zonedParts(input.now, timeZone);
+  return {
+    today: isoAfter(local, 0),
+    minutes: local.hour * 60 + local.minute,
+    local,
+  };
+}
+
+/** The local calendar day, held in UTC so adding days cannot skip one. */
+function isoAfter(
+  day: { year: number; month: number; day: number },
+  offset: number,
+): string {
+  return new Date(Date.UTC(day.year, day.month - 1, day.day + offset))
+    .toISOString()
+    .slice(0, 10);
+}
+
+const weekdayOf = (iso: string) =>
+  (new Date(`${iso}T00:00:00Z`).getUTCDay() + 6) % 7;
+
+/** "a partir de amanhã (quinta-feira, 31/12), às 9h". */
+function backOn(
+  iso: string,
+  offset: number,
+  time: string | null,
+  language: Language,
+): string {
+  const name = DAY_NAMES[language][weekdayOf(iso)];
+  const date = `${iso.slice(8)}/${iso.slice(5, 7)}`;
+  const at = time
+    ? { pt: `, às ${time}`, en: ` at ${time}`, es: ` a las ${time}` }[language]
+    : '';
+  const day = {
+    pt: [
+      'hoje',
+      `amanhã (${name}, ${date})`,
+      `${name} (${date})`,
+      'a partir de ',
+    ],
+    en: ['today', `tomorrow (${name}, ${date})`, `${name} (${date})`, 'from '],
+    es: [
+      'hoy',
+      `mañana (${name}, ${date})`,
+      `el ${name} (${date})`,
+      'a partir de ',
+    ],
+  }[language];
+  return `${day[3]}${day[Math.min(offset, 2)]}${at}`;
+}
+
+/**
+ * The notice to add to a transfer made at `now`, or null when the company is
+ * open, or when it is closed and there is nothing reliable to say about it.
+ */
+export function outOfHoursNotice(
+  input: CompanyHours & { language: string },
+): string | null {
   const code = input.language.trim().toLowerCase();
   const language: Language = code.startsWith('en')
     ? 'en'
     : code.startsWith('es')
       ? 'es'
       : 'pt';
-  const closed = new Set(
-    (Array.isArray(input.closedDates) ? input.closedDates : []).map(
-      (entry: { date?: unknown } | null) => entry?.date,
-    ),
-  );
-  const local = zonedParts(input.now, timeZone);
-  const minutes = local.hour * 60 + local.minute;
+  const { closures } = input;
+  const { today, minutes, local } = localNow(input);
+  const week = typeof input.hours === 'string' ? parseWeek(input.hours) : null;
+  const recess = onRecess(closures, today);
+  if (!recess && !week) return null;
 
-  for (let offset = 0; offset <= 30; offset += 1) {
-    // The local calendar day, held in UTC so adding days cannot skip one.
-    const date = new Date(
-      Date.UTC(local.year, local.month - 1, local.day + offset),
+  const openNow =
+    !isClosedDay(closures, today) &&
+    week?.[weekdayOf(today)].some(
+      ([start, end]) => minutes >= start && minutes < end,
     );
-    const iso = date.toISOString().slice(0, 10);
-    if (closed.has(iso)) continue;
-    const day = (date.getUTCDay() + 6) % 7;
-    const open = week[day];
-    if (offset === 0) {
-      if (open.some(([start, end]) => minutes >= start && minutes < end))
-        return null;
+  if (openNow) return null;
+
+  const returnsOn = recess ? (closures.recess?.returnsOn ?? null) : null;
+  // Days until the first one worth looking at: today, or the end of the recess.
+  const first = returnsOn
+    ? (Date.parse(returnsOn) - Date.parse(today)) / 86_400_000
+    : 0;
+  let back: string | null = null;
+  if (recess && !returnsOn) back = AFTER_RECESS[language];
+  else if (week)
+    for (let offset = first; offset <= first + 30; offset += 1) {
+      const iso = isoAfter(local, offset);
+      if (isClosedDay(closures, iso)) continue;
+      const next = week[weekdayOf(iso)].find(
+        ([start]) => offset > 0 || start > minutes,
+      );
+      if (!next) continue;
+      back = backOn(iso, offset, clock(next[0], language), language);
+      break;
     }
-    const next = open.find(([start]) => offset > 0 || start > minutes);
-    if (!next) continue;
-    const name = DAY_NAMES[language][day];
-    const shortDate = `${iso.slice(8)}/${iso.slice(5, 7)}`;
-    const at = clock(next[0], language);
-    const back = {
-      pt: `a partir de ${offset === 0 ? 'hoje' : offset === 1 ? `amanhã (${name}, ${shortDate})` : `${name} (${shortDate})`}, às ${at}`,
-      en: `from ${offset === 0 ? 'today' : offset === 1 ? `tomorrow (${name}, ${shortDate})` : `${name} (${shortDate})`} at ${at}`,
-      es: `a partir de ${offset === 0 ? 'hoy' : offset === 1 ? `mañana (${name}, ${shortDate})` : `el ${name} (${shortDate})`} a las ${at}`,
-    }[language];
-    return NOTICE[language](describeWeek(week, language), back);
-  }
-  return null;
+  if (recess)
+    return RECESS_NOTICE[language](
+      back ?? backOn(returnsOn as string, first, null, language),
+    );
+  if (!back || !week) return null;
+  const holidays = closures.worksOnHolidays ? '' : EXCEPT_HOLIDAYS[language];
+  return NOTICE[language](`${describeWeek(week, language)}${holidays}`, back);
+}
+
+/**
+ * Told to the model on a day nobody works, so it does not promise a person.
+ * Weekly hours are left to the notice above.
+ */
+export function closureNote(input: CompanyHours): string | null {
+  const { today } = localNow(input);
+  if (!isClosedDay(input.closures, today)) return null;
+  const returnsOn = input.closures.recess?.returnsOn;
+  const reason = onRecess(input.closures, today)
+    ? `a empresa está em recesso${returnsOn ? ` e volta em ${returnsOn.split('-').reverse().join('/')}` : ''}`
+    : 'hoje é feriado ou dia sem atendimento';
+  return `Não há ninguém da equipe atendendo agora: ${reason}. Continue atendendo e coletando os dados normalmente; não prometa atendimento imediato nem retorno hoje. Ao transferir, não fale de datas nem de horários: o servidor acrescenta esse aviso.`;
 }

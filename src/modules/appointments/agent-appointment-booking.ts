@@ -12,6 +12,7 @@ import {
   type AgendaAvailability,
   type AgendaSlot,
   type BusyInterval,
+  type ClosedDays,
   type SlotRefusal,
 } from './agent-appointment-availability';
 import { sourceChannelOf } from './agent-appointment-request';
@@ -142,7 +143,7 @@ export async function offerSlotsFor(
   input: {
     scope: AgendaScope;
     availability: AgendaAvailability;
-    closedDates?: ReadonlySet<string>;
+    closedDates?: ClosedDays;
     preferredAssigneeId?: string | null;
     now?: Date;
     limit?: number;
@@ -183,7 +184,7 @@ export type AgentBookingInput = {
   /** Already locked by the caller (`FOR UPDATE`) inside `manager`'s transaction. */
   conversation: InboxConversationEntity;
   availability: AgendaAvailability;
-  closedDates?: ReadonlySet<string>;
+  closedDates?: ClosedDays;
   slotId: string;
   subject: string | null;
   contactName: string | null;
@@ -455,6 +456,8 @@ export async function agendaSlotsForPrompt(
   manager: EntityManager,
   input: {
     settingsMetadata: Record<string, unknown> | null | undefined;
+    /** Published company context: its country decides the holidays. */
+    companyContext?: Record<string, unknown> | null;
     scope: AgendaScope;
     preferredAssigneeId?: string | null;
     now?: Date;
@@ -462,6 +465,7 @@ export async function agendaSlotsForPrompt(
 ): Promise<AgendaSlotsLayer | null> {
   const { availability, closedDates } = agendaRulesFromSettings(
     input.settingsMetadata,
+    input.companyContext,
   );
   if (!availability) return null;
   const offer = await offerSlotsFor(manager, {

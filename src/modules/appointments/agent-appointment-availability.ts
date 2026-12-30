@@ -9,6 +9,7 @@
  * they were: a sentence the prompt reads.
  */
 
+import { companyClosuresOf, isClosedDay } from './company-closures';
 export const AGENDA_WEEKDAYS = [
   'sunday',
   'monday',
@@ -270,10 +271,13 @@ export type BusyInterval = {
   assignedUserId: string | null;
 };
 
+/** Answers whether a `YYYY-MM-DD` day is closed; a `Set` of dates does. */
+export type ClosedDays = Pick<ReadonlySet<string>, 'has'>;
+
 export type SlotRules = {
   availability: AgendaAvailability;
   /** `YYYY-MM-DD` days the company does not serve. */
-  closedDates?: ReadonlySet<string>;
+  closedDates?: ClosedDays;
   now: Date;
 };
 
@@ -517,33 +521,19 @@ export function composeBookingReply(
 // -- settings -----------------------------------------------------------
 
 /**
- * The agenda rules a company's LeadFlow settings carry: the structured
- * availability (`metadata.agendaAvailability`, only when configured) and the
- * days it does not serve (`metadata.appointmentsCalendar.closedDates`).
+ * The agent's rules for one company: when it may book (`agendaAvailability`)
+ * and the days nobody works (registered dates, holidays and recess).
  */
 export function agendaRulesFromSettings(
   metadata: Record<string, unknown> | null | undefined,
-): { availability: AgendaAvailability | null; closedDates: Set<string> } {
+  companyContext?: Record<string, unknown> | null,
+): { availability: AgendaAvailability | null; closedDates: ClosedDays } {
   const availability = normalizeAgendaAvailability(
     metadata?.agendaAvailability,
   );
-  const calendar = metadata?.appointmentsCalendar;
-  const closed =
-    calendar && typeof calendar === 'object'
-      ? (calendar as Record<string, unknown>).closedDates
-      : null;
-  const closedDates = new Set<string>();
-  if (Array.isArray(closed))
-    for (const entry of closed) {
-      const date =
-        entry && typeof entry === 'object'
-          ? (entry as Record<string, unknown>).date
-          : null;
-      if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date))
-        closedDates.add(date);
-    }
+  const closures = companyClosuresOf(metadata, companyContext);
   return {
     availability: isAvailabilityConfigured(availability) ? availability : null,
-    closedDates,
+    closedDates: { has: (day) => isClosedDay(closures, day) },
   };
 }

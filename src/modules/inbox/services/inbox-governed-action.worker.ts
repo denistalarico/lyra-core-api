@@ -1406,9 +1406,9 @@ export class InboxGovernedActionWorker
   }
 
   /** The company's LeadFlow settings the deciding agent runs on. */
-  private async settingsMetadataOf(
+  private async settingsOf(
     decision: InboxAgentDecisionEntity,
-  ): Promise<Record<string, unknown> | null> {
+  ): Promise<LeadFlowClientSettingsEntity | null> {
     const agent = decision.agentId
       ? await this.dataSource.getRepository(LeadFlowAgentEntity).findOneBy({
           id: decision.agentId,
@@ -1432,7 +1432,7 @@ export class InboxGovernedActionWorker
               agencyClientId: IsNull(),
             },
       });
-    return settings?.metadata ?? null;
+    return settings;
   }
 
   /**
@@ -1460,8 +1460,10 @@ export class InboxGovernedActionWorker
       throw new Error('schedule_appointment_invalid');
     const subject = safeRecordString(schedule?.subject) || null;
     const language = agendaLanguageOf(safeRecordString(schedule?.language));
+    const settings = await this.settingsOf(decision);
     const { availability, closedDates } = agendaRulesFromSettings(
-      await this.settingsMetadataOf(decision),
+      settings?.metadata,
+      settings?.companyContextPublished,
     );
     const assignedUserId = await this.resolveRequestAssignee(
       action,

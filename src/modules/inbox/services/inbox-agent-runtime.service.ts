@@ -191,7 +191,8 @@ import {
   recordHandoffMinimum,
   resolveHandoffMinimum,
 } from '../runtime/agent-handoff-minimum';
-import { outOfHoursNotice } from '../runtime/agent-handoff-hours';
+import { companyClosuresOf } from '../../appointments/company-closures';
+import { closureNote, outOfHoursNotice } from '../runtime/agent-handoff-hours';
 
 export type AgentDecisionProposal = AgentDecisionV1;
 
@@ -953,6 +954,7 @@ export class InboxAgentRuntimeService {
         stageTransitionCatalog,
         refusalReview: Boolean(pendingStop?.awaitingAgent),
         refusalMessageId: pendingStop?.sourceMessageId,
+        closureNote: companyClosureNote(settings),
         previousCycle: previousLeadFlowCycleContext(
           conversation.metadata,
           effectiveBusinessMode,
@@ -2026,6 +2028,7 @@ export class InboxAgentRuntimeService {
     try {
       return await agendaSlotsForPrompt(this.dataSource.manager, {
         settingsMetadata: settings?.metadata,
+        companyContext: settings?.companyContextPublished,
         scope: scopeOfConversation(conversation),
         preferredAssigneeId: conversation.assignedUserId ?? null,
       });
@@ -3840,29 +3843,41 @@ function detectsSensitiveTopic(value: string): boolean {
  * Whether the server wrote the reply going out: after the model's decision, a
  * step that changes the text replaces it with a fixed or configured one.
  */
-/** The out-of-hours notice of the company these settings describe, if any. */
-export function outOfHoursNoticeFor(
-  settings: {
-    companyContextPublished?: Record<string, unknown> | null;
-    metadata?: Record<string, unknown> | null;
-  } | null,
-  language: string,
-  now = new Date(),
-): string | null {
+type CompanyHoursSettings = {
+  companyContextPublished?: Record<string, unknown> | null;
+  metadata?: Record<string, unknown> | null;
+} | null;
+
+function companyHoursOf(settings: CompanyHoursSettings) {
   const context = (settings?.companyContextPublished ?? {}) as {
     service?: { businessHours?: unknown };
     identity?: { timezone?: unknown };
   };
-  const calendar = settings?.metadata?.appointmentsCalendar as
-    | { closedDates?: unknown }
-    | undefined;
-  return outOfHoursNotice({
+  return {
     hours: context.service?.businessHours,
     timezone: context.identity?.timezone,
-    closedDates: calendar?.closedDates,
-    now,
-    language,
-  });
+    closures: companyClosuresOf(
+      settings?.metadata,
+      settings?.companyContextPublished,
+    ),
+  };
+}
+
+/** The out-of-hours notice of the company these settings describe, if any. */
+export function outOfHoursNoticeFor(
+  settings: CompanyHoursSettings,
+  language: string,
+  now = new Date(),
+): string | null {
+  return outOfHoursNotice({ ...companyHoursOf(settings), now, language });
+}
+
+/** What the model is told on a day nobody works; null on a working day. */
+export function companyClosureNote(
+  settings: CompanyHoursSettings,
+  now = new Date(),
+): string | null {
+  return closureNote({ ...companyHoursOf(settings), now });
 }
 
 export function isServerWrittenReply(

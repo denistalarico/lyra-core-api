@@ -100,6 +100,7 @@ import {
 } from '../runtime/inbox-runtime.contracts';
 import {
   canonicalConversationFacts,
+  companyClosureNote,
   decisionRepairInstruction,
   isAppointmentHandoffMode,
   outOfHoursNoticeFor,
@@ -288,6 +289,7 @@ export class InboxAgentSimulationService {
       try {
         agendaSlots = await agendaSlotsForPrompt(this.dataSource.manager, {
           settingsMetadata: settings.metadata,
+          companyContext: settings.companyContextPublished,
           scope: {
             tenantId: ctx.tenantId,
             workspaceId,
@@ -424,6 +426,7 @@ export class InboxAgentSimulationService {
       operationalRules,
       stageTransitionCatalog: null,
       customerHistory,
+      closureNote: companyClosureNote(settings),
     });
 
     const summary = {
