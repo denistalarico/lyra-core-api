@@ -231,9 +231,11 @@ export class CrmController {
     @RequestContextData() ctx: RequestContext,
     @Query('businessMode') businessMode?: string,
     @Query('forPolicies') forPolicies?: string,
+    @Query('forAutomationRules') forAutomationRules?: string,
   ) {
     return this.fieldCatalog.listFields(ctx, businessMode ?? null, {
       forPolicies: forPolicies === 'true',
+      forAutomationRules: forAutomationRules === 'true',
     });
   }
 

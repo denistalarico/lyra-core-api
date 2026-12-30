@@ -4,7 +4,6 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import type { RequestContext } from '../../../common/context/request-context.interface';
 import { CrmService } from '../../crm/crm.service';
 import { CrmOpportunityFieldCatalogService } from '../../crm/services/crm-opportunity-field-catalog.service';
 import { CrmOpportunityCommandService } from '../../crm/services/crm-opportunity-command.service';
@@ -12,9 +11,10 @@ import { LEADFLOW_CARD_COLOR_PATTERN } from '../catalog/automation-recipes.catal
 import { LeadFlowAutomationErrorClass } from '../enums/leadflow-automation-run.enums';
 import { executorAvailability } from './automation-executors.registry';
 import {
-  matchesRule,
+  isOpportunityRuleField,
+  matchesOpportunityRule,
   operatorField,
-  readOpportunityField,
+  opportunityRuleContext,
   refusal,
   stringField,
 } from './add-opportunity-tag.executor';
@@ -65,34 +65,19 @@ export class SetOpportunityCardColorExecutor implements AutomationExecutor {
         'A cor automática exige oportunidade e pelo menos uma regra com cor.',
       );
     }
-    if (
-      rules.some(
-        (rule) =>
-          !this.fields.isAddressable(rule.field) ||
-          rule.field.startsWith('leadScore.'),
-      )
-    ) {
+    if (rules.some((rule) => !isOpportunityRuleField(this.fields, rule.field))) {
       return refusal(
         'color_rule_field_invalid',
         'Um dos campos configurados não pode ser usado por uma regra de cor.',
       );
     }
 
-    const ctx = {
-      tenantId: request.tenantId,
-      workspaceId: request.workspaceId,
-    } as RequestContext;
+    const ctx = opportunityRuleContext(request);
 
     try {
       const opportunity = await this.crm.getOpportunity(ctx, opportunityId);
       const record = opportunity as unknown as Record<string, unknown>;
-      const matched = rules.find((rule) =>
-        matchesRule(
-          readOpportunityField(record, rule.field),
-          rule.operator,
-          rule.value,
-        ),
-      );
+      const matched = rules.find((rule) => matchesOpportunityRule(record, rule));
       if (!matched) {
         return refusal(
           'color_rule_not_matched',

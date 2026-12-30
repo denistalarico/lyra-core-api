@@ -29,14 +29,14 @@ function build(
   };
 }
 
-const request = (rules: unknown[]) =>
+const request = (rules: unknown[], scope: Record<string, unknown> = {}) =>
   ({
     tenantId: 'tenant-1',
     workspaceId: 'workspace-1',
     automationId: 'automation-1',
     correlationId: 'correlation-1',
     idempotencyKey: 'key-1',
-    payload: { opportunityId: 'opportunity-1', rules },
+    payload: { opportunityId: 'opportunity-1', rules, ...scope },
   }) as never;
 
 const whatsapp = {
@@ -53,6 +53,39 @@ const urgent = {
 };
 
 describe('SetOpportunityCardColorExecutor', () => {
+  it('matches a specific form ahead of a general origin in the same company', async () => {
+    const { executor, updateOpportunity } = build({
+      id: 'opportunity-1', source: 'form', metadata: { formId: 'form-2' },
+    });
+
+    const result = await executor.execute(request([
+      { ...whatsapp, field: 'metadata.formId', value: 'form-2' },
+      { ...urgent, field: 'source', value: 'form' },
+    ], { contextType: 'client', agencyClientId: 'client-1', companyContextId: 'company-1' }));
+
+    expect(result).toMatchObject({ status: 'confirmed', details: { matchedField: 'metadata.formId' } });
+    expect(updateOpportunity).toHaveBeenCalledWith(
+      expect.objectContaining({ managedContext: expect.objectContaining({
+        operatingMode: 'client', clientId: 'client-1', companyContextId: 'company-1',
+      }) }),
+      expect.objectContaining({ cardColor: whatsapp.color }),
+      expect.anything(),
+    );
+  });
+
+  it('does not treat a manual opportunity as coming from a different form', async () => {
+    const { executor, updateOpportunity } = build({
+      id: 'opportunity-1', source: 'manual', metadata: {},
+    });
+
+    const result = await executor.execute(request([
+      { ...whatsapp, field: 'metadata.formId', operator: 'not_equals', value: 'form-2' },
+    ]));
+
+    expect(result).toMatchObject({ status: 'refused', errorCode: 'color_rule_not_matched' });
+    expect(updateOpportunity).not.toHaveBeenCalled();
+  });
+
   it('paints the card with the first rule that matches, as the automation actor', async () => {
     const { executor, updateOpportunity } = build();
 

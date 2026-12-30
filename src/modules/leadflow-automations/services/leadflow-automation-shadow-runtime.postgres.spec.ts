@@ -28,6 +28,7 @@ import { LeadScoreQueryService } from '../../crm/lead-score/services/lead-score-
 import { CrmLeadScoreStateEntity } from '../../crm/lead-score/entities/crm-lead-score-state.entity';
 import { ScheduledItemEntity } from '../../appointments/entities/scheduled-item.entity';
 import { CrmOpportunityEntity } from '../../crm/entities/crm-opportunity.entity';
+import { FormEntity } from '../../forms/entities/form.entity';
 import { InboxConversationEntity } from '../../inbox/entities/inbox-conversation.entity';
 import { InboxMessageEntity } from '../../inbox/entities/inbox-message.entity';
 import { InboxSettingsEntity } from '../../inbox/entities/inbox-settings.entity';
@@ -75,6 +76,7 @@ run('LeadFlow Automations shadow runtime PostgreSQL', () => {
     const fieldCatalog = new CrmOpportunityFieldCatalogService(
       AgencyDataSource.getRepository(LeadFlowBusinessModeTemplateEntity),
       AgencyDataSource.getRepository(LeadFlowClientSettingsEntity),
+      AgencyDataSource.getRepository(FormEntity),
     );
     const loader = new LeadFlowAutomationContextLoaderService(
       AgencyDataSource.getRepository(InboxConversationEntity),

@@ -550,24 +550,19 @@ export class LeadFlowAutomationExecutionService {
       };
     }
 
-    if (actionKey === 'add_tag') {
+    if (actionKey === 'add_tag' || actionKey === 'set_card_color') {
+      const tagging = actionKey === 'add_tag';
+      const colorRules = automation.conditionConfig?.colorRules;
       return {
-        policyPrefix: 'tag',
+        policyPrefix: tagging ? 'tag' : 'color',
         payload: {
           opportunityId: subject.opportunityId,
-          rules: this.tagRules(automation),
-        },
-      };
-    }
-
-    if (actionKey === 'set_card_color') {
-      return {
-        policyPrefix: 'color',
-        payload: {
-          opportunityId: subject.opportunityId,
-          rules: Array.isArray(automation.conditionConfig?.colorRules)
-            ? (automation.conditionConfig.colorRules as LeadFlowJsonObject[])
-            : [],
+          rules: tagging
+            ? this.tagRules(automation)
+            : (Array.isArray(colorRules) ? colorRules : []),
+          contextType: automation.contextType,
+          agencyClientId: automation.agencyClientId ?? null,
+          companyContextId: automation.companyContextId ?? null,
         },
       };
     }

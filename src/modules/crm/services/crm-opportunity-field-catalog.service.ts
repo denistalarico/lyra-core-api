@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
 import type { RequestContext } from '../../../common/context/request-context.interface';
+import { FormEntity } from '../../forms/entities/form.entity';
 import { resolveInboxCompanyScope } from '../../inbox/inbox-company-scope';
 import { registeredOffers } from '../../leadflow-agents/catalog/agent-attendance.catalog';
 import {
@@ -16,6 +17,7 @@ import {
   CRM_CORE_OPPORTUNITY_FIELDS,
   CRM_FOLLOW_UP_FIELDS,
   CRM_LEAD_SCORE_FIELDS,
+  CRM_OPPORTUNITY_FORM_FIELD_KEY,
   CRM_PRODUCT_INTEREST_FIELD,
   isAddressableOpportunityField,
   type CrmOpportunityFieldSpec,
@@ -47,6 +49,7 @@ export interface CrmOpportunityFieldCatalogOptions {
    * check reads the opportunity alone and would report them as always missing.
    */
   forPolicies?: boolean;
+  forAutomationRules?: boolean;
 }
 
 /**
@@ -65,6 +68,8 @@ export class CrmOpportunityFieldCatalogService {
     private readonly templatesRepository: Repository<LeadFlowBusinessModeTemplateEntity>,
     @InjectRepository(LeadFlowClientSettingsEntity, AGENCY_CONNECTION)
     private readonly settingsRepository: Repository<LeadFlowClientSettingsEntity>,
+    @InjectRepository(FormEntity, AGENCY_CONNECTION)
+    private readonly formsRepository: Repository<FormEntity>,
   ) {}
 
   /**
@@ -80,6 +85,9 @@ export class CrmOpportunityFieldCatalogService {
     options: CrmOpportunityFieldCatalogOptions = {},
   ): Promise<CrmOpportunityFieldCatalog> {
     const catalog = await this.listBaseFields(ctx, businessModeKey);
+    if (options.forAutomationRules) {
+      catalog.fields.push(await this.formField(ctx));
+    }
     if (!options.forPolicies) return catalog;
 
     return {
@@ -90,6 +98,33 @@ export class CrmOpportunityFieldCatalogService {
         CRM_PRODUCT_INTEREST_FIELD,
       ],
       productOffers: await this.registeredProductOffers(ctx),
+    };
+  }
+
+  private async formField(ctx: RequestContext): Promise<CrmOpportunityFieldSpec> {
+    const scope = resolveInboxCompanyScope(ctx);
+    const forms = await this.formsRepository.find({
+      where: {
+        tenantId: scope.tenantId,
+        workspaceId: scope.workspaceId,
+        agencyClientId: scope.agencyClientId ?? IsNull(),
+        companyContextId: scope.companyContextId ?? IsNull(),
+      },
+      select: { id: true, name: true, destination: true },
+      order: { name: 'ASC', id: 'ASC' },
+    });
+
+    return {
+      key: CRM_OPPORTUNITY_FORM_FIELD_KEY,
+      label: 'Formulário de origem',
+      type: 'reference',
+      group: 'deal',
+      origin: 'core',
+      developerOnly: false,
+      essential: false,
+      options: forms
+        .filter((form) => form.destination?.target === 'leadflow_crm')
+        .map((form) => ({ value: form.id, label: form.name })),
     };
   }
 

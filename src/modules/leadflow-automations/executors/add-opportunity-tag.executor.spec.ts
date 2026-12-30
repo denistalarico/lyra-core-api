@@ -51,6 +51,36 @@ const request = (overrides: Record<string, unknown> = {}) =>
   }) as never;
 
 describe('AddOpportunityTagExecutor', () => {
+  it('applies a tag by Lyra form ID using the company scope', async () => {
+    const { executor, assignOpportunityTag } = build({
+      opportunity: {
+        id: 'opportunity-1',
+        source: 'meta_lead_ads',
+        metadata: { formId: 'form-2', providerFormId: 'form-1' },
+      },
+    });
+
+    const result = await executor.execute(request({
+      contextType: 'client',
+      agencyClientId: 'client-1',
+      companyContextId: 'company-1',
+      rules: [
+        { field: 'metadata.formId', operator: 'equals', value: 'form-1', tagIds: ['tag-1'] },
+        { field: 'metadata.formId', operator: 'equals', value: 'form-2', tagIds: ['tag-2'] },
+      ],
+    }));
+
+    expect(result).toMatchObject({ status: 'confirmed', details: { appliedTagIds: ['tag-2'] } });
+    expect(assignOpportunityTag).toHaveBeenCalledTimes(1);
+    expect(assignOpportunityTag).toHaveBeenCalledWith(
+      expect.objectContaining({ managedContext: expect.objectContaining({
+        operatingMode: 'client', clientId: 'client-1', companyContextId: 'company-1',
+      }) }),
+      'opportunity-1',
+      expect.objectContaining({ tagId: 'tag-2' }),
+    );
+  });
+
   it('revalidates the rule and applies each existing CRM tag idempotently', async () => {
     const { executor, assignOpportunityTag } = build();
 

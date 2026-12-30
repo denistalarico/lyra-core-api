@@ -97,6 +97,9 @@ export interface CrmOpportunityFieldSpec {
 /** Prefix under which Business Mode qualification answers are stored. */
 export const CRM_BUSINESS_CONTEXT_PREFIX = 'businessContext.';
 
+/** Lyra form recorded by ingestion on opportunities it creates. */
+export const CRM_OPPORTUNITY_FORM_FIELD_KEY = 'metadata.formId';
+
 /** Shape a Business Mode qualification key must have to be addressable. */
 export const CRM_BUSINESS_CONTEXT_KEY_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
 

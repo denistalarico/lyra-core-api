@@ -1,5 +1,6 @@
-import type { Repository } from 'typeorm';
+import { IsNull, type Repository } from 'typeorm';
 import type { RequestContext } from '../../../common/context/request-context.interface';
+import type { FormEntity } from '../../forms/entities/form.entity';
 import type {
   LeadFlowBusinessModeTemplateEntity,
   LeadFlowClientSettingsEntity,
@@ -23,19 +24,53 @@ function build(
   const settingsRepository = {
     findOne: settingsFindOne,
   } as unknown as Repository<LeadFlowClientSettingsEntity>;
+  const formsFind = jest.fn().mockResolvedValue([]);
   return {
     service: new CrmOpportunityFieldCatalogService(
       repository,
       settingsRepository,
+      { find: formsFind } as unknown as Repository<FormEntity>,
     ),
     findOne,
     settingsFindOne,
+    formsFind,
   };
 }
 
 describe('CrmOpportunityFieldCatalogService', () => {
+  it('offers only the selected company’s LeadFlow forms in the automation catalog', async () => {
+    const { service, formsFind } = build(null);
+    formsFind.mockResolvedValue([
+      { id: 'form-1', name: 'Orçamentos', destination: { target: 'leadflow_crm' } },
+      { id: 'form-2', name: 'Vendas', destination: { target: 'agency_sales' } },
+    ]);
+
+    const catalog = await service.listFields(
+      { ...ctx, managedContext: {
+        productKey: 'leadflow',
+        operatingMode: 'client',
+        clientId: 'client-1',
+        companyContextId: 'company-1',
+        managedTenantId: null,
+      } },
+      null,
+      { forAutomationRules: true },
+    );
+
+    expect(formsFind).toHaveBeenCalledWith(expect.objectContaining({
+      where: { tenantId: 'tenant-1', workspaceId: 'workspace-1', agencyClientId: 'client-1', companyContextId: 'company-1' },
+    }));
+    expect(catalog.fields.find((spec) => spec.key === 'metadata.formId')?.options)
+      .toEqual([{ value: 'form-1', label: 'Orçamentos' }]);
+
+    await service.listFields(ctx, null, { forAutomationRules: true });
+    expect(formsFind).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { tenantId: 'tenant-1', workspaceId: 'workspace-1', agencyClientId: IsNull(), companyContextId: IsNull() },
+    }));
+  });
+
   it('returns core fields when no business mode is given', async () => {
-    const { service, findOne } = build(null);
+    const { service, findOne, formsFind } = build(null);
 
     const catalog = await service.listFields(ctx, null);
 
@@ -49,6 +84,7 @@ describe('CrmOpportunityFieldCatalogService', () => {
       true,
     );
     expect(findOne).not.toHaveBeenCalled();
+    expect(formsFind).not.toHaveBeenCalled();
   });
 
   it('still returns core fields when the mode cannot be found', async () => {

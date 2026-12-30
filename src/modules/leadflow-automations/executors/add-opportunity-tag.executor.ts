@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { RequestContext } from '../../../common/context/request-context.interface';
+import { CRM_OPPORTUNITY_FORM_FIELD_KEY } from '../../crm/catalog/crm-opportunity-field.catalog';
 import { CrmService } from '../../crm/crm.service';
 import { CrmOpportunityFieldCatalogService } from '../../crm/services/crm-opportunity-field-catalog.service';
 import { LeadFlowAutomationErrorClass } from '../enums/leadflow-automation-run.enums';
@@ -61,33 +62,20 @@ export class AddOpportunityTagExecutor implements AutomationExecutor {
       );
     }
 
-    if (
-      rules.some(
-        (rule) =>
-          !this.fields.isAddressable(rule.field) ||
-          rule.field.startsWith('leadScore.'),
-      )
-    ) {
+    if (rules.some((rule) => !isOpportunityRuleField(this.fields, rule.field))) {
       return refusal(
         'tag_rule_field_invalid',
         'Um dos campos configurados não pode ser usado por uma regra de tag.',
       );
     }
 
-    const ctx = {
-      tenantId: request.tenantId,
-      workspaceId: request.workspaceId,
-    } as RequestContext;
+    const ctx = opportunityRuleContext(request);
 
     try {
       const opportunity = await this.crm.getOpportunity(ctx, opportunityId);
       const record = opportunity as unknown as Record<string, unknown>;
       const matched = rules.filter((rule) =>
-        matchesRule(
-          readOpportunityField(record, rule.field),
-          rule.operator,
-          rule.value,
-        ),
+        matchesOpportunityRule(record, rule),
       );
       if (matched.length === 0) {
         return refusal(
@@ -220,7 +208,57 @@ function ruleList(value: unknown): TagRule[] {
   return rules;
 }
 
-export function readOpportunityField(
+export function isOpportunityRuleField(
+  fields: CrmOpportunityFieldCatalogService,
+  field: string,
+): boolean {
+  return (
+    field === CRM_OPPORTUNITY_FORM_FIELD_KEY ||
+    (fields.isAddressable(field) && !field.startsWith('leadScore.'))
+  );
+}
+
+/** Company scope comes from the matched automation, via the effect builder. */
+export function opportunityRuleContext(
+  request: AutomationEffectRequest,
+): RequestContext {
+  const { tenantId, workspaceId, payload } = request;
+  if (payload.contextType !== 'client') return { tenantId, workspaceId };
+  return {
+    tenantId,
+    workspaceId,
+    managedContext: {
+      productKey: 'leadflow',
+      operatingMode: 'client',
+      clientId: stringField(payload.agencyClientId),
+      companyContextId: stringField(payload.companyContextId),
+      managedTenantId: null,
+    },
+  };
+}
+
+export function matchesOpportunityRule(
+  opportunity: Record<string, unknown>,
+  rule: Pick<TagRule, 'field' | 'operator' | 'value'>,
+): boolean {
+  if (rule.field === CRM_OPPORTUNITY_FORM_FIELD_KEY) {
+    const metadata = opportunity.metadata as Record<string, unknown> | null;
+    const formId = stringField(metadata?.formId);
+    // An opportunity without a form must not match "is a different form".
+    return (
+      formId !== null &&
+      rule.operator !== 'contains' &&
+      matchesRule(formId, rule.operator, rule.value)
+    );
+  }
+  return matchesRule(
+    readOpportunityField(opportunity, rule.field),
+    rule.operator,
+    rule.value,
+  );
+}
+
+function readOpportunityField(
   opportunity: Record<string, unknown>,
   field: string,
 ): unknown {

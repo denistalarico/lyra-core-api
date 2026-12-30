@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ContactEntity } from '../contacts/entities/contact.entity';
+import { FormEntity } from '../forms/entities/form.entity';
 import { NotificationsModule } from '../notifications';
 import { PermissionsModule } from '../permissions';
 import { CrmController } from './crm.controller';
@@ -50,6 +51,7 @@ import { LeadFlowEventDeliveryEntity } from '../leadflow-events/entities';
         InboxDomainOutboxEntity,
         InboxConversationEntity,
         ContactEntity,
+        FormEntity,
         LeadFlowBusinessModeTemplateEntity,
         LeadFlowClientSettingsEntity,
         InboxMessageEntity,

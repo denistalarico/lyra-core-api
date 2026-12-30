@@ -9,6 +9,8 @@ import type { NotifyUserExecutor } from '../executors/notify-user.executor';
 import type { ScheduleFollowupExecutor } from '../executors/schedule-followup.executor';
 import type { SendMessageExecutor } from '../executors/send-message.executor';
 import type { AddOpportunityTagExecutor } from '../executors/add-opportunity-tag.executor';
+import type { SetOpportunityCardColorExecutor } from '../executors/set-opportunity-card-color.executor';
+import { LeadFlowSettingsContextType } from '../../leadflow-settings/enums/leadflow-settings-context-type.enum';
 import type { LeadFlowAutomationContextSnapshot } from '../types/leadflow-automation-context.types';
 import type { LeadFlowAutomationEvaluation } from './leadflow-automation-evaluation.service';
 import { LeadFlowAutomationExecutionService } from './leadflow-automation-execution.service';
@@ -134,6 +136,10 @@ function build(options: {
     scheduleFollowupExecutor,
     undefined,
     sendMessageExecutor,
+    undefined,
+    undefined,
+    undefined,
+    { actionKey: 'set_card_color', execute } as unknown as SetOpportunityCardColorExecutor,
   );
   return { service, execute, recordLiveRun };
 }
@@ -151,6 +157,33 @@ const input = (overrides: Partial<LeadFlowAutomationEntity> = {}) => ({
 });
 
 describe('LeadFlowAutomationExecutionService', () => {
+  it.each(['add_tag', 'set_card_color'] as const)(
+    'uses the matched company when building a %s effect',
+    async (actionKey) => {
+      const { service, execute } = build({ gate: { allowed: true } });
+      const config = input({
+        recipeKey: actionKey === 'add_tag' ? 'automatic_tagging' : 'automatic_card_color',
+        contextType: LeadFlowSettingsContextType.Client,
+        agencyClientId: 'client-1',
+        companyContextId: 'company-1',
+      });
+      config.evaluation.plannedActions = [actionKey];
+      config.delivery.payload = { companyContextId: 'another-company' };
+
+      await service.execute(config);
+
+      expect(execute).toHaveBeenCalledWith(expect.objectContaining({
+        actionKey,
+        payload: expect.objectContaining({
+          opportunityId: OPPORTUNITY,
+          contextType: 'client',
+          agencyClientId: 'client-1',
+          companyContextId: 'company-1',
+        }),
+      }));
+    },
+  );
+
   it('does not execute when the gate is closed', async () => {
     const { service, execute, recordLiveRun } = build({
       gate: { allowed: false, reason: 'execution_disabled' },
