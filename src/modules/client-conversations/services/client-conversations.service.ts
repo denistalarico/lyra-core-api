@@ -843,6 +843,16 @@ export class ClientConversationsService {
       ...(hidden ? agencySeats.map((seat) => seat.userId) : []),
     ]);
 
+    // D15 — an agency author with no name is the agency's team, by name.
+    const unnamed = authored.some(
+      (message) =>
+        message.senderSurface === 'agency' &&
+        !identity.get(message.senderUserId as string)?.displayName,
+    );
+    const teamName =
+      team?.teamName ??
+      (unnamed ? (await this.teamIdentity(scope)).teamName : null);
+
     const projected = messages.map((message) => {
       if (
         hidden &&
@@ -888,7 +898,7 @@ export class ClientConversationsService {
           displayName:
             who?.displayName ||
             (message.senderSurface === 'agency'
-              ? 'Equipe da agência'
+              ? (teamName as string)
               : 'Usuário do cliente'),
           avatarUrl,
           isReader:
@@ -1000,7 +1010,7 @@ export class ClientConversationsService {
           // An agency e-mail never stands in for a missing name here.
           displayName:
             agency && member.displayName === member.email
-              ? 'Equipe da agência'
+              ? team.teamName
               : member.displayName,
           surface: member.surface,
           avatarUrl: member.avatarVersion

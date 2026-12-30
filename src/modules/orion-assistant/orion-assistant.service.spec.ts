@@ -356,18 +356,42 @@ describe('OrionAssistantService', () => {
     expect(deps.analyses.propose).not.toHaveBeenCalled();
   });
 
-  it('the channel speaks only of tasks and approvals, in summary', async () => {
+  it('the channel keeps money, contract and changes private', async () => {
     const deps = build();
-    for (const text of ['minhas faturas', 'oi', 'cria uma tarefa']) {
+    for (const text of [
+      'minhas faturas',
+      'meu contrato',
+      'cria uma tarefa',
+      'analise minhas vendas',
+    ]) {
       await expect(
         deps.ask(text, { surface: 'client_chat' }),
       ).resolves.toMatchObject({ text: PRIVATE_ONLY_TEXT, fromData: false });
     }
     expect(deps.data.read).not.toHaveBeenCalled();
-    await deps.ask('meus prazos', { surface: 'client_chat' });
-    expect(deps.data.read).toHaveBeenCalledWith(
-      expect.objectContaining({ intent: 'tasks', summaryOnly: true }),
-    );
+    for (const [text, intent] of [
+      ['meus prazos', 'tasks'],
+      ['quantos leads hoje', 'opportunities'],
+    ]) {
+      await deps.ask(text, { surface: 'client_chat' });
+      expect(deps.data.read).toHaveBeenLastCalledWith(
+        expect.objectContaining({ intent, summaryOnly: true }),
+      );
+    }
+  });
+
+  it('an integration problem is answered in the channel itself', async () => {
+    const deps = build();
+    for (const text of [
+      'deu erro na integração',
+      'o instagram está com problema',
+      'o whatsapp desconectou',
+    ]) {
+      const result = await deps.ask(text, { surface: 'client_chat' });
+      expect(result.intent).toBe('support');
+      expect(result.text).toContain('Conte nesta conversa');
+    }
+    expect(deps.data.read).not.toHaveBeenCalled();
   });
 });
 

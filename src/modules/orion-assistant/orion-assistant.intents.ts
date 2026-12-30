@@ -120,6 +120,16 @@ const HOW_TO =
 const RESULTS =
   /\b(resultados?|desempenho|performance|numeros|metricas|engajamento|alcance|faturamento|vend\w+|convert\w+|campanhas?|anuncios?|posts?|publicac\w+)\b/;
 
+/**
+ * A connection with a problem is support even when it names a network or
+ * channel, which would otherwise read as a question about its numbers.
+ */
+const LINK = String.raw`(integrac\w+|conex\w+|sincronizac\w+|whatsapp|instagram|facebook|canal|canais)`;
+const TROUBLE = String.raw`(erros?|problemas?|falhas?|desconect\w*|fora do ar)`;
+const INTEGRATION_TROUBLE = new RegExp(
+  String.raw`\b${TROUBLE}\b.*\b${LINK}\b|\b${LINK}\b.*\b${TROUBLE}\b`,
+);
+
 function isSupport(normalized: string): boolean {
   return (
     !ANALYSIS_REQUEST.test(normalized) &&
@@ -184,6 +194,7 @@ export function interpretQuestion(text: string): OrionInterpretation {
     parseAction(text)
   )
     return result('action');
+  if (INTEGRATION_TROUBLE.test(normalized)) return result('support');
   const subject = SUBJECTS.find(([, pattern]) => pattern.test(normalized));
   const analysis = ANALYSIS.test(normalized);
   // Without "why", a named subject keeps its ready answer.

@@ -56,8 +56,7 @@ import {
   type ClientApprovalListItem,
   type ClientApprovalPreview,
 } from './client-approval.view';
-
-const AGENCY_TEAM_LABEL = 'Equipe da agência';
+import { ClientAreaManagementService } from '../../client-area/services/client-area-management.service';
 
 /** D-24's "sent": the first hand-over to internal approval, not a draft. */
 const submittedSql = (alias: string) => `(
@@ -169,6 +168,7 @@ export class SelfApprovalsService {
     private readonly textEdit: ClientApprovalTextEditService,
     private readonly pieces: SocialApprovalPiecesService,
     private readonly feedback: SocialApprovalFeedbackService,
+    private readonly management: ClientAreaManagementService,
   ) {}
 
   private async findVisible(scope: CompanyAwareScope, approvalId: string) {
@@ -349,7 +349,7 @@ export class SelfApprovalsService {
    * names here, which the company branch hides from an external client.
    */
   private async authors(
-    tenantId: string,
+    { tenantId, workspaceId }: CompanyAwareScope,
     userIds: ReadonlyArray<string | null>,
   ) {
     const ids = [...new Set(userIds.filter((id): id is string => Boolean(id)))];
@@ -361,8 +361,12 @@ export class SelfApprovalsService {
         .filter((profile) => profile.displayName?.trim())
         .map((profile) => [profile.userId, profile.displayName.trim()]),
     );
+    const { teamName } = await this.management.teamIdentity(
+      tenantId,
+      workspaceId,
+    );
     return (userId: string | null): ClientApprovalAuthor => ({
-      name: userId ? (names.get(userId) ?? 'Usuário') : AGENCY_TEAM_LABEL,
+      name: userId ? (names.get(userId) ?? 'Usuário') : teamName,
       side: 'agency',
     });
   }
@@ -387,7 +391,7 @@ export class SelfApprovalsService {
       this.settings.get(scope),
     ]);
     const approval = asClientFacing(request, sentAt.get(request.id)!);
-    const authorFor = await this.authors(scope.tenantId, [
+    const authorFor = await this.authors(scope, [
       ...comments.map((comment) => comment.actorUserId),
       ...decisions.map((decision) => decision.actorUserId),
       approval.clientViewedByUserId,

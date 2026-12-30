@@ -686,6 +686,25 @@ run('F7 Orion private conversation (PostgreSQL, real guards)', () => {
       await crm('operator');
     });
 
+    it('in the channel, the agency reads company numbers only for a client it reaches', async () => {
+      const ask = (userId: string, role: string) =>
+        data.companyNumbers(
+          {
+            tenantId: T,
+            workspaceId: W,
+            agencyClientId: clientX,
+            companyContextId: A,
+          },
+          { tenantId: T, workspaceId: W, userId, role },
+          'opportunities',
+          'today',
+        );
+      await expect(ask(OP, 'owner')).resolves.toMatch(/oportunidades? novas?/);
+      await expect(ask(randomUUID(), 'member')).resolves.toContain(
+        'um administrador da agência',
+      );
+    });
+
     it('nothing changes without the click, and one click runs once', async () => {
       const reply = await order('member-a', 'crie o contato Paula Vendas');
       const card = reply.proposal!;

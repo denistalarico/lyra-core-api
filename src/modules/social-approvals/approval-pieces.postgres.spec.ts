@@ -264,6 +264,7 @@ run('AR1 approval pieces (real PostgreSQL)', () => {
       authority,
       settings,
       db,
+      { teamIdentity: async () => ({ teamName: 'Equipe Agência' }) } as never,
     );
     clientBoard = new ClientApprovalBoardService(
       db.getRepository(SocialApprovalPieceEntity),
@@ -291,6 +292,7 @@ run('AR1 approval pieces (real PostgreSQL)', () => {
       {} as never,
       pieces,
       {} as never,
+      { teamIdentity: async () => ({ teamName: 'Equipe Agência' }) } as never,
     );
 
     const members = db.getRepository(ClientAreaMembershipEntity);

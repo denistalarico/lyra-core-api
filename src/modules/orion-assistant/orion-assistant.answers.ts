@@ -167,6 +167,10 @@ export const CLIENT_SUPPORT_TEXT =
 export const AGENCY_SUPPORT_TEXT =
   'ainda não sei resolver isso por aqui. Veja a Central de Ajuda ou fale com o suporte.';
 
+/** In the channel the agency is already reading. */
+export const CHANNEL_SUPPORT_TEXT =
+  'ainda não consigo verificar isso por aqui. Conte nesta conversa a tela, o horário e a mensagem de erro, para a equipe ver.';
+
 export const NO_CREDITS_TEXT =
   'As análises de IA deste mês acabaram. Elas voltam no dia 1º.';
 

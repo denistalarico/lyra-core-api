@@ -84,7 +84,7 @@ function build(
     enabled?: boolean;
     resolvedScope?: typeof scopeA;
     replyStatus?: 'posted' | 'duplicate';
-    answer?: { text: string; fromData: boolean };
+    answer?: { text: string; fromData: boolean; intent?: string };
   } = {},
 ) {
   const conversations = {
@@ -103,11 +103,13 @@ function build(
       options.answer ?? {
         text: 'Ana, há 1 peça esperando a sua aprovação.',
         fromData: true,
+        intent: 'approvals',
       },
     ),
   };
   const data = {
     companyApprovals: jest.fn().mockResolvedValue('Há 2 peças esperando.'),
+    companyNumbers: jest.fn().mockResolvedValue('3 oportunidades novas.'),
   };
   const config = { clientChatEnabled: options.enabled ?? true };
   const clientRealtime = { broadcastMessageCreated: jest.fn() };
@@ -240,7 +242,51 @@ describe('ClientConversationOrionMentionService', () => {
     expect(replyBody(deps)).toBe('Recurso não ativo.');
   });
 
-  it('agency author: only the company approvals, never agency data', async () => {
+  it('numbers carry no "details in private": nothing was left out', async () => {
+    const deps = build({
+      answer: {
+        text: '3 oportunidades novas.',
+        fromData: true,
+        intent: 'opportunities',
+      },
+    });
+    const author = client();
+    await deps.service.respondToMention({
+      author,
+      scope: scopeA,
+      message: message(author),
+    });
+    expect(replyBody(deps)).toBe('3 oportunidades novas.');
+  });
+
+  it('agency author: leads and service numbers of this company only', async () => {
+    const deps = build();
+    await deps.service.respondToMention({
+      author: agency,
+      scope: scopeA,
+      message: message(agency, { body: '@Orion quantos leads este mês?' }),
+    });
+    expect(deps.data.companyNumbers).toHaveBeenCalledWith(
+      scopeA,
+      agencyUser,
+      'opportunities',
+      'this_month',
+    );
+    expect(replyBody(deps)).toBe('3 oportunidades novas.');
+
+    for (const body of ['@Orion as faturas', '@Orion tarefas atrasadas']) {
+      const other = build();
+      await other.service.respondToMention({
+        author: agency,
+        scope: scopeA,
+        message: message(agency, { body }),
+      });
+      expect(other.data.companyNumbers).not.toHaveBeenCalled();
+      expect(replyBody(other)).toBe(CHANNEL_AGENCY_TEXT);
+    }
+  });
+
+  it('agency author: approvals by count, anything unknown refused', async () => {
     const approvals = build();
     await approvals.service.respondToMention({
       author: agency,

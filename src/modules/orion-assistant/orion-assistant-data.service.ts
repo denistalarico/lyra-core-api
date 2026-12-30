@@ -53,6 +53,8 @@ import {
   periodLabel,
   plural,
   type OrionAnswer,
+  deniedText,
+  UNAVAILABLE_TEXT,
 } from './orion-assistant.answers';
 import {
   ORION_QUERY_INTENTS,
@@ -269,6 +271,51 @@ export class OrionAssistantDataService {
     return waiting
       ? `Há ${plural(waiting, 'peça esperando', 'peças esperando')} a aprovação da empresa.`
       : 'Não há nada esperando a aprovação da empresa.';
+  }
+
+  /**
+   * The channel, asked by the agency: the company's numbers, only for a module
+   * the company has too (the same one its own people need) and for who reaches
+   * that client and holds the Agency key.
+   */
+  async companyNumbers(
+    scope: NonNullable<AnalyticsSourceInput['scope']>,
+    user: {
+      tenantId: string;
+      workspaceId: string;
+      userId: string;
+      role?: string | null;
+    },
+    intent: OrionQueryIntent,
+    period: OrionPeriod,
+  ): Promise<string> {
+    const modules = await this.management.resolveCompanyModules(scope);
+    if (!modules[CLIENT_MODULE[intent]]) return INACTIVE_TEXT;
+    const permission = {
+      tenantId: user.tenantId,
+      workspaceId: user.workspaceId,
+      userId: user.userId,
+      role: user.role ?? 'member',
+    };
+    const access: OrionAccess = { kind: 'agency', permission };
+    const allowed =
+      (await this.permissions.canAccessClient({
+        ...permission,
+        clientId: scope.agencyClientId,
+      })) && (await this.permission(access, intent)) === 'ok';
+    if (!allowed) return deniedText(null, intent, 'agency');
+    const found = await this.read({
+      access,
+      ctx: analyticsDomainContext(
+        { scope, userId: user.userId, query: {} },
+        'leadflow',
+      ),
+      intent,
+      period,
+      firstName: null,
+      summaryOnly: true,
+    });
+    return found?.text ?? UNAVAILABLE_TEXT;
   }
 
   /** `null` when the source could not be read. */
@@ -714,20 +761,30 @@ export class OrionAssistantDataService {
         greet(input.firstName, 'não há compromissos marcados à frente.'),
         links,
       );
+    const format = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: this.config.timeZone,
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const when = (startAt: Date | string | null) =>
+      format.format(new Date(startAt as string));
+    // A title may name a lead: the channel gets the next time only.
+    if (input.summaryOnly)
+      return answer(
+        greet(
+          input.firstName,
+          `há compromissos marcados; o próximo é em ${when(upcoming[0].startAt)}.`,
+        ),
+        links,
+      );
     return answer(
       [
         greet(input.firstName, 'próximos compromissos:'),
-        ...upcoming.slice(0, TOP).map((item) => {
-          const at = new Date(item.startAt as string);
-          const when = new Intl.DateTimeFormat('pt-BR', {
-            timeZone: this.config.timeZone,
-            day: '2-digit',
-            month: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-          }).format(at);
-          return `• ${when} — ${item.title}`;
-        }),
+        ...upcoming
+          .slice(0, TOP)
+          .map((item) => `• ${when(item.startAt)} — ${item.title}`),
       ].join('\n'),
       links,
     );

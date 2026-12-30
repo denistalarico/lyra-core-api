@@ -32,12 +32,10 @@ import {
   type ClientApprovalListItem,
   type ClientApprovalPreview,
 } from './client-approval.view';
+import { ClientAreaManagementService } from '../../client-area/services/client-area-management.service';
 import { resolveReplacementApproval } from './resolve-replacement-approval';
 
 const AGENCY_CONNECTION = 'agency';
-
-/** §17 — the agency side never shows an operator's identifiers to a client. */
-const AGENCY_TEAM_LABEL = 'Equipe da agência';
 
 export const ClientApprovalPieceIdPipe = new ParseUUIDPipe({
   exceptionFactory: () =>
@@ -94,6 +92,7 @@ export class ClientApprovalsService {
     private readonly settings: SocialApprovalSettingsService,
     @InjectDataSource(AGENCY_CONNECTION)
     private readonly dataSource: DataSource,
+    private readonly management: ClientAreaManagementService,
   ) {}
 
   private scopeWhere(scope: CompanyAwareScope) {
@@ -329,6 +328,14 @@ export class ClientApprovalsService {
     scope: CompanyAwareScope,
     userIds: readonly (string | null)[],
   ) {
+    const { teamName } = await this.management.teamIdentity(
+      scope.tenantId,
+      scope.workspaceId,
+    );
+    const agencyAuthor = (): ClientApprovalAuthor => ({
+      name: teamName,
+      side: 'agency',
+    });
     const ids = [...new Set(userIds.filter((id): id is string => Boolean(id)))];
     if (ids.length === 0) {
       return { authorFor: () => agencyAuthor() };
@@ -368,8 +375,4 @@ export class ClientApprovalsService {
       },
     };
   }
-}
-
-function agencyAuthor(): ClientApprovalAuthor {
-  return { name: AGENCY_TEAM_LABEL, side: 'agency' };
 }

@@ -944,7 +944,7 @@ run('CCOM2 approval cards in conversations (PostgreSQL, real guards)', () => {
         source: 'approval_comment',
         body: 'Resposta pública da agência',
         // §17 — the agency is a team, never an operator's name or id.
-        authorName: 'Equipe da agência',
+        authorName: 'Equipe Lyra',
         authorSide: 'agency',
         mine: false,
       });

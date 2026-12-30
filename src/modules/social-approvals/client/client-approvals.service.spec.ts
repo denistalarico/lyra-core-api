@@ -61,6 +61,10 @@ function approvalRow(
   } as SocialApprovalRequestEntity;
 }
 
+const managementStub = {
+  teamIdentity: () => Promise.resolve({ teamName: 'Equipe Agência Teste' }),
+};
+
 function build(
   overrides: {
     approvals?: SocialApprovalRequestEntity[];
@@ -110,9 +114,10 @@ function build(
     profiles as never,
     memberships as never,
     subjects as never,
-      approvalWorkflowStubs()[1],
-      approvalWorkflowStubs()[2],
-      { manager: {} } as never,
+    approvalWorkflowStubs()[1],
+    approvalWorkflowStubs()[2],
+    { manager: {} } as never,
+    managementStub as never,
   );
 
   return {
@@ -308,7 +313,7 @@ describe('AP3 comment author display', () => {
     // An operator's real name is not shown to the customer, and neither is
     // any id: the agency speaks as a team.
     expect(detail.comments[1].author).toEqual({
-      name: 'Equipe da agência',
+      name: 'Equipe Agência Teste',
       side: 'agency',
     });
     expect(detail.comments[1].mine).toBe(false);
@@ -388,7 +393,14 @@ describe('AP4 replacement wiring', () => {
         title: 'Post',
         versionLabel: 'r1',
         format: 'text',
-        text: { copy: null, caption: null, script: null, cta: null, hashtags: [], firstComment: null },
+        text: {
+          copy: null,
+          caption: null,
+          script: null,
+          cta: null,
+          hashtags: [],
+          firstComment: null,
+        },
       }),
     };
     const service = new ClientApprovalsService(
@@ -401,6 +413,7 @@ describe('AP4 replacement wiring', () => {
       approvalWorkflowStubs()[1],
       approvalWorkflowStubs()[2],
       { manager: {} } as never,
+      managementStub as never,
     );
     return { service, requests };
   }
@@ -459,7 +472,14 @@ describe('AP4 replacement wiring', () => {
         title: 'Post',
         versionLabel: 'r1',
         format: 'text',
-        text: { copy: null, caption: null, script: null, cta: null, hashtags: [], firstComment: null },
+        text: {
+          copy: null,
+          caption: null,
+          script: null,
+          cta: null,
+          hashtags: [],
+          firstComment: null,
+        },
       }),
     };
     const service = new ClientApprovalsService(
@@ -472,6 +492,7 @@ describe('AP4 replacement wiring', () => {
       approvalWorkflowStubs()[1],
       approvalWorkflowStubs()[2],
       { manager: {} } as never,
+      managementStub as never,
     );
 
     await service.detail(scope, 'approval-1', reader);

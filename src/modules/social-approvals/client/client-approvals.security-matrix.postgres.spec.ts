@@ -905,7 +905,7 @@ run('AP3 Client Approvals security matrix (PostgreSQL, real guards)', () => {
         (comment) => comment.body === 'Resposta pública da agência',
       );
       expect(reply?.author).toEqual({
-        name: 'Equipe da agência',
+        name: 'Equipe Lyra',
         side: 'agency',
       });
       expect(JSON.stringify(detail)).not.toContain('Operadora Agência');

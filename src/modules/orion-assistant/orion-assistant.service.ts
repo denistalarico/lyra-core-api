@@ -31,6 +31,7 @@ import {
 } from './orion-analysis.service';
 import {
   AGENCY_SUPPORT_TEXT,
+  CHANNEL_SUPPORT_TEXT,
   CLIENT_SUPPORT_TEXT,
   ACTION_TEXT,
   ANALYSIS_TEXT,
@@ -62,7 +63,6 @@ import {
   parseClassification,
   type OrionAssistantIntent,
   type OrionInterpretation,
-  type OrionQueryIntent,
 } from './orion-assistant.intents';
 
 /** Where the question was asked: the private chat, the room or the channel. */
@@ -111,7 +111,17 @@ export type OrionAskResult = {
     | { type: 'agent'; agentId: string; name: string };
 };
 
-const CHANNEL_INTENTS: readonly OrionQueryIntent[] = ['tasks', 'approvals'];
+/**
+ * D13 — everyone in the conversation reads the channel: money, the contract,
+ * changes and analyses (a credit) stay in the private chat.
+ */
+const PRIVATE_IN_CHANNEL: readonly OrionAssistantIntent[] = [
+  'invoices',
+  'contract',
+  'action',
+  'analysis',
+  'unknown',
+];
 const MAX_QUESTION = 1000;
 
 /**
@@ -191,7 +201,8 @@ export class OrionAssistantService {
     const passOn = () => reply('', { handled: false });
 
     if (limited) return reply(DAILY_LIMIT_TEXT, { limit: 'daily_limit' });
-    if (channel && !isQueryIntent(intent)) return reply(PRIVATE_ONLY_TEXT);
+    if (channel && PRIVATE_IN_CHANNEL.includes(intent))
+      return reply(PRIVATE_ONLY_TEXT);
 
     const firstName = await this.firstName(input).catch(() => null);
 
@@ -252,9 +263,11 @@ export class OrionAssistantService {
         return reply(
           greet(
             firstName,
-            input.access.kind === 'client_area'
-              ? CLIENT_SUPPORT_TEXT
-              : AGENCY_SUPPORT_TEXT,
+            channel
+              ? CHANNEL_SUPPORT_TEXT
+              : input.access.kind === 'client_area'
+                ? CLIENT_SUPPORT_TEXT
+                : AGENCY_SUPPORT_TEXT,
           ),
         );
       const lead = greet(
@@ -263,15 +276,19 @@ export class OrionAssistantService {
           ? 'eu consulto o que você já pode ver no sistema.'
           : 'não entendi a pergunta.',
       );
+      const allowed = await this.data.allowed(input.access, agent);
       return reply(
-        examplesText(lead, await this.data.allowed(input.access, agent)),
+        examplesText(
+          lead,
+          channel
+            ? allowed.filter((item) => !PRIVATE_IN_CHANNEL.includes(item))
+            : allowed,
+        ),
       );
     }
 
     if (agent && !AGENT_INTENTS.includes(intent))
       return reply(NOT_MY_AREA_TEXT);
-    if (channel && !CHANNEL_INTENTS.includes(intent))
-      return reply(PRIVATE_ONLY_TEXT);
 
     const permission = await this.data.permission(input.access, intent, agent);
     if (permission === 'unsupported')
