@@ -75,6 +75,11 @@ export class CreateFormDto {
   @IsOptional()
   @IsObject()
   afterSubmit?: Record<string, unknown>;
+
+  /** `siteForm` marks a form that only captures the site's own form. */
+  @IsOptional()
+  @IsObject()
+  capture?: Record<string, unknown>;
 }
 
 /** Scope (client/company) and type are fixed at creation. */

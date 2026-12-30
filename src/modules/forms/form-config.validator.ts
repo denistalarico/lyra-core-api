@@ -502,7 +502,11 @@ export function validateCapture(input: unknown): FormCapture {
       fail(`capture.fieldMap["${key}"] is invalid.`);
     fieldMap[key] = target as FormCaptureTarget;
   }
-  return { formSelector, fieldMap };
+  return {
+    formSelector,
+    fieldMap,
+    ...(input.siteForm === true ? { siteForm: true } : {}),
+  };
 }
 
 export function assertPublishable(fields: FormFieldsConfig) {

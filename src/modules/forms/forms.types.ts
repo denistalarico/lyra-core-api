@@ -233,6 +233,11 @@ export type FormCapture = {
   /** CSS selector of the site's form; null = automatic (forms with e-mail/phone). */
   formSelector: string | null;
   fieldMap: Record<string, FormCaptureTarget>;
+  /**
+   * "Capturar de formulário existente": the site keeps its own form, so this one
+   * has no fields (capture script / e-mail only). Set on creation, never changed.
+   */
+  siteForm?: boolean;
 };
 
 export const DEFAULT_FORM_CAPTURE: FormCapture = {

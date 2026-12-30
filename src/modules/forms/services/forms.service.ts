@@ -234,6 +234,7 @@ export class FormsService {
       destination: stampWhatsappConsent(destination, null, ctx.userId),
       security: validateSecurity(dto.security),
       afterSubmit: validateAfterSubmit(dto.afterSubmit),
+      capture: validateCapture(dto.capture),
       createdByUserId: ctx.userId ?? null,
       publishedAt: null,
       archivedAt: null,
@@ -261,7 +262,15 @@ export class FormsService {
       form.security = validateSecurity(dto.security);
     if (dto.afterSubmit !== undefined)
       form.afterSubmit = validateAfterSubmit(dto.afterSubmit);
-    if (dto.capture !== undefined) form.capture = validateCapture(dto.capture);
+    if (dto.capture !== undefined) {
+      const { formSelector, fieldMap } = validateCapture(dto.capture);
+      // The kind of form is decided on creation; an edit cannot flip it.
+      form.capture = {
+        formSelector,
+        fieldMap,
+        ...(form.capture?.siteForm ? { siteForm: true } : {}),
+      };
+    }
     if (dto.destination !== undefined) {
       const destination = validateDestination(dto.destination);
       this.assertDestinationMatchesScope(destination, form.agencyClientId);
@@ -290,11 +299,12 @@ export class FormsService {
   }
 
   /**
-   * D-L2: a form fed by an ad network's lead form has no fields of its own, so
-   * the "at least one visible field" rule only applies when that channel is off.
+   * D-L2: a form fed by an ad network's lead form, or by the site's own form,
+   * has no fields of its own; "at least one visible field" applies to the rest.
    */
   private assertCanPublish(form: FormEntity) {
     if (
+      form.capture?.siteForm !== true &&
       form.googleAdsLeads?.enabled !== true &&
       form.metaLeads?.enabled !== true
     )
@@ -493,18 +503,21 @@ export class FormsService {
   // ── Public ───────────────────────────────────────────────────────────────
 
   /** Active form of an enabled workspace, or 404 (never tells which part failed). */
-  private async findPublicForm(publicKey: string): Promise<FormEntity> {
+  private async findPublicForm(
+    publicKey: string,
+    { capture = false } = {},
+  ): Promise<FormEntity> {
     const form =
       typeof publicKey === 'string' && /^f_[0-9a-f]{24}$/.test(publicKey)
         ? await this.forms.findOne({
             where: { publicKey, status: 'active', type: 'lead_capture' },
           })
         : null;
-    // A form without fields only exists for ad-network leads (D-L2): the public
-    // page, embed and capture must not turn into an open door for blank leads.
+    // A form without fields has no public page nor embed (no open door for blank
+    // leads); only the capture script of a "site form" reaches it.
     if (
       !form ||
-      !form.fields?.fields?.length ||
+      (!form.fields?.fields?.length && !(capture && form.capture?.siteForm)) ||
       !(await this.addon.isEnabled(form.tenantId, form.workspaceId))
     )
       throw new NotFoundException('Form not found.');
@@ -627,7 +640,7 @@ export class FormsService {
     dto: CapturePublicFormDto,
     meta: PublicCaptureMeta,
   ): Promise<void> {
-    const form = await this.findPublicForm(publicKey);
+    const form = await this.findPublicForm(publicKey, { capture: true });
     // Other sites cannot feed leads in through a copied snippet (§5.6).
     if (
       !isCaptureOriginAllowed(

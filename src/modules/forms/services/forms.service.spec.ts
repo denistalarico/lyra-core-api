@@ -503,3 +503,50 @@ describe('FormsService reprocess e-mail lead (F4)', () => {
     expect(row.normalized?.extractedBy).toBe('ai');
   });
 });
+
+describe('FormsService — capture of an existing site form', () => {
+  const siteForm = (overrides: Partial<FormEntity> = {}) =>
+    activeForm({
+      fields: { fields: [] } as FormEntity['fields'],
+      capture: { formSelector: null, fieldMap: {}, siteForm: true },
+      ...overrides,
+    });
+
+  // The destination lookup has its own tests.
+  const stubbed = (form: FormEntity) => {
+    const { service } = setup(form);
+    jest
+      .spyOn(service as never, 'assertDestinationExists')
+      .mockResolvedValue(undefined as never);
+    return { service };
+  };
+
+  it('publishes without fields and keeps the kind on edit', async () => {
+    const { service } = stubbed(siteForm({ status: 'draft' }));
+    await expect(service.publish(CTX, 'form-1')).resolves.toMatchObject({
+      status: 'active',
+    });
+    await expect(
+      service.patch(CTX, 'form-1', {
+        capture: { formSelector: '#contato', fieldMap: {} },
+      }),
+    ).resolves.toMatchObject({
+      capture: { formSelector: '#contato', siteForm: true },
+    });
+  });
+
+  it('cannot turn a regular form into a site form by editing it', async () => {
+    const { service } = stubbed(activeForm());
+    const saved = await service.patch(CTX, 'form-1', {
+      capture: { siteForm: true, fieldMap: {} },
+    });
+    expect(saved.capture.siteForm).toBeUndefined();
+  });
+
+  it('has no public page nor embed', async () => {
+    const { service } = setup(siteForm());
+    await expect(service.getPublicConfig(KEY)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+});
