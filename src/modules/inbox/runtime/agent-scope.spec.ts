@@ -74,6 +74,27 @@ describe('agent scope by role (F3D)', () => {
       expect(handledIntents(type).has(intent as never)).toBe(handled);
     });
 
+    it('lets a reception with a flow receive a buyer through it', () => {
+      expect(
+        handledIntents('reception', undefined, true).has('sales_interest'),
+      ).toBe(true);
+      // Only that subject, only for the reception, and never over the
+      // operator's own redirect.
+      expect(
+        handledIntents('reception', undefined, true).has('support_request'),
+      ).toBe(false);
+      expect(
+        handledIntents('support', undefined, true).has('sales_interest'),
+      ).toBe(false);
+      expect(
+        handledIntents(
+          'reception',
+          { redirects: { sales_interest: { mode: 'handoff_team' } } },
+          true,
+        ).has('sales_interest'),
+      ).toBe(false);
+    });
+
     it('always handles other, whatever the role or the operator marked', () => {
       expect(handledIntents('support').has('other')).toBe(true);
       expect(

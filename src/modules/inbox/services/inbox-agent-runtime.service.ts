@@ -1097,6 +1097,7 @@ export class InboxAgentRuntimeService {
                 scope: agentScope,
                 intent: providerResult.decision.intent,
                 redirected: scopeRedirected,
+                followsFlow: Boolean(attendanceFlow),
               }),
             });
             proposal = providerResult.decision;
@@ -1161,6 +1162,7 @@ export class InboxAgentRuntimeService {
         scope: agentScope,
         intent: proposal.intent,
         redirected: scopeRedirected,
+        followsFlow: Boolean(attendanceFlow),
       });
       if (!scopeForced)
         proposal = applyScopeOutcome(
@@ -1546,7 +1548,13 @@ export class InboxAgentRuntimeService {
             [PLAYBOOK_PROGRESS_METADATA_KEY]: nextProgress,
           };
         }
-        if (latestContext && scopeRedirectedIntent) {
+        // A transfer the server is holding (D11) has not happened: recording it
+        // would make the contact's answer look like insisting on the subject.
+        if (
+          latestContext &&
+          scopeRedirectedIntent &&
+          handoffOutcome.kind !== 'hold'
+        ) {
           lockedConversation.metadata = recordScopeRedirect(
             lockedConversation.metadata,
             scopeRedirectedIntent,

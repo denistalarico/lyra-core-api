@@ -169,6 +169,25 @@ describe('InboxAgentSimulationService scope by role', () => {
     });
   });
 
+  it('does not count a transfer held for the name as already redirected', async () => {
+    const decide = jest.fn().mockResolvedValue(
+      answer(
+        decision({
+          handoff: true,
+          handoff_reason: 'route:sales',
+          reply: 'Uma pessoa do time continua por aqui.',
+        }),
+      ),
+    );
+    const turn = await simulate(
+      build('support', decide, null),
+      'Quanto custa o plano X?',
+      { leadName: undefined },
+    );
+    expect(turn.decision).toMatchObject({ handoff: false });
+    expect(turn.scope.redirected).toEqual([]);
+  });
+
   it('sales does not provide support: it routes to the team with a reason', async () => {
     const decide = jest.fn().mockResolvedValue(
       answer(

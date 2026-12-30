@@ -55,10 +55,28 @@ export function readScopeRedirects(
   return result;
 }
 
+/**
+ * A reception working from a flow receives a buyer through it: the flow's
+ * transfer step is the redirect, and handing off on the spot would skip every
+ * step and field before it. A redirect the operator chose still wins.
+ */
+export function flowReceivesSales(
+  agentType: string | null | undefined,
+  scope: AgentScope | null | undefined,
+  followsFlow: boolean,
+): boolean {
+  return (
+    followsFlow &&
+    resolveAgentRolePolicy(agentType).type === LeadFlowAgentType.Reception &&
+    !scope?.redirects?.sales_interest
+  );
+}
+
 /** Subjects the agent answers: fixed by the role, except for `custom`. */
 export function handledIntents(
   agentType: string | null | undefined,
   scope?: AgentScope | null,
+  followsFlow = false,
 ): Set<AgentIntent> {
   const role = resolveAgentRolePolicy(agentType);
   const handled = new Set<AgentIntent>(
@@ -66,6 +84,8 @@ export function handledIntents(
       ? scope.handles
       : role.scope.handles,
   );
+  if (flowReceivesSales(agentType, scope, followsFlow))
+    handled.add('sales_interest');
   handled.add('other');
   return handled;
 }
@@ -116,11 +136,15 @@ export function resolveAgentScope(input: {
   scope?: AgentScope | null;
   intent: AgentIntent | null | undefined;
   redirected?: ScopeRedirects;
+  /** The agent is walking an attendance flow in this turn. */
+  followsFlow?: boolean;
 }): ScopeOutcome {
   const { intent } = input;
   if (!intent || !isAgentIntent(intent) || intent === 'other')
     return { kind: 'in_scope' };
-  if (handledIntents(input.agentType, input.scope).has(intent))
+  if (
+    handledIntents(input.agentType, input.scope, input.followsFlow).has(intent)
+  )
     return { kind: 'in_scope' };
   if (input.redirected?.[intent])
     return { kind: 'insisting', intent, reason: 'scope_insisting' };
@@ -263,8 +287,9 @@ export function recordScopeRedirect(
 export function scopeRedirectPlans(
   agentType: string | null | undefined,
   scope: AgentScope | null | undefined,
+  followsFlow = false,
 ): Array<{ intent: AgentIntent; plan: ScopeRedirectPlan }> {
-  const handled = handledIntents(agentType, scope);
+  const handled = handledIntents(agentType, scope, followsFlow);
   return AGENT_INTENTS.filter((intent) => !handled.has(intent)).map(
     (intent) => ({ intent, plan: planScopeRedirect(agentType, scope, intent) }),
   );

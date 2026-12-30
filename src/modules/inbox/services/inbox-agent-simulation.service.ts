@@ -572,6 +572,7 @@ export class InboxAgentSimulationService {
               scope: agentScope,
               intent: result.decision.intent,
               redirected: scopeRedirected,
+              followsFlow: Boolean(attendanceFlow),
             }),
           });
           decision = result.decision;
@@ -626,6 +627,7 @@ export class InboxAgentSimulationService {
       scope: agentScope,
       intent: decision?.intent,
       redirected: scopeRedirected,
+      followsFlow: Boolean(attendanceFlow),
     });
     if (decision && !scopeForced)
       decision = applyScopeOutcome(
@@ -828,7 +830,8 @@ export class InboxAgentSimulationService {
         ...(decision && modelReply !== decision.reply ? { modelReply } : {}),
         // Send this back as `scopeRedirected` to continue the conversation.
         redirected:
-          scopeOutcome.kind === 'in_scope'
+          // A held transfer (D11) has not happened yet, as in the runtime.
+          scopeOutcome.kind === 'in_scope' || handoffOutcome.kind === 'hold'
             ? Object.keys(scopeRedirected)
             : [
                 ...new Set([

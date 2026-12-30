@@ -33,7 +33,11 @@ import {
   AGENT_INTENTS,
   AGENT_INTENT_SPEC,
 } from '../../leadflow-agents/catalog/agent-scope.catalog';
-import { handledIntents, scopeRedirectPlans } from './agent-scope';
+import {
+  flowReceivesSales,
+  handledIntents,
+  scopeRedirectPlans,
+} from './agent-scope';
 
 /**
  * What the decision prompt needs to know about the acting agent.
@@ -226,9 +230,10 @@ export function compileAgentRoleLayer(
  */
 function scopeLines(profile: AgentPromptProfile): string[] {
   const scope = profile.attendance?.scope;
-  const plans = scopeRedirectPlans(profile.type, scope);
+  const followsFlow = Boolean(activeAttendanceFlow(profile.attendance));
+  const plans = scopeRedirectPlans(profile.type, scope, followsFlow);
   if (!plans.length) return [];
-  const handled = handledIntents(profile.type, scope);
+  const handled = handledIntents(profile.type, scope, followsFlow);
   const own = AGENT_INTENTS.filter(
     (intent) => handled.has(intent) && intent !== 'other',
   ).map((intent) => `${intent} (${AGENT_INTENT_SPEC[intent].label})`);
@@ -236,6 +241,11 @@ function scopeLines(profile: AgentPromptProfile): string[] {
     'recommended_cta, stage_transition, service e follow-ups nulos';
   return [
     `Escopo: você atende ${own.join(', ')} e a conversa social (other).`,
+    ...(flowReceivesSales(profile.type, scope, followsFlow)
+      ? [
+          'Em sales_interest você recebe, não vende: não negocie nem informe preço, prazo ou entrega que não estejam no contexto; diga que a equipe confirma e siga o fluxo de atendimento. Não saber isso não é motivo para chamar uma pessoa antes da etapa de transferência do fluxo.',
+        ]
+      : []),
     'Fora do seu escopo, não atenda, não venda, não resolva e não prometa nada sobre o assunto:',
     ...plans.map(({ intent, plan }) => {
       const head = `- ${intent} (${AGENT_INTENT_SPEC[intent].description}): intent="${intent}"`;
