@@ -102,6 +102,7 @@ import {
   canonicalConversationFacts,
   decisionRepairInstruction,
   isAppointmentHandoffMode,
+  outOfHoursNoticeFor,
 } from './inbox-agent-runtime.service';
 
 /** The made-up purchases, read exactly as the live profile reads won cards. */
@@ -761,6 +762,18 @@ export class InboxAgentSimulationService {
         handoffOutcome,
         farewellLanguageOf(agentProfile),
       );
+    // As the live runtime: a transfer outside the company's hours says so.
+    if (decision?.handoff && decision.reply) {
+      const hoursNotice = outOfHoursNoticeFor(
+        settings,
+        farewellLanguageOf(agentProfile),
+      );
+      if (hoursNotice)
+        decision = {
+          ...decision,
+          reply: `${decision.reply}\n\n${hoursNotice}`,
+        };
+    }
     const actionPlan =
       decision && !inboundSuppresses(inboundOutcome)
         ? await this.actionPlanner.plan({

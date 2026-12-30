@@ -191,6 +191,7 @@ import {
   recordHandoffMinimum,
   resolveHandoffMinimum,
 } from '../runtime/agent-handoff-minimum';
+import { outOfHoursNotice } from '../runtime/agent-handoff-hours';
 
 export type AgentDecisionProposal = AgentDecisionV1;
 
@@ -1346,6 +1347,14 @@ export class InboxAgentRuntimeService {
         handoffOutcome,
         farewellLanguageOf(agentProfile),
       );
+      // A transfer made while the company is closed says when the team is back.
+      const spokenReply = proposal.reply;
+      const hoursNotice =
+        proposal.handoff && spokenReply
+          ? outOfHoursNoticeFor(settings, farewellLanguageOf(agentProfile))
+          : null;
+      if (hoursNotice)
+        proposal = { ...proposal, reply: `${spokenReply}\n\n${hoursNotice}` };
       const holdsBack = inboundHoldsBack(inboundOutcome);
       const atAgendar = atScheduleStep(
         attendanceFlow,
@@ -1715,7 +1724,8 @@ export class InboxAgentRuntimeService {
                 replyOnly: closedNow,
                 serverReply:
                   handoffOutcome.kind !== 'none' ||
-                  isServerWrittenReply(proposal.reply, modelReply),
+                  isServerWrittenReply(spokenReply, modelReply),
+                serverNotice: hoursNotice,
                 decisionId,
                 batch,
                 conversation: lockedConversation,
@@ -2472,6 +2482,8 @@ export class InboxAgentRuntimeService {
     replyOnly?: boolean;
     /** The server wrote the reply (fixed or configured): nothing to fact-check. */
     serverReply?: boolean;
+    /** Server text added after the reply: left out of the fact check. */
+    serverNotice?: string | null;
   }) {
     const actions: Array<{
       type: InboxGovernedActionType;
@@ -2630,7 +2642,10 @@ export class InboxAgentRuntimeService {
         factualClaimsSupported:
           action.type !== 'reply' ||
           input.serverReply ||
-          factualReplyIsSupported(action.value ?? '', contextText),
+          factualReplyIsSupported(
+            (action.value ?? '').replace(input.serverNotice ?? '', '').trim(),
+            contextText,
+          ),
         canonicalTargetResolved: action.resolved,
         transitionAllowed:
           action.type !== 'set_stage' || action.resolved === true,
@@ -3825,6 +3840,31 @@ function detectsSensitiveTopic(value: string): boolean {
  * Whether the server wrote the reply going out: after the model's decision, a
  * step that changes the text replaces it with a fixed or configured one.
  */
+/** The out-of-hours notice of the company these settings describe, if any. */
+export function outOfHoursNoticeFor(
+  settings: {
+    companyContextPublished?: Record<string, unknown> | null;
+    metadata?: Record<string, unknown> | null;
+  } | null,
+  language: string,
+  now = new Date(),
+): string | null {
+  const context = (settings?.companyContextPublished ?? {}) as {
+    service?: { businessHours?: unknown };
+    identity?: { timezone?: unknown };
+  };
+  const calendar = settings?.metadata?.appointmentsCalendar as
+    | { closedDates?: unknown }
+    | undefined;
+  return outOfHoursNotice({
+    hours: context.service?.businessHours,
+    timezone: context.identity?.timezone,
+    closedDates: calendar?.closedDates,
+    now,
+    language,
+  });
+}
+
 export function isServerWrittenReply(
   reply: string | null,
   modelReply: string | null,
