@@ -735,7 +735,7 @@ export class InboxProviderService
             Authorization: `Bearer ${this.config.apiKey}`,
             'Idempotency-Key': idempotencyKey,
           },
-          signal: AbortSignal.timeout(limits.timeoutMs),
+          timeoutMs: limits.timeoutMs,
         });
         if (response.ok) return { response, attempts: attempt };
         lastCode =

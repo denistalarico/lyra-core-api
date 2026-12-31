@@ -24,10 +24,11 @@ export function fakeAiUsage() {
 export function fakeAiSpend() {
   return {
     enforcing: false,
-    reserve: jest.fn(() => Promise.resolve()),
+    reserve: jest.fn(() => Promise.resolve('reservation' as string | null)),
     capture: jest.fn(() => Promise.resolve()),
     release: jest.fn(() => Promise.resolve()),
     hold: jest.fn(() => Promise.resolve()),
+    openReservation: jest.fn(() => Promise.resolve(null as string | null)),
   };
 }
 

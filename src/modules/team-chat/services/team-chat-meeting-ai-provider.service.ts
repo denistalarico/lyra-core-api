@@ -310,7 +310,7 @@ export class TeamChatMeetingAiProviderService {
               : {}),
           },
           body,
-          signal: AbortSignal.timeout(180_000),
+          timeoutMs: 180_000,
         });
         const requestId = response.headers.get('x-request-id');
         const data: unknown = await response.json();

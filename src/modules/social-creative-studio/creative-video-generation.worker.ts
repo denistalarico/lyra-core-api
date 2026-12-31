@@ -267,18 +267,32 @@ export class CreativeVideoGenerationWorker {
       true,
     );
     const dispatchKey = `lyra-video-${operation.id}-${operation.submitAttempts + 1}`;
-    await this.reserveSpend(generation, operation, provider, dispatchKey);
+    // A reservation still open under this key was never dispatched: the key
+    // only repeats while the stamp has not been written.
+    await this.spend.release(
+      await this.spend.openReservation(dispatchKey, generation.tenantId),
+      'not_dispatched',
+    );
+    const reservationId = await this.reserveSpend(
+      generation,
+      operation,
+      provider,
+      dispatchKey,
+    );
     const stamped = await this.stampSubmitting(
       operation,
       provider,
       dispatchKey,
     );
     if (stamped === 'no_slot') {
-      await this.spend.release(dispatchKey, 'not_dispatched');
+      await this.spend.release(reservationId, 'not_dispatched');
       await this.release(generation, SLOT_WAIT_SECONDS, 'keep');
       return 'waiting_provider_slot';
     }
-    if (stamped === 'lease_lost') return 'lease_lost';
+    if (stamped === 'lease_lost') {
+      await this.spend.release(reservationId, 'not_dispatched');
+      return 'lease_lost';
+    }
     const context = { dispatchKey, callbackUrl: this.callbackUrl(provider) };
     let submitted: ProviderVideoSubmitted;
     try {
@@ -302,7 +316,7 @@ export class CreativeVideoGenerationWorker {
         return 'submit_unknown';
       }
       await this.revertToPending(operation);
-      await this.spend.release(dispatchKey, 'not_dispatched');
+      await this.spend.release(reservationId, 'not_dispatched');
       throw new StepFailure(
         failure.code,
         failure.retryable,
@@ -339,7 +353,13 @@ export class CreativeVideoGenerationWorker {
     }
     if (recovery.state === 'absent') {
       await this.revertToPending(operation);
-      await this.spend.release(operation.dispatchKey as string, 'absent');
+      await this.spend.release(
+        await this.spend.openReservation(
+          operation.dispatchKey as string,
+          generation.tenantId,
+        ),
+        'absent',
+      );
       await this.release(generation, 0, 'keep');
       return 'recovered_absent';
     }
@@ -360,9 +380,9 @@ export class CreativeVideoGenerationWorker {
     operation: CreativeVideoOperationEntity,
     provider: VideoGenerationProvider,
     key: string,
-  ): Promise<void> {
+  ): Promise<string | null> {
     try {
-      await this.spend.reserve({
+      return await this.spend.reserve({
         key,
         context: {
           feature: 'social.video_generation',

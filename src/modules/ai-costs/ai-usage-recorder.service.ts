@@ -7,7 +7,12 @@ import {
 import { AI_FEATURES, economicClassOf, type AiFeature } from './ai-features';
 import { findAiPrice, priceAiUsage } from './ai-price-catalog';
 import { boundAiRequest } from './ai-spend-estimate';
-import { AiSpendDeniedError, AiSpendGate } from './ai-spend-gate.service';
+import {
+  AI_BOOKKEEPING_DEADLINE_MS,
+  AiSpendDeniedError,
+  AiSpendGate,
+  within,
+} from './ai-spend-gate.service';
 
 /** Who and what one paid operation is about. Never content, never secrets. */
 export type AiUsageContext = {
@@ -30,8 +35,14 @@ export type AiUsageContext = {
 /** For providers that serve a single feature and set it themselves. */
 export type AiUsageSubject = Omit<AiUsageContext, 'feature'>;
 
-/** `fetch`, recording every attempt that may have been charged. */
-export type AiSend = (url: string, init: RequestInit) => Promise<Response>;
+/**
+ * `fetch`, recording every attempt that may have been charged. `timeoutMs` is
+ * the provider's deadline, counted from the moment the request leaves.
+ */
+export type AiSend = (
+  url: string,
+  init: RequestInit & { timeoutMs?: number },
+) => Promise<Response>;
 
 /** For units only Lyra can tell (audio duration measured locally). */
 export type AiMeasure = (measured: { audioSeconds: number }) => void;
@@ -44,6 +55,7 @@ type Attempt = {
   answered: boolean;
   body: Record<string, unknown> | null;
   requestId: string | null;
+  reservationId: string | null;
 };
 
 /** Network errors that prove the request never reached the provider. */
@@ -95,7 +107,7 @@ export class AiUsageRecorder {
     let measuredAudioSeconds: number | undefined;
     // Once refused, the module's own retry loop must not ask again.
     let refused: AiSpendDeniedError | null = null;
-    const send: AiSend = async (url, init) => {
+    const send: AiSend = async (url, { timeoutMs, ...init }) => {
       if (refused) throw refused;
       const attempt: Attempt = {
         id: randomUUID(),
@@ -105,6 +117,7 @@ export class AiUsageRecorder {
         answered: false,
         body: null,
         requestId: null,
+        reservationId: null,
       };
       const provider = providerOf(url);
       const bound = await boundAiRequest({
@@ -115,7 +128,7 @@ export class AiUsageRecorder {
         audioSeconds: measuredAudioSeconds,
       });
       try {
-        await this.spend.reserve({
+        attempt.reservationId = await this.spend.reserve({
           key: attempt.id,
           context,
           provider,
@@ -133,10 +146,16 @@ export class AiUsageRecorder {
       let response: Response;
       try {
         // Observing changes nothing about the request itself.
-        response = await fetch(url, this.spend.enforcing ? bound.init : init);
+        const outgoing = this.spend.enforcing ? bound.init : init;
+        response = await fetch(
+          url,
+          timeoutMs
+            ? { ...outgoing, signal: AbortSignal.timeout(timeoutMs) }
+            : outgoing,
+        );
       } catch (error) {
         if (neverSent(error))
-          await this.spend.release(attempt.id, 'never_sent');
+          await this.spend.release(attempt.reservationId, 'never_sent');
         else attempts.push(attempt);
         throw error;
       }
@@ -148,7 +167,11 @@ export class AiUsageRecorder {
         attempts.push(attempt);
       } else if (response.status >= 500 || response.status === 408)
         attempts.push(attempt);
-      else await this.spend.release(attempt.id, `http_${response.status}`);
+      else
+        await this.spend.release(
+          attempt.reservationId,
+          `http_${response.status}`,
+        );
       return response;
     };
 
@@ -164,20 +187,46 @@ export class AiUsageRecorder {
       throw refused ?? error;
     } finally {
       const last = [...attempts].reverse().find((attempt) => attempt.answered);
-      for (const [index, attempt] of attempts.entries()) {
-        const entry = this.entry(context, model, attempt, {
-          sequence: index + 1,
-          succeeded: succeeded && attempt === last,
-          measuredAudioSeconds:
-            attempt === last ? measuredAudioSeconds : undefined,
-        });
+      await this.bookkeep(
+        context,
+        attempts.map((attempt, index) => ({
+          reservationId: attempt.reservationId,
+          entry: this.entry(context, model, attempt, {
+            sequence: index + 1,
+            succeeded: succeeded && attempt === last,
+            measuredAudioSeconds:
+              attempt === last ? measuredAudioSeconds : undefined,
+          }),
+        })),
+      );
+    }
+  }
+
+  /**
+   * Ledger, then settlement. The answer waits for it only so long; what is
+   * still pending then goes on by itself and, if lost, the reservation stays.
+   */
+  private async bookkeep(
+    context: AiUsageContext,
+    attempts: Array<{
+      reservationId: string | null;
+      entry: AiCostEntryInput;
+    }>,
+  ): Promise<void> {
+    const work = (async () => {
+      for (const { reservationId, entry } of attempts) {
         await this.persist(entry);
         // Settled even when the ledger could not be written.
         if (entry.cost.status === 'known')
-          await this.spend.capture(attempt.id, entry.cost.amount);
-        else await this.spend.hold(attempt.id, entry.cost.reason);
+          await this.spend.capture(reservationId, entry.cost.amount);
+        else await this.spend.hold(reservationId, entry.cost.reason);
       }
-    }
+    })();
+    await within(AI_BOOKKEEPING_DEADLINE_MS, work).catch((error: unknown) =>
+      this.logger.warn(
+        `ai usage bookkeeping pending (${(error as Error)?.name ?? 'error'}) feature=${context.feature} attempts=${attempts.map(({ entry }) => entry.sourceId).join(',')}`,
+      ),
+    );
   }
 
   /** One attempt whose outcome no response told (image generation retries). */

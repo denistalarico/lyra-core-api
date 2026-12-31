@@ -201,7 +201,7 @@ export class SocialPlanGenerationProvider {
             Authorization: `Bearer ${this.config.apiKey}`,
             'Idempotency-Key': idempotencyKey,
           },
-          signal: AbortSignal.timeout(this.config.timeoutMs),
+          timeoutMs: this.config.timeoutMs,
         });
 
         if (response.ok) return { response, attempts: attempt };

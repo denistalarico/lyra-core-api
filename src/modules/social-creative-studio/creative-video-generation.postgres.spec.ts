@@ -1362,6 +1362,38 @@ run('CS4-B creative video generation (real PostgreSQL)', () => {
     });
   });
 
+  it('frees the reservation of an attempt whose lease was lost (AI-ECO-E2)', async () => {
+    const { generationId } = await enqueue(scopeA, {
+      mode: 'generative_reel',
+      prompt: 'x',
+      durationSeconds: 5,
+    });
+    const spend = fakeAiSpend();
+    // Another process takes the generation between the hold and the stamp.
+    spend.reserve.mockImplementation(async () => {
+      await db.query(
+        `UPDATE social_creative_video_generations SET locked_by = 'other' WHERE id = $1`,
+        [generationId],
+      );
+      return 'held-for-nothing';
+    });
+    const before = generative.submits.length;
+    await new CreativeVideoGenerationWorker(
+      db,
+      registry,
+      mediaUpload,
+      generationConfig,
+      config,
+      brandKitPort,
+      spend as never,
+    ).processPending();
+    expect(generative.submits).toHaveLength(before);
+    expect(spend.release).toHaveBeenCalledWith(
+      'held-for-nothing',
+      'not_dispatched',
+    );
+  });
+
   // ── failures ────────────────────────────────────────────────────────────
 
   describe('failures', () => {

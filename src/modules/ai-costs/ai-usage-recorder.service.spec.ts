@@ -252,4 +252,23 @@ describe('AiUsageRecorder', () => {
     });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it('counts the provider deadline from the send, not from the admission', async () => {
+    const sent: RequestInit[] = [];
+    fetchSpy.mockImplementation((_url: string, init: RequestInit) => {
+      sent.push(init);
+      return Promise.resolve(ok());
+    });
+    const usage = fakeAiUsage();
+    // An admission slower than the provider's whole deadline.
+    usage.gate.reserve.mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve('slow'), 80)),
+    );
+    await usage.track(context, MODEL, async (send) => {
+      await send(URL, { timeoutMs: 50 });
+      return 'answer';
+    });
+    expect(sent[0].signal?.aborted).toBe(false);
+    expect(sent[0]).not.toHaveProperty('timeoutMs');
+  });
 });

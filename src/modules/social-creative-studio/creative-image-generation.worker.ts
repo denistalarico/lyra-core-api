@@ -5,7 +5,10 @@ import {
 import { creativeImageReserveUsd } from './creative-image-access';
 import { hasImagePrice, priceImageGeneration } from './creative-image-pricing';
 import { AiUsageRecorder } from '../ai-costs/ai-usage-recorder.service';
-import { IMAGE_ATTEMPT_SOURCE } from './creative-cost.materializer';
+import {
+  IMAGE_ATTEMPT_SOURCE,
+  IMAGE_COST_SOURCE,
+} from './creative-cost.materializer';
 import {
   BadRequestException,
   Injectable,
@@ -293,11 +296,10 @@ export class CreativeImageGenerationWorker {
     generation: CreativeGenerationEntity,
   ): Promise<string | null> {
     if (this.provider.id === 'mock') return null;
-    const key = `image:${generation.id}:${generation.attempts}`;
     const model = this.config.imageModel;
     try {
-      await this.spend.reserve({
-        key,
+      return await this.spend.reserve({
+        key: `image:${generation.id}:${generation.attempts}`,
         context: {
           feature: 'social.image_generation',
           tenantId: generation.tenantId,
@@ -312,6 +314,13 @@ export class CreativeImageGenerationWorker {
         estimateUsd: hasImagePrice(this.provider.id, model)
           ? creativeImageReserveUsd(generation.quality, generation.outputCount)
           : null,
+        // The ledger row totals the generation: after a single attempt it is
+        // this attempt's cost, and settles it if the capture is lost.
+        ...(generation.attempts === 1
+          ? {
+              ledgerSource: { type: IMAGE_COST_SOURCE, id: generation.id },
+            }
+          : {}),
       });
     } catch (error) {
       if (!(error instanceof AiSpendDeniedError)) throw error;
@@ -320,16 +329,15 @@ export class CreativeImageGenerationWorker {
       );
       throw new CreativeImageGenerationException('unavailable', false);
     }
-    return key;
   }
 
   /** Captured when usage prices it; released only when proven unbilled. */
   private async settleSpend(
-    key: string | null,
+    reservationId: string | null,
     usage: ImageGenerationUsage | null,
     error?: unknown,
   ): Promise<void> {
-    if (!key) return;
+    if (!reservationId) return;
     const priced = priceImageGeneration({
       provider: this.provider.id,
       model: usage?.model ?? this.config.imageModel,
@@ -337,7 +345,7 @@ export class CreativeImageGenerationWorker {
       occurredAt: new Date(),
     });
     if (priced.status === 'known')
-      return this.spend.capture(key, priced.amount);
+      return this.spend.capture(reservationId, priced.amount);
     const unbilled =
       !usage &&
       error instanceof ImageGenerationProviderError &&
@@ -345,8 +353,8 @@ export class CreativeImageGenerationWorker {
         error.code === 'rejected' ||
         (error.code === 'unavailable' && !error.retryable));
     return unbilled
-      ? this.spend.release(key, error.code)
-      : this.spend.hold(key, priced.reason);
+      ? this.spend.release(reservationId, error.code)
+      : this.spend.hold(reservationId, priced.reason);
   }
 
   /**

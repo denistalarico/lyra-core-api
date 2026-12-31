@@ -50,9 +50,11 @@ export type CreativeCostReconcileResult = {
 
 function attribution(
   feature: AiFeature,
-  row: { agency_client_id: string | null },
+  row: { agency_client_id: string | null; requested_by_id: string | null },
 ) {
   return {
+    executor: row.requested_by_id ? 'user' : 'system',
+    ...(row.requested_by_id ? { executorUserId: row.requested_by_id } : {}),
     product: AI_FEATURES[feature].product,
     feature,
     economicClass: economicClassOf(feature, {
@@ -66,6 +68,7 @@ type ImageSourceRow = {
   tenant_id: string;
   workspace_id: string;
   agency_client_id: string | null;
+  requested_by_id: string | null;
   company_context_id: string | null;
   status: 'completed' | 'failed';
   origin_type: string;
@@ -103,6 +106,7 @@ type VideoSourceRow = {
   tenant_id: string;
   workspace_id: string;
   agency_client_id: string | null;
+  requested_by_id: string | null;
   company_context_id: string | null;
   mode: string;
 };
@@ -248,7 +252,7 @@ export class CreativeCostMaterializer {
                     WHERE c.source_domain = $1 AND c.source_type = $2
                       AND c.source_id = g.id::text AND c.cost_status = 'unknown')`;
     const rows = await this.dataSource.query<ImageSourceRow[]>(
-      `SELECT g.id, g.tenant_id, g.workspace_id, g.agency_client_id,
+      `SELECT g.id, g.tenant_id, g.workspace_id, g.agency_client_id, g.requested_by_id,
               g.company_context_id, g.status, g.origin_type, g.provider, g.model,
               g.usage_metrics, g.error_code, g.attempts, g.output_count,
               COALESCE(g.completed_at, g.failed_at, g.updated_at) AS occurred_at
@@ -374,7 +378,7 @@ export class CreativeCostMaterializer {
               op.output_duration_seconds::text AS output_duration_seconds,
               COALESCE(op.completed_at, op.failed_at, op.accepted_at, op.updated_at) AS occurred_at,
               g.tenant_id, g.workspace_id, g.agency_client_id,
-              g.company_context_id, g.mode
+              g.requested_by_id, g.company_context_id, g.mode
          FROM social_creative_video_generation_operations op
          JOIN social_creative_video_generations g ON g.id = op.generation_id
         WHERE op.status IN ('succeeded', 'failed')

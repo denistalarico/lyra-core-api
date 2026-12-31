@@ -5,9 +5,13 @@ import { getAgencyTypeOrmConfig } from '../../config/typeorm.config';
 import { CreateAiOperationalCosts1799000000000 } from '../../database/migrations/1799000000000-create-ai-operational-costs';
 import { CreateAiSpendReservations1808200000000 } from '../../database/migrations/1808200000000-create-ai-spend-reservations';
 import { describePostgresIntegration } from '../../testing/postgres-integration';
-import { AiCostLedgerService } from './ai-cost-ledger.service';
+import {
+  AiCostLedgerService,
+  type AiCostEntryInput,
+} from './ai-cost-ledger.service';
 import { AiSpendAccessPolicy } from './ai-spend-access.policy';
 import {
+  AI_BOOKKEEPING_DEADLINE_MS,
   AiSpendDeniedError,
   AiSpendGate,
   type AiSpendRequest,
@@ -218,11 +222,17 @@ run('AI spend gate (real PostgreSQL)', () => {
           gate({ AI_SPEND_CONTROL_MODE: 'observe' }).reserve(
             request({ context: { feature: 'leadflow.agent_decision' } }),
           ),
-        ).resolves.toBeUndefined();
+        ).resolves.toBeNull();
       } finally {
         await holder.rollbackTransaction();
         await holder.release();
       }
+      // The call went on; its row is still written once the lock is gone.
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        if ((await rows()).length) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(await rows()).toMatchObject([{ status: 'reserved' }]);
     }, 15_000);
   });
 
@@ -264,7 +274,9 @@ run('AI spend gate (real PostgreSQL)', () => {
       await db.query(
         `UPDATE "${schema}".ai_spend_reservations SET created_at = now() - interval '40 days'`,
       );
-      await expect(target.reserve(request())).resolves.toBeUndefined();
+      await expect(target.reserve(request())).resolves.toEqual(
+        expect.any(String),
+      );
     });
   });
 
@@ -273,12 +285,12 @@ run('AI spend gate (real PostgreSQL)', () => {
       const target = gate({ AI_SPEND_TENANT_MONTHLY_USD: '0.2' });
       const first = request();
       const second = request();
-      await target.reserve(first);
-      await target.reserve(second);
-      await target.release(second.key, 'http_429');
-      await target.capture(first.key, '0.250000');
-      await target.capture(first.key, '9.000000');
-      await target.release(first.key, 'never');
+      const firstId = await target.reserve(first);
+      const secondId = await target.reserve(second);
+      await target.release(secondId, 'http_429');
+      await target.capture(firstId, '0.250000');
+      await target.capture(firstId, '9.000000');
+      await target.release(firstId, 'never');
       expect(await rows()).toMatchObject([
         {
           status: 'captured',
@@ -295,13 +307,93 @@ run('AI spend gate (real PostgreSQL)', () => {
     it('refuses the same attempt twice, and allows it again once released', async () => {
       const target = gate();
       const attempt = request();
-      await target.reserve(attempt);
+      const id = await target.reserve(attempt);
       expect(await reasonOf(target.reserve(attempt))).toBe('duplicate_attempt');
-      await target.release(attempt.key, 'not_dispatched');
-      await expect(target.reserve(attempt)).resolves.toBeUndefined();
+      expect(await target.openReservation(attempt.key, tenantA)).toBe(id);
+      expect(await target.openReservation(attempt.key, tenantB)).toBeNull();
+      await target.release(id, 'not_dispatched');
+      const next = await target.reserve(attempt);
+      expect(next).not.toBe(id);
       expect((await rows()).map((row) => row.status)).toEqual([
         'released',
         'reserved',
+      ]);
+
+      // A late settlement of the first never touches the one that followed.
+      await target.release(id, 'late');
+      await target.hold(id, 'late');
+      await target.capture(id, '0.900000');
+      expect((await rows()).map((row) => row.status)).toEqual([
+        'released',
+        'reserved',
+      ]);
+    });
+
+    const costRow = (
+      patch: Partial<AiCostEntryInput> = {},
+    ): AiCostEntryInput => ({
+      tenantId: tenantA,
+      workspaceId: workspace,
+      agencyClientId: null,
+      companyContextId: null,
+      sourceDomain: 'social.creative_studio',
+      sourceType: 'image_generation',
+      sourceId: 'gen-1',
+      logicalType: 'image_generation',
+      logicalId: 'op',
+      operationKind: 'image.generate',
+      provider: 'openai',
+      model: 'gpt-image-2.5-terra',
+      outcome: 'succeeded',
+      usage: { unit: null, quantity: null, metrics: null },
+      unitPrice: null,
+      pricingVersion: 'v',
+      cost: {
+        status: 'known',
+        amount: '0.070000',
+        currency: 'USD',
+        source: 'lyra_calculated',
+      },
+      occurredAt: new Date(),
+      correlation: { contentItemId: null, projectId: null, taskId: null },
+      metadata: { attempts: 1 },
+      ...patch,
+    });
+
+    const imageAttempt = (sourceId: string) =>
+      request({
+        ledgerSource: { type: 'image_generation', id: sourceId },
+        context: { feature: 'social.image_generation' },
+      });
+
+    it('settles from a ledger row of the same tenant and beneficiary only', async () => {
+      const target = gate();
+      await target.reserve(imageAttempt('gen-1'));
+      const ledger = new AiCostLedgerService(db);
+      for (const foreign of [
+        { tenantId: tenantB },
+        { workspaceId: randomUUID() },
+        { agencyClientId: randomUUID() },
+      ]) {
+        await db.query(`DELETE FROM "${schema}".ai_operational_costs`);
+        await ledger.record([costRow(foreign)]);
+        await target.sweep();
+        expect(await rows()).toMatchObject([{ status: 'reserved' }]);
+      }
+    });
+
+    it('takes an image total as one attempt’s cost only when there was one', async () => {
+      const target = gate();
+      await target.reserve(imageAttempt('gen-1'));
+      await target.reserve(imageAttempt('gen-2'));
+      await new AiCostLedgerService(db).record([
+        costRow(),
+        costRow({ sourceId: 'gen-2', metadata: { attempts: 2 } }),
+      ]);
+      await target.sweep();
+      expect(await rows()).toMatchObject([
+        { status: 'captured', captured_usd: '0.070000' },
+        { status: 'reserved', captured_usd: null },
       ]);
     });
 
@@ -403,7 +495,7 @@ run('AI spend gate (real PostgreSQL)', () => {
       } as unknown as DataSource;
       await expect(
         gate(observe, broken).reserve(request()),
-      ).resolves.toBeUndefined();
+      ).resolves.toBeNull();
     });
 
     it('applies the kill switch and disabled features even while observing', async () => {
@@ -445,7 +537,7 @@ run('AI spend gate (real PostgreSQL)', () => {
       // No row for LeadFlow: nothing is invented.
       await expect(
         target.reserve(other('leadflow.agent_decision')),
-      ).resolves.toBeUndefined();
+      ).resolves.toEqual(expect.any(String));
     });
 
     it('fails the boot on a configuration it cannot read', () => {
@@ -568,6 +660,71 @@ run('AI spend gate (real PostgreSQL)', () => {
         { status: 'captured', captured_usd: '0.008000' },
       ]);
     });
+
+    /** Every write to the reservations waits; reads and the ledger go on. */
+    const lockReservations = async () => {
+      const holder = db.createQueryRunner();
+      await holder.connect();
+      await holder.startTransaction();
+      await holder.query(
+        `LOCK TABLE "${schema}".ai_spend_reservations IN EXCLUSIVE MODE`,
+      );
+      return async () => {
+        await holder.rollbackTransaction();
+        await holder.release();
+      };
+    };
+
+    it('delivers a paid answer while the settlement is stuck, then settles', async () => {
+      const target = gate({ AI_SPEND_CONTROL_MODE: 'observe' });
+      let unlock: (() => Promise<void>) | undefined;
+      jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        unlock = await lockReservations();
+        return ok();
+      });
+      const started = Date.now();
+      try {
+        await expect(
+          recorder(target).track(context, 'gpt-5.6-terra', twice),
+        ).resolves.toBe('answer');
+        expect(Date.now() - started).toBeLessThan(
+          AI_BOOKKEEPING_DEADLINE_MS + 1_500,
+        );
+        expect(await rows()).toMatchObject([{ status: 'reserved' }]);
+      } finally {
+        await unlock?.();
+      }
+      for (let i = 0; i < 40; i += 1) {
+        if ((await rows())[0].status === 'captured') break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(await rows()).toMatchObject([
+        { status: 'captured', captured_usd: '0.008000' },
+      ]);
+    }, 20_000);
+
+    it('refuses while enforcing a stuck admission, and leaves nothing held', async () => {
+      const target = gate();
+      const fetchSpy = jest.spyOn(globalThis, 'fetch');
+      // The account lookup waits, so the admission is abandoned before it books.
+      const holder = db.createQueryRunner();
+      await holder.connect();
+      await holder.startTransaction();
+      await holder.query(
+        `LOCK TABLE "${schema}".platform_accounts IN ACCESS EXCLUSIVE MODE`,
+      );
+      try {
+        await expect(
+          recorder(target).track(context, 'gpt-5.6-terra', twice),
+        ).rejects.toMatchObject({ reason: 'control_unavailable' });
+      } finally {
+        await holder.rollbackTransaction();
+        await holder.release();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(await rows()).toEqual([]);
+    }, 20_000);
 
     it('sends the request untouched while observing', async () => {
       const target = gate({ AI_SPEND_CONTROL_MODE: 'observe' });

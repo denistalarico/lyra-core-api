@@ -3,7 +3,12 @@ import { Interval } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, type EntityManager } from 'typeorm';
 import { toScaled } from './ai-cost-money';
-import { AI_FEATURES, economicClassOf, type AiFeature } from './ai-features';
+import {
+  AI_FEATURES,
+  economicClassOf,
+  type AiFeature,
+  type AiProduct,
+} from './ai-features';
 import { AiSpendAccessPolicy } from './ai-spend-access.policy';
 
 export type AiSpendMode = 'observe' | 'enforce';
@@ -74,6 +79,11 @@ export type AiSpendRequest = {
   ledgerSource?: { type: string; id: string };
 };
 
+type Admission = {
+  reason: AiSpendDenialReason | null;
+  id: string | null;
+};
+
 export type AiSpendConfig = {
   mode: AiSpendMode;
   killSwitch: boolean;
@@ -110,6 +120,33 @@ export function aiSpendConfig(env: NodeJS.ProcessEnv): AiSpendConfig {
     tenantUsd: usd('AI_SPEND_TENANT_MONTHLY_USD'),
     platformUsd: usd('AI_SPEND_PLATFORM_MONTHLY_USD'),
   };
+}
+
+/**
+ * The measurement never holds an answer back for longer than this, waiting for
+ * a connection included: before the call, and after it. Enforcing waits longer
+ * before the call, because giving up there refuses it.
+ */
+export const AI_ADMISSION_DEADLINE_MS = { observe: 3_000, enforce: 10_000 };
+export const AI_BOOKKEEPING_DEADLINE_MS = 2_000;
+
+/** Stops waiting after `ms`; the work itself is not cancelled. */
+export async function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error('AI measurement deadline exceeded');
+          error.name = 'AiMeasurementTimeout';
+          reject(error);
+        }, ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Longer than any synchronous call; video jobs are settled by the ledger. */
@@ -150,6 +187,9 @@ const COMMITTED_SQL = `
  * protection. `enforce` refuses whatever it cannot prove. The kill switch, the
  * disabled features and Social AI asked by a client's own user refuse in both.
  *
+ * `reserve` returns the id of the row it booked, and only that id settles it:
+ * a late or repeated settlement can never touch another attempt.
+ *
  * It adds to the module limits (Inbox, Orion, images); it replaces none.
  */
 @Injectable()
@@ -166,8 +206,11 @@ export class AiSpendGate {
     return this.config.mode === 'enforce';
   }
 
-  /** Throws `AiSpendDeniedError` when the call must not be made. */
-  async reserve(request: AiSpendRequest): Promise<void> {
+  /**
+   * Throws `AiSpendDeniedError` when the call must not be made. Returns the
+   * reservation to settle, or null when none was booked for this attempt.
+   */
+  async reserve(request: AiSpendRequest): Promise<string | null> {
     const { context } = request;
     const product = AI_FEATURES[context.feature].product;
     if (this.config.killSwitch) this.refuse('kill_switch', request);
@@ -176,52 +219,58 @@ export class AiSpendGate {
       this.config.disabled.has(product)
     )
       this.refuse('feature_disabled', request);
-    // Outside the try: a policy, not a budget, so it never fails open.
-    if (
-      product === 'social' &&
-      context.executorUserId &&
-      (await this.access.isClientUser(context.tenantId, context.executorUserId))
-    )
-      this.refuse('client_social_ai_unavailable', request);
+    // Apart from the budget: a policy, so it never fails open.
+    if (product === 'social' && context.executorUserId) {
+      let client: boolean;
+      try {
+        client = await within(
+          AI_ADMISSION_DEADLINE_MS[this.config.mode],
+          this.access.isClientUser(context.tenantId, context.executorUserId),
+        );
+      } catch (error) {
+        this.failed(error, request);
+        throw new AiSpendDeniedError('control_unavailable');
+      }
+      if (client) this.refuse('client_social_ai_unavailable', request);
+    }
+    const admission = { abandoned: false };
     try {
       if (!context.tenantId || !context.workspaceId) {
         this.note('context_missing', request);
         if (this.enforcing) throw new AiSpendDeniedError('context_missing');
-        return;
+        return null;
       }
-      const denied = await this.access.refusal({
-        tenantId: context.tenantId,
-        product,
-      });
-      const reason = await this.dataSource.transaction((manager) =>
-        this.book(manager, request, denied),
+      const { reason, id } = await within(
+        AI_ADMISSION_DEADLINE_MS[this.config.mode],
+        this.admit(request, product, admission),
       );
-      if (!reason) return;
+      if (!reason) return id;
       this.note(reason, request);
       if (this.enforcing) throw new AiSpendDeniedError(reason);
+      return id;
     } catch (error) {
       if (error instanceof AiSpendDeniedError) throw error;
-      this.logger.error(
-        `ai spend control failed (${(error as Error)?.name ?? 'error'}) mode=${this.config.mode} feature=${context.feature}`,
-      );
+      admission.abandoned = true;
+      this.failed(error, request);
       if (this.enforcing) throw new AiSpendDeniedError('control_unavailable');
+      return null;
     }
   }
 
   /** The call cost `amountUsd`. Repeating it changes nothing. */
-  async capture(key: string, amountUsd: string): Promise<void> {
-    await this.settle('capture', key, async () => {
+  async capture(id: string | null, amountUsd: string): Promise<void> {
+    await this.settle('capture', id, async (manager) => {
       const [row]: Array<{ overrun: string; feature: string }> =
-        await this.dataSource.query(
+        await manager.query(
           `WITH settled AS (
              UPDATE ai_spend_reservations
                 SET status = 'captured', captured_usd = $2::numeric,
                     overrun_usd = GREATEST($2::numeric - reserved_usd, 0),
                     note = NULL, settled_at = now()
-              WHERE reservation_key = $1 AND status IN ('reserved','held')
+              WHERE id = $1 AND status IN ('reserved','held')
               RETURNING overrun_usd, feature)
            SELECT overrun_usd::text AS overrun, feature FROM settled`,
-          [key, amountUsd],
+          [id, amountUsd],
         );
       if (row && toScaled(row.overrun ?? '0') > 0n)
         this.logger.warn(
@@ -231,26 +280,50 @@ export class AiSpendGate {
   }
 
   /** Only with proof that the provider billed nothing. */
-  async release(key: string, note: string): Promise<void> {
-    await this.settle('release', key, () =>
-      this.dataSource.query(
+  async release(id: string | null, note: string): Promise<void> {
+    await this.settle('release', id, (manager) =>
+      manager.query(
         `UPDATE ai_spend_reservations
             SET status = 'released', note = $2, settled_at = now()
-          WHERE reservation_key = $1 AND status IN ('reserved','held')`,
-        [key, note.slice(0, 40)],
+          WHERE id = $1 AND status IN ('reserved','held')`,
+        [id, note.slice(0, 40)],
       ),
     );
   }
 
   /** The cost is indeterminate: the reserved amount stays committed. */
-  async hold(key: string, note: string): Promise<void> {
-    await this.settle('hold', key, () =>
-      this.dataSource.query(
+  async hold(id: string | null, note: string): Promise<void> {
+    await this.settle('hold', id, (manager) =>
+      manager.query(
         `UPDATE ai_spend_reservations SET status = 'held', note = $2
-          WHERE reservation_key = $1 AND status = 'reserved'`,
-        [key, note.slice(0, 40)],
+          WHERE id = $1 AND status = 'reserved'`,
+        [id, note.slice(0, 40)],
       ),
     );
+  }
+
+  /**
+   * The unsettled reservation of an attempt, for a process that did not book
+   * it (a video job resumed later). Null when there is none, or unreadable.
+   */
+  async openReservation(key: string, tenantId: string): Promise<string | null> {
+    try {
+      const [row]: Array<{ id: string }> = await within(
+        AI_BOOKKEEPING_DEADLINE_MS,
+        this.dataSource.query(
+          `SELECT id FROM ai_spend_reservations
+            WHERE reservation_key = $1 AND tenant_id = $2
+              AND status IN ('reserved','held')`,
+          [key, tenantId],
+        ),
+      );
+      return row?.id ?? null;
+    } catch (error) {
+      this.logger.warn(
+        `ai spend reservation not read (${(error as Error)?.name ?? 'error'}) key=${key}`,
+      );
+      return null;
+    }
   }
 
   /**
@@ -271,6 +344,14 @@ export class AiSpendGate {
             AND c.source_domain = r.source_domain
             AND c.source_type = r.ledger_source_type
             AND c.source_id = r.ledger_source_id
+            AND c.tenant_id = r.tenant_id
+            AND c.workspace_id = r.workspace_id
+            AND c.agency_client_id IS NOT DISTINCT FROM r.agency_client_id
+            AND c.company_context_id IS NOT DISTINCT FROM r.company_context_id
+            -- An image row totals the generation: it is one attempt's cost
+            -- only when there was a single attempt.
+            AND (c.source_type <> 'image_generation'
+                 OR c.metadata->>'attempts' = '1')
             AND c.cost_status = 'known' AND c.provider_currency = 'USD'`,
       );
       await this.dataSource.query(
@@ -284,11 +365,30 @@ export class AiSpendGate {
     }
   }
 
+  private async admit(
+    request: AiSpendRequest,
+    product: AiProduct,
+    admission: { abandoned: boolean },
+  ): Promise<Admission> {
+    const denied = await this.access.refusal({
+      tenantId: request.context.tenantId,
+      product,
+    });
+    return this.dataSource.transaction(async (manager) => {
+      const booked = await this.book(manager, request, denied);
+      // Enforcing, nobody will make this call anymore: nothing is left held.
+      // Observing, the call went on and a late row is still a true record.
+      if (this.enforcing && admission.abandoned)
+        throw new Error('ai spend admission abandoned');
+      return booked;
+    });
+  }
+
   private async book(
     manager: EntityManager,
     request: AiSpendRequest,
     denied: AiSpendDenialReason | null,
-  ): Promise<AiSpendDenialReason | null> {
+  ): Promise<Admission> {
     const { context } = request;
     const feature = AI_FEATURES[context.feature];
     const economicClass = economicClassOf(context.feature, context);
@@ -301,17 +401,18 @@ export class AiSpendGate {
       [request.key],
     );
     // The row that exists keeps speaking for this attempt.
-    if (existing.length) return 'duplicate_attempt';
+    if (existing.length) return { reason: 'duplicate_attempt', id: null };
     const reason =
       denied ?? (await this.budgetRefusal(manager, request, economicClass));
-    await manager.query(
+    const [row]: Array<{ id: string }> = await manager.query(
       `INSERT INTO ai_spend_reservations
          (reservation_key, tenant_id, workspace_id, agency_client_id,
           company_context_id, feature, source_domain, economic_class,
           logical_id, provider, model, mode, status, denial_reason,
           reserved_usd, ledger_source_type, ledger_source_id, expires_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
-               now() + interval '${RESERVATION_TTL}')`,
+               now() + interval '${RESERVATION_TTL}')
+       RETURNING id`,
       [
         request.key,
         context.tenantId,
@@ -332,7 +433,8 @@ export class AiSpendGate {
         request.ledgerSource?.id ?? null,
       ],
     );
-    return reason;
+    // A refused attempt leaves a record, never something to settle.
+    return { reason, id: reason && this.enforcing ? null : row.id };
   }
 
   private async budgetRefusal(
@@ -370,18 +472,32 @@ export class AiSpendGate {
     );
   }
 
+  private failed(error: unknown, request: AiSpendRequest): void {
+    this.logger.error(
+      `ai spend control failed (${(error as Error)?.name ?? 'error'}) mode=${this.config.mode} feature=${request.context.feature} key=${request.key}`,
+    );
+  }
+
   /** A paid answer is never lost, nor the call repeated, over bookkeeping. */
   private async settle(
     action: string,
-    key: string,
-    run: () => Promise<unknown>,
+    id: string | null,
+    run: (manager: EntityManager) => Promise<unknown>,
   ): Promise<void> {
-    try {
-      await run();
-    } catch (error) {
-      this.logger.error(
-        `ai spend ${action} not persisted (${(error as Error)?.name ?? 'error'}) key=${key}`,
-      );
-    }
+    if (!id) return;
+    const work = this.dataSource
+      .transaction(async (manager) => {
+        // It may outlive the wait below, never hold a connection for good.
+        await manager.query(`SET LOCAL statement_timeout = '10s'`);
+        await run(manager);
+      })
+      .catch((error: unknown) => {
+        this.logger.error(
+          `ai spend ${action} not persisted (${(error as Error)?.name ?? 'error'}) reservation=${id}`,
+        );
+      });
+    await within(AI_BOOKKEEPING_DEADLINE_MS, work).catch(() =>
+      this.logger.warn(`ai spend ${action} still pending reservation=${id}`),
+    );
   }
 }

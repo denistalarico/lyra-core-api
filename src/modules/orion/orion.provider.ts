@@ -253,7 +253,7 @@ export class OrionProvider {
               'Idempotency-Key': idempotencyKey,
             },
             body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(this.config.timeoutMs),
+            timeoutMs: this.config.timeoutMs,
           },
         );
 

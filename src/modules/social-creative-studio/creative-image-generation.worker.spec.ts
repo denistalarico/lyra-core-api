@@ -252,7 +252,7 @@ describe('CreativeImageGenerationWorker (CS3.2)', () => {
         Promise.reject(new ImageGenerationProviderError('timeout', true));
       await slow.worker.processPending();
       expect(slow.aiUsage.gate.hold).toHaveBeenCalledWith(
-        expect.stringContaining('image:'),
+        'reservation',
         'usage_missing',
       );
       expect(slow.aiUsage.gate.release).not.toHaveBeenCalled();
@@ -262,7 +262,7 @@ describe('CreativeImageGenerationWorker (CS3.2)', () => {
         Promise.reject(new ImageGenerationProviderError('rate_limited', true));
       await limited.worker.processPending();
       expect(limited.aiUsage.gate.release).toHaveBeenCalledWith(
-        expect.stringContaining('image:'),
+        'reservation',
         'rate_limited',
       );
     });
