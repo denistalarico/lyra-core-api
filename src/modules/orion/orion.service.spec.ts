@@ -187,6 +187,7 @@ describe('OrionService.runTurn', () => {
         usage: { inputTokens: 250, cachedInputTokens: 80, outputTokens: 30 },
         rounds: 2,
         attempts: 2,
+        unmeteredRound: false,
         toolCalls: [{ name: 'list_agents', outcome: 'ok' }],
       }),
     );
@@ -363,6 +364,7 @@ describe('OrionService.runTurn', () => {
         errorCode: 'orion_provider_timeout',
         attempts: 2,
         rounds: 1,
+        unmeteredRound: true,
       }),
     );
     expect(budget.succeed).not.toHaveBeenCalled();

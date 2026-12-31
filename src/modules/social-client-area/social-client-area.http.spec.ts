@@ -112,6 +112,13 @@ function controllerDependencies() {
 // kept firing into the next test (ECONNRESET), so the budget is explicit.
 jest.setTimeout(30_000);
 
+const PAID_IMAGE_HANDLERS = [
+  'CreativeImageGenerationController.generateImages',
+  'CreativeImageGenerationController.regenerate',
+  'CreativeImageGenerationController.varyOutput',
+  'CreativeVersionVariationController.varyVersion',
+];
+
 describe('CA10 Social controllers through the real HTTP bridge', () => {
   let app: INestApplication, jwt: JwtService;
   const saved = { ...process.env };
@@ -403,8 +410,15 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     context.accountRole = 'client_owner';
     for (const route of exposed) {
       const at = `${route.verb} ${route.path}`;
-      const { status } = await call(verb(route), url(route), batchBody);
-      expect([at, [401, 403, 404].includes(status)]).toEqual([at, false]);
+      const { status, body } = await call(verb(route), url(route), batchBody);
+      // AI-ECO-E0: paid image generation is internal, whatever the toggles.
+      if (PAID_IMAGE_HANDLERS.includes(route.handler))
+        expect([at, status, body.code]).toEqual([
+          at,
+          403,
+          'image_generation_internal_only',
+        ]);
+      else expect([at, [401, 403, 404].includes(status)]).toEqual([at, false]);
     }
   });
 

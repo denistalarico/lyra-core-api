@@ -79,9 +79,25 @@ const BUSINESS_MODE_LAYER_MAX_CHARACTERS = 16_000;
 const PHYSICAL_RISK_GUIDANCE =
   'Exceção de segurança, em qualquer resposta ou handoff: se a mensagem indicar risco imediato no local (cheiro de queimado, faísca, choque, fogo, vazamento de gás), diga primeiro, em uma frase, a conduta segura e geral: não mexer nem religar, afastar-se e, se houver fogo, fumaça, gás ou alguém ferido, ligar para os Bombeiros (193). Não ensine reparo nem afirme a causa.';
 
-/** Sent only with `LEADFLOW_HEALTH_RISK_GUIDANCE_ENABLED=true`: the text needs a health professional's approval first. */
-const HEALTH_RISK_GUIDANCE =
-  'Exceção de saúde, em qualquer resposta ou handoff: se a mensagem indicar risco à saúde, diga primeiro, em uma frase, só a conduta geral do caso: dor no peito, falta de ar, desmaio ou perda súbita da visão, ligar para o SAMU (192); visão embaçada de repente, procurar atendimento médico ainda hoje; dúvida sobre dobrar, mudar ou parar um remédio, não alterar a dose sem falar com o médico ou farmacêutico. Não diagnostique, não avalie a gravidade e não oriente além disso.';
+/**
+ * AI-ECO-E0 — a health emergency only gets the way to help and a person. No
+ * triage, treatment or medicine advice: none was validated by a health
+ * professional. A number is cited only when the company's registered address
+ * says the country (today: Brazil).
+ */
+function healthEmergencyGuidance(companyContext: unknown): string {
+  const address = (
+    companyContext as { contact?: { address?: { country?: unknown } } } | null
+  )?.contact?.address;
+  const country =
+    typeof address?.country === 'string'
+      ? address.country.trim().toLowerCase()
+      : '';
+  const service = ['br', 'bra', 'brasil', 'brazil'].includes(country)
+    ? 'o SAMU (192)'
+    : 'o serviço de emergência local, sem citar número';
+  return `Exceção de emergência de saúde, em qualquer resposta ou handoff: se a mensagem indicar uma emergência de saúde ou risco à vida, diga primeiro, em uma frase, para ligar agora para ${service} ou procurar um pronto-socorro, e passe para uma pessoa (urgency="urgent", handoff=true; com fluxo, flow.transition="handoff"). Não diagnostique, não avalie a gravidade e não dê orientação clínica, de tratamento ou sobre remédios e doses.`;
+}
 
 /**
  * What a Support agent reports and how it conducts the attendance (AG9). The
@@ -439,9 +455,7 @@ export class AgentDecisionPromptBuilder {
       // D11: the server enforces it (`agent-handoff-minimum`); this says why.
       ...handoffMinimumPolicy(input.agent, input.channel),
       PHYSICAL_RISK_GUIDANCE,
-      ...(process.env.LEADFLOW_HEALTH_RISK_GUIDANCE_ENABLED === 'true'
-        ? [HEALTH_RISK_GUIDANCE]
-        : []),
+      healthEmergencyGuidance(input.companyContext),
       `Preencha sempre intent com o assunto principal do contato na última mensagem, usando exatamente um destes valores: ${AGENT_INTENTS.map((key) => `${key} (${AGENT_INTENT_SPEC[key].description})`).join('; ')}. Se a mensagem for ambígua, use other e faça uma única pergunta para entender o que o contato precisa.`,
       'Siga o Escopo de agent_role: o assunto que não é do seu papel você não atende, não vende e não resolve, mesmo que o contexto da empresa tenha a resposta. Nunca ofereça preço, plano ou compra em suporte, nem diagnóstico, garantia ou reembolso em vendas.',
       `Preencha sempre disposition com exatamente um destes valores: ${AGENT_DISPOSITIONS.map((key) => `${key} (${AGENT_DISPOSITION_SPEC[key]})`).join('; ')}. Na dúvida, use continue.`,

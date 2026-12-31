@@ -18,6 +18,11 @@ import {
   MediaAssetUploadService,
 } from '../../common/media-assets';
 import {
+  assertCreativeImageBudget,
+  creativeImageInternalOnly,
+  isCreativeImageInternalUser,
+} from './creative-image-access';
+import {
   CreativeAssetService,
   type CreativeVersionCreatedHook,
 } from './creative-asset.service';
@@ -567,6 +572,9 @@ export class CreativeImageGenerationService {
     intent: CreativeGenerationIntent,
   ): Promise<CreativeImageGenerationAccepted> {
     const { input, origin } = intent;
+    // AI-ECO-E0: every paid entry point passes here, including replays.
+    if (!isCreativeImageInternalUser(scope.tenantId, actor))
+      throw creativeImageInternalOnly();
     const context = await this.resolveContext(
       scope,
       input.contentItemId,
@@ -591,6 +599,12 @@ export class CreativeImageGenerationService {
     let saved: CreativeGenerationEntity;
     try {
       saved = await this.generations.manager.transaction(async (manager) => {
+        // Under the tenant's lock: the INSERT below is the reservation.
+        await assertCreativeImageBudget(manager, {
+          tenantId: scope.tenantId,
+          outputCount: input.outputCount,
+          quality: input.quality,
+        });
         const generations = manager.withRepository(this.generations);
         const generation = await generations.save(
           generations.create({

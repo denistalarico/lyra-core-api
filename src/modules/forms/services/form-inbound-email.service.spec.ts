@@ -382,6 +382,7 @@ describe('FormInboundEmailService reader', () => {
       expect.stringContaining('Bia'),
       expect.any(Object),
       'sub-1',
+      expect.any(Function),
     );
     expect(ctx.saved.at(-1)?.normalized).toMatchObject({
       extractedBy: 'ai',

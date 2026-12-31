@@ -454,6 +454,10 @@ export class FormInboundEmailService {
           companyContextId: form.companyContextId,
         },
         submission.id,
+        () => {
+          normalized.aiAttempted = true;
+          submission.normalized = normalized;
+        },
       );
       if (
         extracted &&

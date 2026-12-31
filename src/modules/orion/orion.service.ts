@@ -167,6 +167,7 @@ export class OrionService {
     let proposal: OrionProposal | null = null;
     let attempts = 0;
     let rounds = 0;
+    let unmeteredRound = false;
     let answer: string | null = null;
 
     try {
@@ -192,10 +193,16 @@ export class OrionService {
             idempotencyKey: `${reservation.id}:${round}`,
           })
           .catch((error: unknown) => {
-            if (error instanceof OrionProviderError) attempts += error.attempts;
+            if (error instanceof OrionProviderError) {
+              attempts += error.attempts;
+              unmeteredRound ||= error.attempts > 0;
+            }
             throw error;
           });
         attempts += completion.attempts;
+        unmeteredRound ||=
+          completion.usage.inputTokens === undefined ||
+          completion.usage.outputTokens === undefined;
         addUsage(usage, completion.usage);
         if (!completion.toolCalls.length) {
           answer = completion.content;
@@ -241,6 +248,7 @@ export class OrionService {
         attempts,
         latencyMs: Date.now() - started,
         toolCalls: records,
+        unmeteredRound,
       });
       if (error instanceof OrionProviderError)
         throw new ServiceUnavailableException({
@@ -256,6 +264,7 @@ export class OrionService {
       attempts,
       latencyMs: Date.now() - started,
       toolCalls: records,
+      unmeteredRound,
     });
     return {
       text: answer.slice(0, MAX_ANSWER_CHARS),

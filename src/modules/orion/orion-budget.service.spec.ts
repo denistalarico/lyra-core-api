@@ -143,6 +143,35 @@ describe('Orion budget (D-OR-1)', () => {
     });
   });
 
+  it('keeps the known rounds when another one leaves and reports no usage', async () => {
+    const { service, query, record } = setup();
+    await service.fail(reservation(), {
+      ...outcome,
+      errorCode: 'orion_provider_timeout',
+      unmeteredRound: true,
+    });
+    // 0.01405 measured + 0.08 held for the round nobody reported.
+    const [, params] = query.mock.calls[0] as [string, unknown[]];
+    expect(params).toContain(0.09405);
+    expect(record.mock.calls[0][0][0]).toMatchObject({
+      cost: { status: 'known', amount: '0.014050' },
+      metadata: { unmeteredRound: true },
+    });
+  });
+
+  it('adds the reservation to a successful turn with an unmetered round too', async () => {
+    const { service } = setup();
+    await expect(
+      service.succeed(reservation(), { ...outcome, unmeteredRound: true }),
+    ).resolves.toBe(0.09405);
+    await expect(
+      service.succeed(reservation('mock'), {
+        ...outcome,
+        unmeteredRound: true,
+      }),
+    ).resolves.toBe(0);
+  });
+
   it('never fails the turn when the cost ledger is unavailable', async () => {
     const { service, record } = setup();
     record.mockRejectedValueOnce(new Error('ledger down'));

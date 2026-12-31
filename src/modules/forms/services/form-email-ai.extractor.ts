@@ -11,7 +11,8 @@ import type { NormalizedLead } from '../forms.types';
  * completions with a strict JSON schema. Only the body text (≤ 8 KB) leaves.
  *
  * Env: FORMS_EMAIL_AI_MODE (live|disabled; default live when OPENAI_API_KEY
- * exists), FORMS_EMAIL_AI_MODEL, FORMS_EMAIL_AI_DAILY_LIMIT (per workspace).
+ * exists), FORMS_EMAIL_AI_MODEL, FORMS_EMAIL_AI_DAILY_LIMIT (provider attempts
+ * per workspace and day, failed ones included; `normalized.aiAttempted`).
  */
 
 const MAX_INPUT = 8_000;
@@ -65,21 +66,20 @@ export class FormEmailAiExtractor {
     return this.mode === 'live' && this.dailyLimit > 0;
   }
 
-  /** null when disabled, over the daily cap, or the provider failed (rules result stays). */
+  /**
+   * null when disabled, over the daily cap, or the provider failed (rules result
+   * stays). `onAttempt` runs once the attempt is counted, so the caller keeps
+   * the mark in whatever it saves afterwards.
+   */
   async extract(
     text: string,
     scope: Scope,
     submissionId: string,
+    onAttempt?: () => void,
   ): Promise<AiLeadResult | null> {
     if (!this.enabled || !text.trim()) return null;
-    const [{ count }] = await this.dataSource.query<{ count: number }[]>(
-      `SELECT count(*)::int AS count FROM form_submissions
-        WHERE tenant_id = $1 AND workspace_id = $2 AND source = 'email'
-          AND normalized->>'extractedBy' = 'ai'
-          AND created_at >= date_trunc('day', now())`,
-      [scope.tenantId, scope.workspaceId],
-    );
-    if (count >= this.dailyLimit) return null;
+    if (!(await this.claimAttempt(scope, submissionId))) return null;
+    onAttempt?.();
 
     const started = new Date();
     let body: Record<string, unknown> | null = null;
@@ -156,6 +156,31 @@ export class FormEmailAiExtractor {
           Math.min(text.length, MAX_INPUT),
         );
     }
+  }
+
+  /** Counts and marks under one lock, before the paid call. */
+  private claimAttempt(scope: Scope, submissionId: string): Promise<boolean> {
+    return this.dataSource.transaction(async (manager) => {
+      await manager.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
+        `forms-ai:${scope.tenantId}:${scope.workspaceId}`,
+      ]);
+      const [{ count }] = await manager.query<{ count: number }[]>(
+        `SELECT count(*)::int AS count FROM form_submissions
+          WHERE tenant_id = $1 AND workspace_id = $2 AND source = 'email'
+            AND (normalized->>'aiAttempted' = 'true'
+              OR normalized->>'extractedBy' = 'ai')
+            AND created_at >= date_trunc('day', now())`,
+        [scope.tenantId, scope.workspaceId],
+      );
+      if (count >= this.dailyLimit) return false;
+      await manager.query(
+        `UPDATE form_submissions
+            SET normalized = COALESCE(normalized, '{}'::jsonb) || '{"aiAttempted": true}'::jsonb
+          WHERE id = $1 AND tenant_id = $2`,
+        [submissionId, scope.tenantId],
+      );
+      return true;
+    });
   }
 
   private async recordCost(

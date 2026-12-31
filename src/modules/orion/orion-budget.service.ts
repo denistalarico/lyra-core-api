@@ -43,6 +43,8 @@ type OrionTurnOutcome = {
   attempts: number;
   latencyMs: number;
   toolCalls: OrionToolCallRecord[];
+  /** A round left for the provider and reported no usage: its cost is unknown. */
+  unmeteredRound?: boolean;
 };
 
 /** Sum of the tenant's month: settled rows at their estimate, open ones at their reservation. */
@@ -225,7 +227,9 @@ export class OrionBudgetService {
     const priced = live
       ? estimateOrionCost(outcome.usage, this.config.prices(reservation.model))
       : 0;
-    const estimated = priced ?? reservation.reservedCostUsd;
+    const estimated = live
+      ? turnEstimate(priced, reservation.reservedCostUsd, outcome)
+      : 0;
     await this.settle(reservation, 'succeeded', estimated, outcome, null);
     if (live) await this.materialize(reservation, 'succeeded', priced, outcome);
     return estimated;
@@ -237,12 +241,15 @@ export class OrionBudgetService {
   ): Promise<void> {
     const live = reservation.provider !== 'mock';
     // A call that never left (or was never paid) costs nothing; one that did
-    // and returned no usage keeps its reservation as the estimate.
+    // and returned no usage keeps its reservation as the estimate, on top of
+    // what the other rounds are known to have cost.
     const paid = live && outcome.attempts > 0;
     const priced = paid
       ? estimateOrionCost(outcome.usage, this.config.prices(reservation.model))
       : null;
-    const estimated = paid ? (priced ?? reservation.reservedCostUsd) : 0;
+    const estimated = paid
+      ? turnEstimate(priced, reservation.reservedCostUsd, outcome)
+      : 0;
     await this.settle(
       reservation,
       'failed',
@@ -352,6 +359,8 @@ export class OrionBudgetService {
             promptVersion: reservation.promptVersion,
             rounds: result.rounds,
             attempts: result.attempts,
+            // The amount above is then only the measured part of the turn.
+            ...(result.unmeteredRound ? { unmeteredRound: true } : {}),
           },
         },
       ]);
@@ -361,6 +370,18 @@ export class OrionBudgetService {
       );
     }
   }
+}
+
+/** What the month counts for a paid turn. */
+function turnEstimate(
+  priced: number | null,
+  reservedCostUsd: number,
+  outcome: OrionTurnOutcome,
+): number {
+  if (priced === null) return reservedCostUsd;
+  return outcome.unmeteredRound
+    ? Math.round((priced + reservedCostUsd) * 1_000_000) / 1_000_000
+    : priced;
 }
 
 export function assertOrionLimits(

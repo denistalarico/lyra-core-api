@@ -50,6 +50,14 @@ import {
   CreativeGenerationReferenceEntity,
 } from './entities';
 
+/** AI-ECO-E0 access and limits have their own specs (`creative-image-access*`). */
+jest.mock('./creative-image-access', () => ({
+  ...jest.requireActual<object>('./creative-image-access'),
+  isCreativeImageInternalUser: () => true,
+  assertCreativeImageBudget: () => Promise.resolve(),
+  creativeImageAttemptRefusal: () => Promise.resolve(null),
+}));
+
 const run = describePostgresIntegration();
 
 const DAY = 86_400_000;

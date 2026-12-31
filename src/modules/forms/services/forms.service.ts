@@ -745,6 +745,7 @@ export class FormsService {
       },
     );
     const previous = submission.normalized;
+    if (previous?.aiAttempted) normalized.aiAttempted = true;
     if (previous?.extractedBy === 'ai') {
       const lead = normalized.lead;
       for (const key of Object.keys(lead) as Array<keyof typeof lead>)

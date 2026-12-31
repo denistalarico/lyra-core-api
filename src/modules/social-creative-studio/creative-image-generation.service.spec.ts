@@ -34,6 +34,19 @@ import type {
   CreativeGenerationOutputEntity,
 } from './entities';
 
+import {
+  assertCreativeImageBudget,
+  isCreativeImageInternalUser,
+} from './creative-image-access';
+
+/** AI-ECO-E0: open by default; the refusal tests close it. */
+jest.mock('./creative-image-access', () => ({
+  ...jest.requireActual<object>('./creative-image-access'),
+  isCreativeImageInternalUser: jest.fn(() => true),
+  assertCreativeImageBudget: jest.fn(() => Promise.resolve()),
+  creativeImageAttemptRefusal: jest.fn(() => Promise.resolve(null)),
+}));
+
 const companyA: CreativeStudioScope = {
   tenantId: '10000000-0000-4000-8000-000000000001',
   workspaceId: '20000000-0000-4000-8000-000000000001',
@@ -429,6 +442,29 @@ describe('CreativeImageGenerationService (CS3.2)', () => {
       } finally {
         delete process.env.CREATIVE_GENERATION_MAX_ATTEMPTS;
       }
+    });
+
+    it('AI-ECO-E0: refuses a requester outside the internal list before anything', async () => {
+      const { service, generations, context } = harness();
+      jest.mocked(isCreativeImageInternalUser).mockReturnValueOnce(false);
+      await expect(
+        service.enqueue(companyA, 'client-user', { prompt: 'x' }, 'key-1'),
+      ).rejects.toMatchObject({
+        response: { code: 'image_generation_internal_only' },
+      });
+      expect(context.resolve).not.toHaveBeenCalled();
+      expect(generations.save).not.toHaveBeenCalled();
+    });
+
+    it('AI-ECO-E0: a reached limit records nothing', async () => {
+      const { service, generations } = harness();
+      jest
+        .mocked(assertCreativeImageBudget)
+        .mockRejectedValueOnce(new Error('limit'));
+      await expect(
+        service.enqueue(companyA, 'user-a', { prompt: 'x' }, 'key-1'),
+      ).rejects.toThrow('limit');
+      expect(generations.save).not.toHaveBeenCalled();
     });
 
     it('refuses with the CS3.1 503 and records nothing while no provider is bound', async () => {

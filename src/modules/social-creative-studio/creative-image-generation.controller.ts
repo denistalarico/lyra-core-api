@@ -21,6 +21,7 @@ import {
   RequirePermission,
   RequireProductEntitlement,
 } from '../permissions';
+import { CreativeImageInternalGuard } from './creative-image-access';
 import { CreativeImageGenerationService } from './creative-image-generation.service';
 import { creativeStudioScope } from './creative-studio.scope';
 import {
@@ -56,6 +57,7 @@ export class CreativeImageGenerationController {
   @ClientAreaExposed('social_creative_studio')
   @Post('images')
   @HttpCode(HttpStatus.ACCEPTED)
+  @UseGuards(CreativeImageInternalGuard)
   @RequirePermission(CREATE)
   generateImages(
     @RequestContextData() ctx: RequestContext,
@@ -77,6 +79,7 @@ export class CreativeImageGenerationController {
   @ClientAreaExposed('social_creative_studio')
   @Post(':generationId/regenerate')
   @HttpCode(HttpStatus.ACCEPTED)
+  @UseGuards(CreativeImageInternalGuard)
   @RequirePermission(CREATE)
   regenerate(
     @RequestContextData() ctx: RequestContext,
@@ -97,6 +100,7 @@ export class CreativeImageGenerationController {
   @ClientAreaExposed('social_creative_studio')
   @Post('outputs/:outputId/vary')
   @HttpCode(HttpStatus.ACCEPTED)
+  @UseGuards(CreativeImageInternalGuard)
   @RequirePermission(CREATE)
   varyOutput(
     @RequestContextData() ctx: RequestContext,
@@ -188,6 +192,7 @@ export class CreativeVersionVariationController {
   @ClientAreaExposed('social_creative_studio')
   @Post(':assetId/versions/:versionId/vary')
   @HttpCode(HttpStatus.ACCEPTED)
+  @UseGuards(CreativeImageInternalGuard)
   @RequirePermission(CREATE)
   varyVersion(
     @RequestContextData() ctx: RequestContext,

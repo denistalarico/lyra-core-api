@@ -19,6 +19,16 @@ import type {
   CreativeGenerationReferenceEntity,
 } from './entities';
 
+import { creativeImageAttemptRefusal } from './creative-image-access';
+
+/** AI-ECO-E0: open by default; the refusal tests close it. */
+jest.mock('./creative-image-access', () => ({
+  ...jest.requireActual<object>('./creative-image-access'),
+  isCreativeImageInternalUser: jest.fn(() => true),
+  assertCreativeImageBudget: jest.fn(() => Promise.resolve()),
+  creativeImageAttemptRefusal: jest.fn(() => Promise.resolve(null)),
+}));
+
 const scopeA = {
   tenantId: '10000000-0000-4000-8000-000000000001',
   workspaceId: '20000000-0000-4000-8000-000000000001',
@@ -247,6 +257,21 @@ describe('CreativeImageGenerationWorker (CS3.2)', () => {
   });
 
   describe('execution', () => {
+    it.each(['not_internal', 'limit'] as const)(
+      'AI-ECO-E0: a refused attempt (%s) never reaches the provider and is final',
+      async (refusal) => {
+        jest.mocked(creativeImageAttemptRefusal).mockResolvedValueOnce(refusal);
+        const h = harness();
+        await h.worker.processPending();
+        expect(h.provider.calls).toHaveLength(0);
+        expect(failParams(h)).toMatchObject({
+          status: 'failed',
+          code: 'unavailable',
+          retryable: false,
+        });
+      },
+    );
+
     it('calls the provider with the frozen request, in Lyra vocabulary', async () => {
       const h = harness();
       await h.worker.processPending();

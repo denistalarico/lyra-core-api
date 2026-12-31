@@ -448,6 +448,8 @@ export type NormalizedSubmission = {
   answers?: Array<{ label: string; value: string }>;
   /** E-mail leads: who found the contact data (§6.5.4). */
   extractedBy?: 'rules' | 'ai';
+  /** A paid AI extraction was tried, whatever came of it (daily limit). */
+  aiAttempted?: boolean;
 };
 
 export type FormSubmissionOutcome = {

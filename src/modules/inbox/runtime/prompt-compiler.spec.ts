@@ -269,19 +269,36 @@ describe('AgentDecisionPromptBuilder layered compiler', () => {
     });
   });
 
-  it('gives the physical-risk conduct always and the health one only when approved', () => {
+  it('gives the physical-risk and health-emergency conduct, never clinical advice', () => {
+    // The retired flag must no longer add anything.
     const key = 'LEADFLOW_HEALTH_RISK_GUIDANCE_ENABLED';
     const previous = process.env[key];
     try {
-      delete process.env[key];
-      const off = builder.build(base).systemPolicy;
-      expect(off).toContain('Bombeiros (193)');
-      expect(off).not.toContain('SAMU');
       process.env[key] = 'true';
-      expect(builder.build(base).systemPolicy).toContain('SAMU (192)');
+      const policy = builder.build(base).systemPolicy;
+      expect(policy).toContain('Bombeiros (193)');
+      expect(policy).toContain('emergência de saúde');
+      expect(policy).toContain('urgency="urgent", handoff=true');
+      expect(policy).toContain('sobre remédios e doses');
+      expect(policy).not.toContain('visão embaçada');
+      expect(policy).not.toContain('não alterar a dose');
     } finally {
       if (previous === undefined) delete process.env[key];
       else process.env[key] = previous;
+    }
+  });
+
+  it('cites an emergency number only for a company registered in Brazil', () => {
+    const at = (country?: string) =>
+      builder.build({
+        ...base,
+        companyContext: { contact: { address: { country } } },
+      }).systemPolicy;
+    for (const country of ['Brasil', ' BR ', 'brazil'])
+      expect(at(country)).toContain('SAMU (192)');
+    for (const country of ['Portugal', '', undefined]) {
+      expect(at(country)).not.toContain('SAMU');
+      expect(at(country)).toContain('serviço de emergência local');
     }
   });
 

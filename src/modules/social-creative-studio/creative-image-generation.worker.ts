@@ -18,6 +18,7 @@ import {
 } from '../../common/media-assets';
 import { SocialBrandKitContextPort } from '../brand-kit/services/social-brand-kit-context.port';
 import { CREATIVE_IMAGE_MAX_BYTES } from './creative-asset.service';
+import { creativeImageAttemptRefusal } from './creative-image-access';
 import { CreativeGenerationConfigService } from './creative-generation-config';
 import {
   type CreativeGenerationFailureCode,
@@ -206,6 +207,8 @@ export class CreativeImageGenerationWorker {
     const started = Date.now();
     let referenceCount = 0;
     try {
+      // AI-ECO-E0: revalidated at every attempt, before anything is spent.
+      await this.assertAttemptAllowed(generation);
       // CS3.4.2: bytes of the references FROZEN at enqueue, verified against
       // their checksum. Read before the provider call: a failure here costs
       // nothing and is never replaced by another image.
@@ -269,6 +272,20 @@ export class CreativeImageGenerationWorker {
         failure.code,
       );
     }
+  }
+
+  /**
+   * AI-ECO-E0 — the requester may have left the internal list, or the limits
+   * may be used up, since the enqueue. `unavailable` because the table's
+   * error codes are closed by a CHECK constraint; the reason goes to the log.
+   */
+  private async assertAttemptAllowed(generation: CreativeGenerationEntity) {
+    const refusal = await this.dataSource.transaction((manager) =>
+      creativeImageAttemptRefusal(manager, generation),
+    );
+    if (!refusal) return;
+    this.logger.warn(`generation=${generation.id} refused reason=${refusal}`);
+    throw new CreativeImageGenerationException('unavailable', false);
   }
 
   /**
