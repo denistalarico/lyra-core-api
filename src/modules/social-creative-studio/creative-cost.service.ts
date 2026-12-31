@@ -464,6 +464,7 @@ export class CreativeCostService {
       agencyClientId: scope.agencyClientId,
       companyContextId: scope.companyContextId,
       sourceDomain: CREATIVE_COST_SOURCE_DOMAIN,
+      allocatedOnly: true,
     };
   }
 

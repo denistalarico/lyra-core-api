@@ -8,6 +8,7 @@ import type {
   AiCostUnknownReason,
 } from './entities';
 import type { AiEconomicClass } from './ai-features';
+import { AI_ALLOCATED_ROWS } from './ai-cost-allocation';
 
 /**
  * How much a recorded amount can be trusted, derived from its source (never
@@ -116,6 +117,11 @@ export type AiCostFilter = {
   outcome?: AiCostOutcome;
   /** `unknown` = paid calls whose cost cannot be stated. */
   confidence?: AiCostConfidence | 'unknown';
+  /**
+   * Only what may be shown as the agency's cost (`ai-cost-allocation.ts`).
+   * Every Finance and Profitability read sets it; the AI cost report does not.
+   */
+  allocatedOnly?: boolean;
 };
 
 /** Dimensions of the consolidated report. */
@@ -143,7 +149,10 @@ export type AiCostReportScope =
   | 'platform'
   | { tenantId: string; workspaceId?: string };
 
-export type AiCostReportFilter = Omit<AiCostFilter, 'tenantId' | 'workspaceId'>;
+export type AiCostReportFilter = Omit<
+  AiCostFilter,
+  'tenantId' | 'workspaceId' | 'allocatedOnly'
+>;
 
 export type AiCostReportRow = {
   keys: Partial<Record<AiCostReportDimension, string | null>>;
@@ -436,7 +445,7 @@ export class AiCostLedgerService {
               count(DISTINCT source_domain || ':' || logical_type || ':' || logical_id)::int AS generations,
               count(*) FILTER (WHERE cost_status = 'unknown')::int AS unknown_operations,
               GROUPING(provider_currency) = 0 AS by_currency
-         FROM ai_operational_costs
+         FROM ${rowsOf(filter)}
         WHERE ${where}
         GROUP BY GROUPING SETS ((${key}, provider_currency), (${key}))`,
       params,
@@ -523,7 +532,7 @@ export class AiCostLedgerService {
   async entries(filter: AiCostFilter): Promise<AiCostEntryView[]> {
     const { where, params } = this.where(filter);
     const rows = await this.dataSource.query<Record<string, unknown>[]>(
-      `SELECT * FROM ai_operational_costs WHERE ${where}
+      `SELECT * FROM ${rowsOf(filter)} WHERE ${where}
         ORDER BY occurred_at ASC, id ASC LIMIT ${MAX_ENTRIES}`,
       params,
     );
@@ -544,7 +553,7 @@ export class AiCostLedgerService {
       clause += ` AND (occurred_at, id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
     }
     const rows = await this.dataSource.query<Record<string, unknown>[]>(
-      `SELECT * FROM ai_operational_costs WHERE ${clause}
+      `SELECT * FROM ${rowsOf(filter)} WHERE ${clause}
         ORDER BY occurred_at DESC, id DESC LIMIT ${limit + 1}`,
       params,
     );
@@ -621,6 +630,9 @@ export class AiCostLedgerService {
     return { where: clauses.join(' AND ') || 'true', params };
   }
 }
+
+const rowsOf = (filter: Pick<AiCostFilter, 'allocatedOnly'>) =>
+  filter.allocatedOnly ? AI_ALLOCATED_ROWS : 'ai_operational_costs';
 
 export function confidenceOf(
   source: AiCostSource | null,

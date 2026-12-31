@@ -161,7 +161,7 @@ function toProfitabilityAiCost(
 }
 
 const AI_COST_NOTE =
-  'AI cost: paid AI provider operations from the provider-neutral ledger (ai_operational_costs), dated by the operation, in the provider currency. Only AI cost already in the base currency is subtracted from grossProfit; other currencies are listed in aiCost.excludedFromGrossProfit and are NOT converted (no FX source). Unknown costs are counted in aiCost.unknownOperations, never as zero. Agency-own AI cost (no client) is in summary.aiCost.internal and is not allocated to clients.';
+  'AI cost: paid AI provider operations from the provider-neutral ledger (ai_operational_costs), dated by the operation, in the provider currency. Only sources with an allocation policy are listed (Creative Studio, Orion, contract assistance and form e-mail extraction); other AI consumption is measured but not treated as agency cost. Only AI cost already in the base currency is subtracted from grossProfit; other currencies are listed in aiCost.excludedFromGrossProfit and are NOT converted (no FX source). Unknown costs are counted in aiCost.unknownOperations, never as zero. Agency-own AI cost (no client) is in summary.aiCost.internal and is not allocated to clients.';
 
 // ── Month helpers (YYYY-MM) ──────────────────────────────────────────────────
 // The monthly profitability series buckets every figure into a YYYY-MM key and
@@ -359,6 +359,7 @@ export class FinanceProfitabilityService {
     // AI cost of the period, by the operation's own date (never approval or
     // publication date). `to` is exclusive: the day after the period end.
     const aiPeriod: AiCostFilter = {
+      allocatedOnly: true,
       tenantId: ctx.tenantId,
       workspaceId: ctx.workspaceId,
       from: periodStart,
@@ -861,6 +862,7 @@ export class FinanceProfitabilityService {
     );
     // AI cost by the UTC month of each paid operation.
     const aiRange: AiCostFilter = {
+      allocatedOnly: true,
       tenantId: ctx.tenantId,
       workspaceId: ctx.workspaceId,
       ...(Array.isArray(clientId)
@@ -974,6 +976,7 @@ export class FinanceProfitabilityService {
         )
       : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
     const filter: AiCostFilter = {
+      allocatedOnly: true,
       tenantId: ctx.tenantId,
       workspaceId: ctx.workspaceId,
       from: start,
