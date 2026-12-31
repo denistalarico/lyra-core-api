@@ -1,4 +1,9 @@
+import type { Server } from 'node:http';
+import type { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
 import {
+  buildCorsDelegate,
   buildCorsOptions,
   CORS_ALLOWED_HEADERS,
   getAdminWebOrigins,
@@ -63,5 +68,48 @@ describe('CORS configuration', () => {
     }
 
     expect(callback).toHaveBeenCalledWith(null, false);
+  });
+});
+
+describe('public Webchat CORS', () => {
+  let app: INestApplication;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({}).compile();
+    app = moduleRef.createNestApplication();
+    app.enableCors(
+      buildCorsDelegate({
+        CORS_ORIGINS: 'https://agency.lyra.example',
+        NODE_ENV: 'production',
+      }),
+    );
+    await app.init();
+  });
+  afterAll(() => app.close());
+
+  const preflight = (path: string) =>
+    request(app.getHttpServer() as Server)
+      .options(path)
+      .set('Origin', 'https://cliente.example')
+      .set('Access-Control-Request-Method', 'POST');
+
+  it('answers the preflight of a widget installed on a customer site', async () => {
+    const response = await preflight(
+      '/api/public/webchat/widgets/key/visitors',
+    );
+
+    expect(response.status).toBe(204);
+    expect(response.headers['access-control-allow-origin']).toBe(
+      'https://cliente.example',
+    );
+    expect(
+      response.headers['access-control-allow-credentials'],
+    ).toBeUndefined();
+  });
+
+  it('keeps every other route closed to that site', async () => {
+    const response = await preflight('/api/crm/opportunities');
+
+    expect(response.headers['access-control-allow-origin']).toBeUndefined();
   });
 });

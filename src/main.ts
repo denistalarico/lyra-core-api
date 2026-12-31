@@ -3,7 +3,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
-import { buildCorsOptions } from './config/cors.config';
+import { buildCorsDelegate } from './config/cors.config';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
@@ -18,7 +18,7 @@ async function bootstrap() {
 
   const clientAreaBranding = app.get(ClientAreaPublicBrandingService);
   app.enableCors(
-    buildCorsOptions(process.env, (origin) =>
+    buildCorsDelegate(process.env, (origin) =>
       clientAreaBranding.isAllowedOrigin(origin),
     ),
   );
