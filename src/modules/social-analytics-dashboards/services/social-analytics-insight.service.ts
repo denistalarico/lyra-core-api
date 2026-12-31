@@ -61,6 +61,7 @@ export class SocialAnalyticsInsightService {
   async generate(
     scope: CompanyAwareScope,
     request: SocialAnalyticsInsightRequest,
+    executorUserId?: string,
   ): Promise<SocialAnalyticsInsightView> {
     if (carriesGoogleApiData(request)) {
       throw new SocialAnalyticsInsightError('insight_source_restricted');
@@ -74,6 +75,7 @@ export class SocialAnalyticsInsightService {
         agencyClientId: scope.agencyClientId,
         companyContextId: scope.companyContextId,
         logicalId: requestId,
+        executorUserId,
       },
       idempotencyKey: requestId,
       sectionTitle: request.sectionTitle,

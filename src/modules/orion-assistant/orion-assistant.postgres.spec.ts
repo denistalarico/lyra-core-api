@@ -1526,7 +1526,9 @@ run('F7 Orion private conversation (PostgreSQL, real guards)', () => {
     type Reply = Message & { analysis?: Card };
     let analyze: jest.SpyInstance;
     let aggregates: jest.SpyInstance;
-    const question = 'analise as redes sociais';
+    // Social AI is closed to clients (AI-ECO-E2): the quota is exercised on
+    // the sales analysis (LeadFlow, seeded by the F9 block above).
+    const question = 'analise as vendas';
 
     const settings = (quota: number, cost = true) =>
       db.query(
@@ -1566,9 +1568,17 @@ run('F7 Orion private conversation (PostgreSQL, real guards)', () => {
         .mockResolvedValue({ windows: [{ days: 7, current: { views: 10 } }] });
       await db.query(
         `UPDATE client_area_company_settings
-            SET module_settings = module_settings || '{"analytics":{"enabled":true}}'
+            SET module_settings = module_settings || '{"analytics":{"enabled":true},"leadflow_crm":{"enabled":true}}'
           WHERE company_context_id = $1`,
         [A],
+      );
+      await db.query(
+        `DELETE FROM client_area_member_module_access WHERE membership_id = $1 AND module_key = 'leadflow_crm'`,
+        [memberMembership],
+      );
+      await db.query(
+        `INSERT INTO client_area_member_module_access (membership_id,module_key,level,granted_by_user_id,granted_by_surface) VALUES ($1,'leadflow_crm','operator',$2,'agency')`,
+        [memberMembership, OP],
       );
       await db.query(
         `INSERT INTO client_area_member_module_access (membership_id,module_key,level,granted_by_user_id,granted_by_surface) VALUES ($1,'analytics','operator',$2,'agency')`,
@@ -1594,6 +1604,15 @@ run('F7 Orion private conversation (PostgreSQL, real guards)', () => {
       const member = await propose('member-a');
       expect(member.text).toContain('não permite pedir análises');
       expect(member.analysis).toBeUndefined();
+      expect(analyze).not.toHaveBeenCalled();
+    });
+
+    it('never offers a paid analysis of the social networks to a client', async () => {
+      await settings(5);
+      const social = (
+        await ask('owner-a', 'analise as redes sociais')
+      )[1] as Reply;
+      expect(social.analysis).toBeUndefined();
       expect(analyze).not.toHaveBeenCalled();
     });
 

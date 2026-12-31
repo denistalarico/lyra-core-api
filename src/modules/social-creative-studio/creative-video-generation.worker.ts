@@ -371,6 +371,7 @@ export class CreativeVideoGenerationWorker {
           agencyClientId: generation.agencyClientId,
           companyContextId: generation.companyContextId,
           logicalId: generation.id,
+          executorUserId: generation.requestedById,
         },
         provider: provider.id,
         model: null,

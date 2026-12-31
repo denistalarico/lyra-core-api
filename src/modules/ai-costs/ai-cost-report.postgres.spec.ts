@@ -49,6 +49,10 @@ run('AI cost report (real PostgreSQL)', () => {
     const runner = db.createQueryRunner();
     await new CreateAiOperationalCosts1799000000000().up(runner);
     await runner.release();
+    // Only the columns that tell a client's user from the team.
+    await db.query(
+      `CREATE TABLE "${schema}".client_area_memberships (tenant_id uuid, user_id uuid)`,
+    );
     ledger = new AiCostLedgerService(db);
   });
 
@@ -257,5 +261,44 @@ run('AI cost report (real PostgreSQL)', () => {
       unknownAttempts: 1,
       attempts: 3,
     });
+  });
+
+  it('splits who consumed, who pays and what could be billed later', async () => {
+    const clientUser = randomUUID();
+    const staff = randomUUID();
+    await db.query(
+      `INSERT INTO "${schema}".client_area_memberships VALUES ($1, $2)`,
+      [tenantA, clientUser],
+    );
+    // Inbound message of a client; the client asking; the team; the platform.
+    await call({ feature: 'leadflow.agent_decision', agencyClientId: client });
+    await call({
+      feature: 'leadflow.agent_simulation',
+      agencyClientId: client,
+      executorUserId: clientUser,
+    });
+    await call({ feature: 'social.copy', executorUserId: staff });
+    await call({
+      feature: 'social.plan_grid',
+      agencyClientId: client,
+      executorUserId: staff,
+    });
+    await call({ feature: 'leadflow.flow_test', executorUserId: staff });
+
+    const report = await ledger.report({ tenantId: tenantA }, {}, [
+      'feature',
+      'consumption',
+      'fundedBy',
+      'billable',
+    ]);
+    const of = (feature: string) =>
+      Object.values(report.find((row) => row.keys.feature === feature)!.keys)
+        .slice(1)
+        .join(' ');
+    expect(of('leadflow.agent_decision')).toBe('agency_for_client agency true');
+    expect(of('leadflow.agent_simulation')).toBe('client_direct agency true');
+    expect(of('social.copy')).toBe('agency_internal agency false');
+    expect(of('social.plan_grid')).toBe('agency_for_client agency true');
+    expect(of('leadflow.flow_test')).toBe('platform platform false');
   });
 });

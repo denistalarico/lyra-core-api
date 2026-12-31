@@ -7,7 +7,8 @@ import type {
   AiCostStatus,
   AiCostUnknownReason,
 } from './entities';
-import type { AiEconomicClass } from './ai-features';
+import { consumptionOf, type AiEconomicClass } from './ai-features';
+import { CLIENT_IDENTITY_SQL } from './ai-spend-access.policy';
 import { AI_ALLOCATED_ROWS } from './ai-cost-allocation';
 
 /**
@@ -135,6 +136,9 @@ export const AI_COST_REPORT_DIMENSIONS = [
   'tenant',
   'client',
   'economicClass',
+  'consumption',
+  'fundedBy',
+  'billable',
   'outcome',
   'confidence',
 ] as const;
@@ -231,6 +235,10 @@ const REPORT_KEY: Record<AiCostReportDimension, string> = {
   tenant: 'tenant_id::text',
   client: 'agency_client_id::text',
   economicClass: CLASS_SQL,
+  consumption: `COALESCE(metadata->>'consumptionContext', 'undetermined')`,
+  fundedBy: `COALESCE(metadata->>'fundedBy',
+    CASE WHEN ${CLASS_SQL} = 'platform' THEN 'platform' ELSE 'agency' END)`,
+  billable: `COALESCE(metadata->>'potentiallyBillable', 'undetermined')`,
   outcome: 'outcome',
   confidence: CONFIDENCE_SQL,
 };
@@ -283,6 +291,24 @@ export class AiCostLedgerService {
       const known = entry.cost.status === 'known' ? entry.cost : null;
       const unknownReason =
         entry.cost.status === 'unknown' ? entry.cost.reason : null;
+      const executor = entry.metadata.executorUserId;
+      const byClient =
+        typeof executor === 'string' &&
+        (
+          await manager.query<unknown[]>(CLIENT_IDENTITY_SQL, [
+            entry.tenantId,
+            executor,
+          ])
+        ).length > 0;
+      const metadata = {
+        ...entry.metadata,
+        ...consumptionOf({
+          economicClass: entry.metadata.economicClass,
+          agencyClientId: entry.agencyClientId,
+          clientUnresolved: entry.metadata.clientUnresolved === true,
+          byClient,
+        }),
+      };
       const rows = returned<{ id: string }>(
         await manager.query(
           `INSERT INTO ai_operational_costs (
@@ -327,7 +353,7 @@ export class AiCostLedgerService {
             entry.correlation.contentItemId,
             entry.correlation.projectId,
             entry.correlation.taskId,
-            JSON.stringify(entry.metadata),
+            JSON.stringify(metadata),
           ],
         ),
       );

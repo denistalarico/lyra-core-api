@@ -1,3 +1,4 @@
+import { SOCIAL_CLIENT_AREA_ROUTES } from './social-client-area.routes';
 import { NotFoundException, UnauthorizedException } from '@nestjs/common';
 import type { INestApplication } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
@@ -411,8 +412,15 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     for (const route of exposed) {
       const at = `${route.verb} ${route.path}`;
       const { status, body } = await call(verb(route), url(route), batchBody);
+      // AI-ECO-E2: paid Social AI is closed to the client, toggles or not.
+      if (SOCIAL_CLIENT_AREA_ROUTES[at]?.cost === 'ai')
+        expect([at, status, body.code]).toEqual([
+          at,
+          403,
+          'client_area_cost_action_disabled',
+        ]);
       // AI-ECO-E0: paid image generation is internal, whatever the toggles.
-      if (PAID_IMAGE_HANDLERS.includes(route.handler))
+      else if (PAID_IMAGE_HANDLERS.includes(route.handler))
         expect([at, status, body.code]).toEqual([
           at,
           403,
@@ -700,7 +708,7 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     expect(actor).toBe(user);
   });
 
-  it('blocks AI generation and media spend without the agency toggles (D-13)', async () => {
+  it('blocks client AI generation (AI-ECO-E2) and media spend without the toggle (D-13)', async () => {
     levels('manager');
     const generate = await call(
       'post',
@@ -737,10 +745,17 @@ describe('CA10 Social controllers through the real HTTP bridge', () => {
     expect(
       (await call('patch', `/social/planner/content/${own}`, {})).status,
     ).toBe(200);
+    // AI-ECO-E2: not even with the company's AI-cost switch on.
     levels('manager', { ai: true });
-    expect(
-      (await call('post', `/social/planner/plans/${own}/generate`, {})).status,
-    ).toBe(201);
+    const withSwitch = await call(
+      'post',
+      `/social/planner/plans/${own}/generate`,
+      {},
+    );
+    expect([withSwitch.status, withSwitch.body.code]).toEqual([
+      403,
+      'client_area_cost_action_disabled',
+    ]);
     expect(
       (
         await call('post', '/social/campaigns/meta/actions/budget/preflight', {

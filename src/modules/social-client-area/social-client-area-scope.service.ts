@@ -324,11 +324,12 @@ export class SocialClientAreaScopeService implements OnModuleInit {
       !(level === 'operator' && context.responsibilities?.publicador)
     )
       throw new ForbiddenException('Insufficient module level.');
+    // AI-ECO-E2, temporary until E3/E4: no paid Social AI for the client's own
+    // people, whatever the company's AI-cost switch says (it still governs
+    // LeadFlow). The spend gate repeats it for workers and queued work.
     if (
-      rule.cost &&
-      !(rule.cost === 'ai'
-        ? context.allowAiCostActions
-        : context.allowMediaSpendActions)
+      rule.cost === 'ai' ||
+      (rule.cost === 'media' && !context.allowMediaSpendActions)
     )
       throw new ForbiddenException({
         code: CLIENT_AREA_COST_ACTION_DISABLED,

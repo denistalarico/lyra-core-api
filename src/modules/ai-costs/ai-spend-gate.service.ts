@@ -12,6 +12,8 @@ export type AiSpendMode = 'observe' | 'enforce';
 export const AI_SPEND_DENIAL_MESSAGES = {
   kill_switch: 'As funções de IA estão temporariamente desligadas.',
   feature_disabled: 'Esta função de IA está temporariamente desligada.',
+  client_social_ai_unavailable:
+    'A inteligência artificial do Social ainda não está disponível para clientes.',
   account_suspended: 'A conta não está ativa para usar IA.',
   product_not_entitled: 'O produto não está ativo para usar IA.',
   context_missing: 'Não foi possível identificar a conta desta operação de IA.',
@@ -61,6 +63,8 @@ export type AiSpendRequest = {
     companyContextId: string | null;
     logicalId: string;
     clientUnresolved?: boolean;
+    /** Who asked; absent = a worker on its own or an inbound message. */
+    executorUserId?: string | null;
   };
   provider: string;
   model: string | null;
@@ -143,8 +147,8 @@ const COMMITTED_SQL = `
  *
  * `observe` (default) records what `enforce` would refuse and refuses nothing,
  * not even when its own table is unreachable; it is not a financial
- * protection. `enforce` refuses whatever it cannot prove. The kill switch and
- * the disabled features refuse in both.
+ * protection. `enforce` refuses whatever it cannot prove. The kill switch, the
+ * disabled features and Social AI asked by a client's own user refuse in both.
  *
  * It adds to the module limits (Inbox, Orion, images); it replaces none.
  */
@@ -172,6 +176,13 @@ export class AiSpendGate {
       this.config.disabled.has(product)
     )
       this.refuse('feature_disabled', request);
+    // Outside the try: a policy, not a budget, so it never fails open.
+    if (
+      product === 'social' &&
+      context.executorUserId &&
+      (await this.access.isClientUser(context.tenantId, context.executorUserId))
+    )
+      this.refuse('client_social_ai_unavailable', request);
     try {
       if (!context.tenantId || !context.workspaceId) {
         this.note('context_missing', request);
@@ -281,6 +292,8 @@ export class AiSpendGate {
     const { context } = request;
     const feature = AI_FEATURES[context.feature];
     const economicClass = economicClassOf(context.feature, context);
+    // A stuck lock must not stall the attendance: `observe` goes on without it.
+    await manager.query(`SET LOCAL statement_timeout = '3s'`);
     await manager.query(`SELECT pg_advisory_xact_lock(hashtext('ai-spend'))`);
     const existing: unknown[] = await manager.query(
       `SELECT 1 FROM ai_spend_reservations

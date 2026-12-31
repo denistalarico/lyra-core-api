@@ -347,7 +347,7 @@ describe('CA10 Social Client Area scope adapter', () => {
     await expect(restore(foreignRevision)).resolves.toBeNull();
   });
 
-  it('answers 403 for Manager-only actions and for cost actions without the D-13 toggle', async () => {
+  it('answers 403 for Manager-only actions, for client AI and for media without the D-13 toggle', async () => {
     const adapter = service();
     const generate = (ctx: ClientAreaContext) =>
       adapter.resolve(
@@ -366,9 +366,12 @@ describe('CA10 Social Client Area scope adapter', () => {
     await expect(off).rejects.toMatchObject({
       response: { code: 'client_area_cost_action_disabled' },
     });
+    // AI-ECO-E2: the AI-cost switch no longer opens Social AI to the client.
     await expect(
       generate(context({ social_planner: 'manager' }, { ai: true })),
-    ).resolves.toMatchObject({ companyContextId: company });
+    ).rejects.toMatchObject({
+      response: { code: 'client_area_cost_action_disabled' },
+    });
     // Scope first: a foreign plan is 404 even with every toggle off.
     await expect(
       adapter.resolve(

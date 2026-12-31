@@ -305,6 +305,7 @@ export class CreativeImageGenerationWorker {
           agencyClientId: generation.agencyClientId,
           companyContextId: generation.companyContextId,
           logicalId: generation.id,
+          executorUserId: generation.requestedById,
         },
         provider: this.provider.id,
         model,

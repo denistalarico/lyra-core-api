@@ -70,6 +70,9 @@ run('AI spend gate (real PostgreSQL)', () => {
       `CREATE TABLE "${schema}".platform_accounts (tenant_id uuid, status varchar(30))`,
     );
     await db.query(
+      `CREATE TABLE "${schema}".client_area_memberships (tenant_id uuid, user_id uuid)`,
+    );
+    await db.query(
       `CREATE TABLE "${schema}".tenant_product_entitlements (
          tenant_id uuid, product_key varchar(30), status varchar(30),
          starts_at timestamptz, ends_at timestamptz, trial_ends_at timestamptz)`,
@@ -89,6 +92,7 @@ run('AI spend gate (real PostgreSQL)', () => {
       'ai_operational_costs',
       'platform_accounts',
       'tenant_product_entitlements',
+      'client_area_memberships',
     ])
       await db.query(`DELETE FROM "${schema}".${table}`);
     for (const name of ENV) delete process.env[name];
@@ -164,6 +168,63 @@ run('AI spend gate (real PostgreSQL)', () => {
     );
     return reasons.filter((reason) => reason === null).length;
   };
+
+  describe('client policy (temporary)', () => {
+    it('refuses Social AI to a client user in observe too, and nobody else', async () => {
+      const clientUser = randomUUID();
+      const staff = randomUUID();
+      await db.query(
+        `INSERT INTO "${schema}".client_area_memberships VALUES ($1, $2)`,
+        [tenantA, clientUser],
+      );
+      const target = gate({ AI_SPEND_CONTROL_MODE: 'observe' });
+      const ask = (context: Partial<AiSpendRequest['context']>) =>
+        reasonOf(target.reserve(request({ context })));
+
+      expect(await ask({ executorUserId: clientUser })).toBe(
+        'client_social_ai_unavailable',
+      );
+      expect(
+        await ask({
+          feature: 'social.image_generation',
+          executorUserId: clientUser,
+        }),
+      ).toBe('client_social_ai_unavailable');
+      // The team for a client, automations, and the client's LeadFlow.
+      expect(
+        await ask({ executorUserId: staff, agencyClientId: randomUUID() }),
+      ).toBeNull();
+      expect(await ask({})).toBeNull();
+      expect(
+        await ask({
+          feature: 'leadflow.agent_simulation',
+          executorUserId: clientUser,
+        }),
+      ).toBeNull();
+      // Another tenant's client is not this tenant's.
+      expect(
+        await ask({ tenantId: tenantB, executorUserId: clientUser }),
+      ).toBeNull();
+      expect(await rows()).toHaveLength(4);
+    });
+
+    it('does not let a stuck lock hold the attendance in observe', async () => {
+      const holder = db.createQueryRunner();
+      await holder.connect();
+      await holder.startTransaction();
+      await holder.query(`SELECT pg_advisory_xact_lock(hashtext('ai-spend'))`);
+      try {
+        await expect(
+          gate({ AI_SPEND_CONTROL_MODE: 'observe' }).reserve(
+            request({ context: { feature: 'leadflow.agent_decision' } }),
+          ),
+        ).resolves.toBeUndefined();
+      } finally {
+        await holder.rollbackTransaction();
+        await holder.release();
+      }
+    }, 15_000);
+  });
 
   describe('budgets', () => {
     it('never lets concurrent reservations pass the tenant ceiling', async () => {

@@ -421,7 +421,10 @@ export class OrionAnalysisService {
     );
     if (permission === 'denied') return 'denied';
     if (permission !== 'ok') return 'inactive';
-    if (context.allowAiCostActions !== true) return 'cost_off';
+    // AI-ECO-E2, temporary until E3/E4: a paid analysis of the social networks
+    // is Social AI, which clients do not run yet.
+    if (context.allowAiCostActions !== true || topic === 'social')
+      return 'cost_off';
     return (context.accountRole ?? context.role) === 'client_owner' ||
       context.memberAccess?.[MODULE[topic]]?.level === 'manager'
       ? 'ok'

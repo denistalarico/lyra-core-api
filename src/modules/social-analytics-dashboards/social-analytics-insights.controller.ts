@@ -70,18 +70,22 @@ export class SocialAnalyticsInsightsController {
     @Body() dto: CreateSocialAnalyticsInsightDto,
   ) {
     try {
-      return await this.service.generate(resolveCompanyAwareScope(ctx), {
-        channel: dto.channel,
-        sectionTitle: dto.sectionTitle,
-        channelLabel: dto.channelLabel,
-        since: dto.since,
-        until: dto.until,
-        metrics: dto.metrics.map((metric) => ({
-          label: metric.label,
-          value: metric.value,
-          description: metric.description ?? null,
-        })),
-      });
+      return await this.service.generate(
+        resolveCompanyAwareScope(ctx),
+        {
+          channel: dto.channel,
+          sectionTitle: dto.sectionTitle,
+          channelLabel: dto.channelLabel,
+          since: dto.since,
+          until: dto.until,
+          metrics: dto.metrics.map((metric) => ({
+            label: metric.label,
+            value: metric.value,
+            description: metric.description ?? null,
+          })),
+        },
+        ctx.userId,
+      );
     } catch (error) {
       // The provider's own codes are mapped here rather than thrown as HTTP
       // from the service: the service is also what a future scheduled report

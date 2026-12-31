@@ -173,3 +173,45 @@ export function economicClassOf(
   if (input.agencyClientId) return 'customer';
   return input.clientUnresolved ? 'undetermined' : 'agency';
 }
+
+/** Who the consumption happened for, as the ledger tells it apart. */
+export type AiConsumptionContext =
+  | 'agency_internal'
+  | 'agency_for_client'
+  | 'client_direct'
+  | 'platform'
+  | 'undetermined';
+
+/**
+ * What each ledger row says about who consumed and who pays, stamped when it is
+ * written. TEMPORARY POLICY (AI-ECO-E2 until E3/E4): the agency funds what its
+ * clients consume. `potentiallyBillable` is a label for that future pricing: it
+ * creates no debt, balance or charge.
+ */
+export function consumptionOf(input: {
+  economicClass: unknown;
+  agencyClientId: string | null;
+  clientUnresolved: boolean;
+  byClient: boolean;
+}): {
+  consumptionContext: AiConsumptionContext;
+  fundedBy: 'agency' | 'platform';
+  potentiallyBillable: boolean;
+} {
+  const platform = input.economicClass === 'platform';
+  const consumptionContext = input.byClient
+    ? 'client_direct'
+    : platform
+      ? 'platform'
+      : input.agencyClientId
+        ? 'agency_for_client'
+        : input.clientUnresolved
+          ? 'undetermined'
+          : 'agency_internal';
+  return {
+    consumptionContext,
+    fundedBy: platform ? 'platform' : 'agency',
+    potentiallyBillable:
+      !platform && (input.byClient || input.economicClass === 'customer'),
+  };
+}

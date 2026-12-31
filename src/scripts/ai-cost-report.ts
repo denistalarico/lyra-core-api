@@ -5,6 +5,9 @@
  *     [--tenant=UUID] [--client=UUID|own] [--product=] [--feature=] [--provider=]
  *     [--model=] [--class=] [--outcome=] [--confidence=] [--json]
  *
+ * AI-ECO-E2: `--by=consumption,fundedBy,billable` splits who consumed, who pays
+ * and what a future price could charge.
+ *
  * Operator tool: without `--tenant` it spans every tenant. It only reads (the
  * session is read-only), prints identifiers and amounts, never content, and
  * needs AGENCY_DB_* in the environment — it has no default database.

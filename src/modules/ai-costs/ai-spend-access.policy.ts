@@ -6,6 +6,14 @@ import type { AiProduct } from './ai-features';
 
 export type AiSpendAccessRefusal = 'account_suspended' | 'product_not_entitled';
 
+/**
+ * A person of a client company (Client Area membership, any status): agency
+ * operators are never members, so this tells the client from the team, in an
+ * HTTP request and in a worker alike. `$1` tenant, `$2` user id.
+ */
+export const CLIENT_IDENTITY_SQL = `SELECT 1 FROM client_area_memberships
+  WHERE tenant_id = $1 AND user_id::text = $2 LIMIT 1`;
+
 /** Products sold by entitlement. The Orion and the agency core have none. */
 const ENTITLED_PRODUCTS: readonly AiProduct[] = ['leadflow', 'social'];
 
@@ -26,6 +34,19 @@ export class AiSpendAccessPolicy {
   constructor(
     @InjectDataSource('agency') private readonly dataSource: DataSource,
   ) {}
+
+  /**
+   * TEMPORARY POLICY (AI-ECO-E2, from 2027-01-04, until E3/E4): Talarico Labs
+   * pays its clients' LeadFlow AI, and its clients do not run paid Social AI.
+   * Never by tenant: clients live inside the agency's own.
+   */
+  async isClientUser(tenantId: string, userId: string): Promise<boolean> {
+    const rows: unknown[] = await this.dataSource.query(CLIENT_IDENTITY_SQL, [
+      tenantId,
+      userId,
+    ]);
+    return rows.length > 0;
+  }
 
   async refusal(input: {
     tenantId: string;
