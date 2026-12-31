@@ -522,6 +522,8 @@ run('CA1 Client Area security matrix (PostgreSQL, real guards)', () => {
         displayName: 'Joana Cliente',
         // Avatar joined the session user after CA1 (none uploaded here).
         avatarUrl: null,
+        // Access prepared by the agency (01/12): first login asks for a new one.
+        passwordChangeRequired: false,
       });
       const [session] = await db.query<
         Array<{ surface: string; status: string }>
@@ -559,6 +561,7 @@ run('CA1 Client Area security matrix (PostgreSQL, real guards)', () => {
           email: email('u1'),
           displayName: 'Joana Cliente',
           avatarUrl: null,
+          passwordChangeRequired: false,
         },
         activeMembershipCount: 1,
         hasAgencySelfContext: false,
@@ -717,12 +720,16 @@ run('CA1 Client Area security matrix (PostgreSQL, real guards)', () => {
           'client_area.approvals.comment',
           'client_area.approvals.decide',
           'client_area.approvals.edit_text',
+          // Owner only: approval lifecycle (25/11).
+          'client_area.approvals.manage',
           'client_area.approvals.view',
         ],
         uiPermissions: [
           'client_area.approvals.comment',
           'client_area.approvals.decide',
           'client_area.approvals.edit_text',
+          // Owner only: approval lifecycle (25/11).
+          'client_area.approvals.manage',
           'client_area.approvals.view',
           'client_area.settings.audit.view',
           'client_area.settings.business.manage',

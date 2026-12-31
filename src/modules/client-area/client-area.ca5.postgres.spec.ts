@@ -88,6 +88,8 @@ describePostgresIntegration()(
       })
         .overrideModule(EmailModule)
         .useModule(FakeEmailModule)
+        .overrideProvider(FilesService)
+        .useValue({})
         .compile();
       await ref.init();
       db = ref.get<DataSource>(getDataSourceToken('agency'));
@@ -179,7 +181,7 @@ describePostgresIntegration()(
         agencyClientId: company.agencyClientId,
         companyContextId: company.id,
         userId,
-        role: 'client_viewer',
+        role: 'client_member',
         status: 'active',
       });
     }
@@ -331,7 +333,7 @@ describePostgresIntegration()(
         companyContextId: a.id,
         email: 'ca5@example.test',
         emailNormalized: 'ca5@example.test',
-        role: 'client_viewer',
+        role: 'client_member',
         tokenHash: 'a'.repeat(64),
         expiresAt: new Date(Date.now() + 3600000),
         invitedByUserId: actorUserId,
@@ -479,7 +481,7 @@ describePostgresIntegration()(
             { contactId: person.id, role: 'client_viewer' },
           );
         expect(result.invitation.role).toBe(
-          index === 0 ? 'client_admin' : 'client_viewer',
+          index === 0 ? 'client_owner' : 'client_member',
         );
       }
     });
@@ -503,14 +505,14 @@ describePostgresIntegration()(
       ).not.toContainEqual(
         expect.objectContaining({ companyContextId: company.id }),
       );
-      expect(
-        await management.resolveCompanyModules({
-          tenantId,
-          workspaceId,
-          agencyClientId: saved.id,
-          companyContextId: company.id,
-        }),
-      ).toEqual({ approvals: false, conversations: false });
+      const modules = await management.resolveCompanyModules({
+        tenantId,
+        workspaceId,
+        agencyClientId: saved.id,
+        companyContextId: company.id,
+      });
+      // An archived client gets no module at all, whatever keys exist.
+      expect(Object.values(modules)).not.toContain(true);
       await expect(
         management.patchCompanySettings(
           tenantId,

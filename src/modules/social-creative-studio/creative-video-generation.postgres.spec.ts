@@ -607,8 +607,9 @@ run('CS4-B creative video generation (real PostgreSQL)', () => {
         await migration.up(runner);
         await migration.down(runner);
         const [gone] = await runner.query(
-          `SELECT to_regclass('social_creative_video_generations') AS t,
-                  to_regclass('social_creative_video_generation_operations') AS o`,
+          // The spec's own schema only: `public` holds a migrated copy.
+          `SELECT to_regclass(current_schema() || '.social_creative_video_generations') AS t,
+                  to_regclass(current_schema() || '.social_creative_video_generation_operations') AS o`,
         );
         expect(gone).toEqual({ t: null, o: null });
         await migration.up(runner);

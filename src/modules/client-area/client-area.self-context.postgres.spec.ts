@@ -1,3 +1,4 @@
+import { FilesService } from '../../common/files/files.service';
 import {
   Controller,
   Get,
@@ -138,6 +139,8 @@ run('PD3 agency self-context security matrix (PostgreSQL, real guards)', () => {
     })
       .overrideModule(EmailModule)
       .useModule(FakeEmailModule)
+      .overrideProvider(FilesService)
+      .useValue({})
       .compile();
 
     app = moduleRef.createNestApplication();
