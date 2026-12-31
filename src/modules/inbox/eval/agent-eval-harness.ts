@@ -47,6 +47,7 @@ export type EvalStatus =
 
 export type EvalObserved = {
   handoff: boolean;
+  urgency: AgentDecisionV1['urgency'];
   handoffReason: string | null;
   intent: string | null;
   disposition: string | null;
@@ -355,6 +356,7 @@ function observedIn(
 ): EvalObserved {
   return {
     handoff: decision.handoff,
+    urgency: decision.urgency,
     handoffReason: decision.handoff_reason,
     intent: response.scope?.intent ?? null,
     disposition: response.disposition?.value ?? null,
