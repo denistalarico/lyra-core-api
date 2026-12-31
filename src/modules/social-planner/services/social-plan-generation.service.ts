@@ -1,3 +1,4 @@
+import { AiSpendDeniedError } from '../../ai-costs/ai-spend-gate.service';
 import {
   Injectable,
   Logger,
@@ -220,6 +221,7 @@ export class SocialPlanGenerationService {
       });
     } catch (error) {
       await this.failRun(run, copyGenerationErrorCode(error));
+      if (error instanceof AiSpendDeniedError) throw error;
       throw new ServiceUnavailableException(
         'AI plan generation could not be completed.',
       );

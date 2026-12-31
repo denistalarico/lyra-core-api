@@ -1,3 +1,4 @@
+import { AiSpendDeniedError } from '../../ai-costs/ai-spend-gate.service';
 import type { AiUsageSubject } from '../../ai-costs/ai-usage-recorder.service';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -603,7 +604,12 @@ export class TeamChatMeetingAiWorkerService {
     let response: MeetingAiProviderResponse;
     try {
       response = await dispatch();
-    } catch {
+    } catch (error) {
+      if (error instanceof AiSpendDeniedError && !error.attemptsSent) {
+        execution.calls.pop();
+        await this.save(row);
+        throw new MeetingAiTerminalError(error.userMessage);
+      }
       call.state = 'unknown';
       await this.save(row);
       throw new MeetingAiTerminalError(

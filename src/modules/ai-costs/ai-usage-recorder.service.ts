@@ -6,6 +6,8 @@ import {
 } from './ai-cost-ledger.service';
 import { AI_FEATURES, economicClassOf, type AiFeature } from './ai-features';
 import { findAiPrice, priceAiUsage } from './ai-price-catalog';
+import { boundAiRequest } from './ai-spend-estimate';
+import { AiSpendDeniedError, AiSpendGate } from './ai-spend-gate.service';
 
 /** Who and what one paid operation is about. Never content, never secrets. */
 export type AiUsageContext = {
@@ -66,13 +68,18 @@ const NEVER_SENT = new Set([
  * must never be repeated, because the ledger was unavailable. A row that could
  * not be written is logged whole, so it can be replayed by hand.
  *
- * It is not a budget: every module keeps its own limits.
+ * It is also where the spend gate (AI-ECO-E2) holds every one of these calls:
+ * each attempt is reserved before `fetch` and then captured, released or held.
+ * Modules keep their own limits on top.
  */
 @Injectable()
 export class AiUsageRecorder {
   private readonly logger = new Logger(AiUsageRecorder.name);
 
-  constructor(private readonly ledger: AiCostLedgerService) {}
+  constructor(
+    private readonly ledger: AiCostLedgerService,
+    private readonly spend: AiSpendGate,
+  ) {}
 
   /**
    * Runs one logical provider call. `run` must use `send` instead of `fetch`;
@@ -86,7 +93,10 @@ export class AiUsageRecorder {
   ): Promise<T> {
     const attempts: Attempt[] = [];
     let measuredAudioSeconds: number | undefined;
+    // Once refused, the module's own retry loop must not ask again.
+    let refused: AiSpendDeniedError | null = null;
     const send: AiSend = async (url, init) => {
+      if (refused) throw refused;
       const attempt: Attempt = {
         id: randomUUID(),
         at: new Date(),
@@ -96,11 +106,38 @@ export class AiUsageRecorder {
         body: null,
         requestId: null,
       };
+      const provider = providerOf(url);
+      const bound = await boundAiRequest({
+        feature: context.feature,
+        provider,
+        model,
+        init,
+        audioSeconds: measuredAudioSeconds,
+      });
+      try {
+        await this.spend.reserve({
+          key: attempt.id,
+          context,
+          provider,
+          model,
+          estimateUsd: bound.usd,
+          ledgerSource: { type: 'provider_attempt', id: attempt.id },
+        });
+      } catch (error) {
+        if (error instanceof AiSpendDeniedError) {
+          error.attemptsSent = attempts.length;
+          refused = error;
+        }
+        throw error;
+      }
       let response: Response;
       try {
-        response = await fetch(url, init);
+        // Observing changes nothing about the request itself.
+        response = await fetch(url, this.spend.enforcing ? bound.init : init);
       } catch (error) {
-        if (!neverSent(error)) attempts.push(attempt);
+        if (neverSent(error))
+          await this.spend.release(attempt.id, 'never_sent');
+        else attempts.push(attempt);
         throw error;
       }
       attempt.status = response.status;
@@ -111,6 +148,7 @@ export class AiUsageRecorder {
         attempts.push(attempt);
       } else if (response.status >= 500 || response.status === 408)
         attempts.push(attempt);
+      else await this.spend.release(attempt.id, `http_${response.status}`);
       return response;
     };
 
@@ -121,17 +159,23 @@ export class AiUsageRecorder {
       });
       succeeded = true;
       return result;
+    } catch (error) {
+      // The refusal, not what the module made of it.
+      throw refused ?? error;
     } finally {
       const last = [...attempts].reverse().find((attempt) => attempt.answered);
       for (const [index, attempt] of attempts.entries()) {
-        await this.persist(
-          this.entry(context, model, attempt, {
-            sequence: index + 1,
-            succeeded: succeeded && attempt === last,
-            measuredAudioSeconds:
-              attempt === last ? measuredAudioSeconds : undefined,
-          }),
-        );
+        const entry = this.entry(context, model, attempt, {
+          sequence: index + 1,
+          succeeded: succeeded && attempt === last,
+          measuredAudioSeconds:
+            attempt === last ? measuredAudioSeconds : undefined,
+        });
+        await this.persist(entry);
+        // Settled even when the ledger could not be written.
+        if (entry.cost.status === 'known')
+          await this.spend.capture(attempt.id, entry.cost.amount);
+        else await this.spend.hold(attempt.id, entry.cost.reason);
       }
     }
   }

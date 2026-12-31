@@ -144,6 +144,14 @@ export function creativeImageConsumption(
   return { dailyImages, monthlyImages, monthlyMicroUsd };
 }
 
+/** The same ceiling per image, as the spend gate's bound of one attempt. */
+export function creativeImageReserveUsd(
+  quality: CreativeImageQuality,
+  outputCount: number,
+): string {
+  return ((reserveMicroUsd(quality) * outputCount) / 1_000_000).toFixed(6);
+}
+
 function reserveMicroUsd(quality: CreativeImageQuality): number {
   return RESERVE_MICRO_USD[quality] ?? RESERVE_MICRO_USD.high;
 }

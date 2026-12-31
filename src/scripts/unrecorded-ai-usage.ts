@@ -5,9 +5,16 @@ import { AiUsageRecorder } from '../modules/ai-costs/ai-usage-recorder.service';
  * and no database, so their spend belongs to no tenant. It is read on the
  * provider's panel, not on the ledger. Application code must never use this.
  */
-export const unrecordedAiUsage = new AiUsageRecorder({
-  record: () => Promise.resolve({ inserted: 0, upgraded: 0 }),
-} as never);
+export const unrecordedAiUsage = new AiUsageRecorder(
+  { record: () => Promise.resolve({ inserted: 0, upgraded: 0 }) } as never,
+  {
+    enforcing: false,
+    reserve: () => Promise.resolve(),
+    capture: () => Promise.resolve(),
+    release: () => Promise.resolve(),
+    hold: () => Promise.resolve(),
+  } as never,
+);
 
 export const SCRIPT_AI_SUBJECT = {
   tenantId: 'script',

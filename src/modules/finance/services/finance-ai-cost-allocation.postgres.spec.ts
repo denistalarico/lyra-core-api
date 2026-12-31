@@ -1,3 +1,4 @@
+import { fakeAiSpend } from '../../ai-costs/testing/ai-usage.fake';
 import { randomUUID } from 'node:crypto';
 import { DataSource, type DataSourceOptions } from 'typeorm';
 import { getAgencyTypeOrmConfig } from '../../../config/typeorm.config';
@@ -107,7 +108,7 @@ run('Finance AI cost allocation (real PostgreSQL)', () => {
           { status },
         ),
       );
-    await new AiUsageRecorder(ledger).track(
+    await new AiUsageRecorder(ledger, fakeAiSpend() as never).track(
       {
         tenantId,
         workspaceId,
@@ -156,7 +157,7 @@ run('Finance AI cost allocation (real PostgreSQL)', () => {
   });
 
   const imageAttempt = (generationId: string) =>
-    new AiUsageRecorder(ledger).recordUnknownAttempt({
+    new AiUsageRecorder(ledger, fakeAiSpend() as never).recordUnknownAttempt({
       context: {
         feature: 'social.image_generation',
         tenantId,

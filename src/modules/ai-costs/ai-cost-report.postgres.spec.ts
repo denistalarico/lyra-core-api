@@ -1,3 +1,4 @@
+import { fakeAiSpend } from './testing/ai-usage.fake';
 import { randomUUID } from 'node:crypto';
 import { DataSource, type DataSourceOptions } from 'typeorm';
 import { getAgencyTypeOrmConfig } from '../../config/typeorm.config';
@@ -76,7 +77,7 @@ run('AI cost report (real PostgreSQL)', () => {
           { status },
         ),
       );
-    await new AiUsageRecorder(ledger).track(
+    await new AiUsageRecorder(ledger, fakeAiSpend() as never).track(
       {
         tenantId: tenantA,
         workspaceId: workspaceA,

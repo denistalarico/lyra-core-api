@@ -83,6 +83,11 @@ export type ImageCostCalculation =
     }
   | { status: 'unknown'; reason: 'unpriced' | 'usage_missing' };
 
+/** Whether a paid call with this model could be priced at all. */
+export function hasImagePrice(provider: string, model: string): boolean {
+  return versionAt(IMAGE_TOKEN_PRICING, provider, model, new Date()) !== null;
+}
+
 export function priceImageGeneration(input: {
   provider: string;
   model: string | null;

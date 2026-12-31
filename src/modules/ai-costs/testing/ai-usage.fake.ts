@@ -7,13 +7,28 @@ import {
 /** The real recorder over an in-memory ledger. */
 export function fakeAiUsage() {
   const entries: AiCostEntryInput[] = [];
-  const usage = new AiUsageRecorder({
-    record: (rows: readonly AiCostEntryInput[]) => {
-      entries.push(...rows);
-      return Promise.resolve({ inserted: rows.length, upgraded: 0 });
-    },
-  } as never);
-  return Object.assign(usage, { entries });
+  const spend = fakeAiSpend();
+  const usage = new AiUsageRecorder(
+    {
+      record: (rows: readonly AiCostEntryInput[]) => {
+        entries.push(...rows);
+        return Promise.resolve({ inserted: rows.length, upgraded: 0 });
+      },
+    } as never,
+    spend as never,
+  );
+  return Object.assign(usage, { entries, gate: spend });
+}
+
+/** A spend gate that allows everything and remembers what it was asked. */
+export function fakeAiSpend() {
+  return {
+    enforcing: false,
+    reserve: jest.fn(() => Promise.resolve()),
+    capture: jest.fn(() => Promise.resolve()),
+    release: jest.fn(() => Promise.resolve()),
+    hold: jest.fn(() => Promise.resolve()),
+  };
 }
 
 export const TEST_AI_SUBJECT: AiUsageSubject = {

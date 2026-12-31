@@ -5,3 +5,6 @@ export * from './entities';
 export * from './ai-features';
 export * from './ai-price-catalog';
 export * from './ai-usage-recorder.service';
+export * from './ai-spend-access.policy';
+export * from './ai-spend-estimate';
+export * from './ai-spend-gate.service';

@@ -1,3 +1,5 @@
+import { AiSpendDeniedError } from '../ai-costs/ai-spend-gate.service';
+import { fakeAiSpend } from '../ai-costs/testing/ai-usage.fake';
 import {
   BadRequestException,
   ConflictException,
@@ -267,6 +269,7 @@ run('CS4-B creative video generation (real PostgreSQL)', () => {
       generationConfig,
       config,
       brandKitPort,
+      fakeAiSpend() as never,
     );
     (instance as unknown as { workerId: string }).workerId = id;
     return instance;
@@ -1329,6 +1332,34 @@ run('CS4-B creative video generation (real PostgreSQL)', () => {
     });
     // The paid initial operation keeps its cost on the generation.
     expect((await generationRow(generationId)).cost_amount).toBe('0.500000');
+  });
+
+  it('a refused submit never reaches the provider (AI-ECO-E2)', async () => {
+    const { generationId } = await enqueue(scopeA, {
+      mode: 'generative_reel',
+      prompt: 'x',
+      durationSeconds: 5,
+    });
+    const spend = fakeAiSpend();
+    spend.reserve.mockRejectedValue(
+      new AiSpendDeniedError('cost_not_estimable'),
+    );
+    const before = generative.submits.length;
+    const refused = new CreativeVideoGenerationWorker(
+      db,
+      registry,
+      mediaUpload,
+      generationConfig,
+      config,
+      brandKitPort,
+      spend as never,
+    );
+    await refused.processPending();
+    expect(generative.submits).toHaveLength(before);
+    expect(await generationRow(generationId)).toMatchObject({
+      status: 'failed',
+      error_code: 'unavailable',
+    });
   });
 
   // ── failures ────────────────────────────────────────────────────────────

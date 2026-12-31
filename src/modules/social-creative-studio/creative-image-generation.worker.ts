@@ -1,3 +1,9 @@
+import {
+  AiSpendDeniedError,
+  AiSpendGate,
+} from '../ai-costs/ai-spend-gate.service';
+import { creativeImageReserveUsd } from './creative-image-access';
+import { hasImagePrice, priceImageGeneration } from './creative-image-pricing';
 import { AiUsageRecorder } from '../ai-costs/ai-usage-recorder.service';
 import { IMAGE_ATTEMPT_SOURCE } from './creative-cost.materializer';
 import {
@@ -101,6 +107,7 @@ export class CreativeImageGenerationWorker {
     private readonly config: CreativeGenerationConfigService,
     private readonly brandKit: SocialBrandKitContextPort,
     private readonly aiUsage: AiUsageRecorder,
+    private readonly spend: AiSpendGate,
   ) {}
 
   @Interval(5_000)
@@ -219,6 +226,7 @@ export class CreativeImageGenerationWorker {
       referenceCount = references.length;
       if (references.length && !(await this.markDispatchStarted(generation)))
         return; // lease lost before the stamp: nothing is dispatched
+      const spendKey = await this.reserveSpend(generation);
       let result: ImageGenerationProviderResult;
       try {
         result = await this.provider.generate({
@@ -237,9 +245,11 @@ export class CreativeImageGenerationWorker {
           retryAfterSeconds = error.retryAfterSeconds;
           await this.recordAmbiguousAttempt(generation, error, started);
         }
+        await this.settleSpend(spendKey, usage, error);
         throw this.sanitize(error);
       }
       usage = result.usage ?? null;
+      await this.settleSpend(spendKey, usage);
       const checked = this.checkOutputs(result.outputs, generation.outputCount);
       for (const [index, output] of checked.entries())
         stored.push(await this.store(scope, generation, index, output));
@@ -276,6 +286,66 @@ export class CreativeImageGenerationWorker {
         failure.code,
       );
     }
+  }
+
+  /** AI-ECO-E2 — held before the call; null when nothing is paid (mock). */
+  private async reserveSpend(
+    generation: CreativeGenerationEntity,
+  ): Promise<string | null> {
+    if (this.provider.id === 'mock') return null;
+    const key = `image:${generation.id}:${generation.attempts}`;
+    const model = this.config.imageModel;
+    try {
+      await this.spend.reserve({
+        key,
+        context: {
+          feature: 'social.image_generation',
+          tenantId: generation.tenantId,
+          workspaceId: generation.workspaceId,
+          agencyClientId: generation.agencyClientId,
+          companyContextId: generation.companyContextId,
+          logicalId: generation.id,
+        },
+        provider: this.provider.id,
+        model,
+        estimateUsd: hasImagePrice(this.provider.id, model)
+          ? creativeImageReserveUsd(generation.quality, generation.outputCount)
+          : null,
+      });
+    } catch (error) {
+      if (!(error instanceof AiSpendDeniedError)) throw error;
+      this.logger.warn(
+        `generation=${generation.id} refused reason=${error.reason}`,
+      );
+      throw new CreativeImageGenerationException('unavailable', false);
+    }
+    return key;
+  }
+
+  /** Captured when usage prices it; released only when proven unbilled. */
+  private async settleSpend(
+    key: string | null,
+    usage: ImageGenerationUsage | null,
+    error?: unknown,
+  ): Promise<void> {
+    if (!key) return;
+    const priced = priceImageGeneration({
+      provider: this.provider.id,
+      model: usage?.model ?? this.config.imageModel,
+      metrics: usage?.metrics ?? null,
+      occurredAt: new Date(),
+    });
+    if (priced.status === 'known')
+      return this.spend.capture(key, priced.amount);
+    const unbilled =
+      !usage &&
+      error instanceof ImageGenerationProviderError &&
+      (error.code === 'rate_limited' ||
+        error.code === 'rejected' ||
+        (error.code === 'unavailable' && !error.retryable));
+    return unbilled
+      ? this.spend.release(key, error.code)
+      : this.spend.hold(key, priced.reason);
   }
 
   /**

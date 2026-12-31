@@ -1,6 +1,11 @@
 import { Logger } from '@nestjs/common';
+import { AiSpendDeniedError } from './ai-spend-gate.service';
 import { AiUsageRecorder, type AiSend } from './ai-usage-recorder.service';
-import { TEST_AI_SUBJECT, fakeAiUsage } from './testing/ai-usage.fake';
+import {
+  TEST_AI_SUBJECT,
+  fakeAiSpend,
+  fakeAiUsage,
+} from './testing/ai-usage.fake';
 
 const URL = 'https://api.openai.com/v1/chat/completions';
 const MODEL = 'gpt-5.6-terra';
@@ -163,7 +168,10 @@ describe('AiUsageRecorder', () => {
       .spyOn(Logger.prototype, 'error')
       .mockImplementation(() => undefined);
     const record = jest.fn().mockRejectedValue(new Error('down'));
-    const usage = new AiUsageRecorder({ record } as never);
+    const usage = new AiUsageRecorder(
+      { record } as never,
+      fakeAiSpend() as never,
+    );
     await expect(usage.track(context, MODEL, retrying(3))).resolves.toBe(
       'answer',
     );
@@ -226,5 +234,22 @@ describe('AiUsageRecorder', () => {
         metadata: { audioMeasuredLocally: true },
       },
     ]);
+  });
+
+  it('answers an HTTP caller with 429 and a reusable reason (AI-ECO-E2)', async () => {
+    const usage = fakeAiUsage();
+    usage.gate.reserve.mockRejectedValue(
+      new AiSpendDeniedError('tenant_budget_exhausted'),
+    );
+    const error = await usage
+      .track({ ...context, logicalId: 'run-1' }, MODEL, retrying(2))
+      .catch((caught: unknown) => caught as AiSpendDeniedError);
+    expect(error).toBeInstanceOf(AiSpendDeniedError);
+    expect((error as AiSpendDeniedError).getStatus()).toBe(429);
+    expect((error as AiSpendDeniedError).getResponse()).toMatchObject({
+      code: 'ai_spend_tenant_budget_exhausted',
+      message: expect.any(String) as string,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

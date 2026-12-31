@@ -1,3 +1,4 @@
+import { AiSpendDeniedError } from '../../ai-costs/ai-spend-gate.service';
 import {
   ConflictException,
   Injectable,
@@ -173,6 +174,7 @@ export class SocialCampaignRecommendationService {
       run.attempts =
         error instanceof SocialCampaignRecommendationError ? error.attempts : 1;
       await this.recommendations.save(run);
+      if (error instanceof AiSpendDeniedError) throw error;
       throw new ServiceUnavailableException(
         'Campaign recommendation generation is temporarily unavailable.',
       );

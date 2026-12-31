@@ -1,3 +1,4 @@
+import { AiSpendDeniedError } from '../ai-costs/ai-spend-gate.service';
 import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -178,6 +179,7 @@ function harness<P extends ImageGenerationProvider = FakeImageProvider>(
     new CreativeGenerationConfigService(),
     brandKit as unknown as SocialBrandKitContextPort,
     aiUsage,
+    aiUsage.gate as never,
   );
   (worker as unknown as { workerId: string }).workerId = 'me';
   const terminal = (kind: 'completed' | 'fail') =>
@@ -227,6 +229,43 @@ describe('CreativeImageGenerationWorker (CS3.2)', () => {
     delete process.env.CREATIVE_GENERATION_WORKER_ENABLED;
     delete process.env.CREATIVE_GENERATION_WORKER_CONCURRENCY;
     delete process.env.CREATIVE_GENERATION_TENANT_CONCURRENCY;
+  });
+
+  describe('spend gate (AI-ECO-E2)', () => {
+    it('a refused attempt never reaches the provider', async () => {
+      const h = harness();
+      h.aiUsage.gate.reserve.mockRejectedValue(
+        new AiSpendDeniedError('global_budget_exhausted'),
+      );
+      await h.worker.processPending();
+      expect(h.provider.calls).toHaveLength(0);
+      expect(failParams(h)).toMatchObject({
+        status: 'failed',
+        code: 'unavailable',
+        retryable: false,
+      });
+    });
+
+    it('holds a timeout and releases a refusal the provider did not bill', async () => {
+      const slow = harness();
+      slow.provider.next = () =>
+        Promise.reject(new ImageGenerationProviderError('timeout', true));
+      await slow.worker.processPending();
+      expect(slow.aiUsage.gate.hold).toHaveBeenCalledWith(
+        expect.stringContaining('image:'),
+        'usage_missing',
+      );
+      expect(slow.aiUsage.gate.release).not.toHaveBeenCalled();
+
+      const limited = harness();
+      limited.provider.next = () =>
+        Promise.reject(new ImageGenerationProviderError('rate_limited', true));
+      await limited.worker.processPending();
+      expect(limited.aiUsage.gate.release).toHaveBeenCalledWith(
+        expect.stringContaining('image:'),
+        'rate_limited',
+      );
+    });
   });
 
   describe('claiming', () => {

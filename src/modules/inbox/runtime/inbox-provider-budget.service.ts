@@ -238,17 +238,21 @@ export class InboxProviderBudgetService {
       refused?: boolean;
       usage?: InboxProviderUsage;
       model: string;
+      /** Refused before leaving: nothing to hold against the budget. */
+      unsent?: boolean;
     },
   ): Promise<void> {
-    const estimatedCostUsd = input.usage
-      ? estimateProviderCost(
-          reservation.operation,
-          input.model,
-          input.usage,
-          reservation.reservedCostUsd,
-          this.config,
-        )
-      : reservation.reservedCostUsd;
+    const estimatedCostUsd = input.unsent
+      ? 0
+      : input.usage
+        ? estimateProviderCost(
+            reservation.operation,
+            input.model,
+            input.usage,
+            reservation.reservedCostUsd,
+            this.config,
+          )
+        : reservation.reservedCostUsd;
     await this.dataSource.query(
       `UPDATE inbox_provider_usage_ledger SET
          status = $2, estimated_cost_usd = $3, attempts = $4,

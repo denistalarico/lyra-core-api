@@ -1,3 +1,4 @@
+import { AiSpendDeniedError } from '../ai-costs/ai-spend-gate.service';
 import type { AiUsageSubject } from '../ai-costs/ai-usage-recorder.service';
 import { randomUUID } from 'node:crypto';
 import {
@@ -242,7 +243,9 @@ export class OrionService {
       const code =
         error instanceof OrionProviderError
           ? error.code
-          : 'orion_internal_error';
+          : error instanceof AiSpendDeniedError
+            ? error.message
+            : 'orion_internal_error';
       await this.budget.fail(reservation, {
         errorCode: code,
         usage,
@@ -252,6 +255,8 @@ export class OrionService {
         toolCalls: records,
         unmeteredRound,
       });
+      if (error instanceof AiSpendDeniedError)
+        return this.fallback(text, access, 'monthly_budget');
       if (error instanceof OrionProviderError)
         throw new ServiceUnavailableException({
           code: error.code,

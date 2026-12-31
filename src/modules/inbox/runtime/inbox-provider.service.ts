@@ -1,3 +1,4 @@
+import { AiSpendDeniedError } from '../../ai-costs/ai-spend-gate.service';
 import type {
   AiMeasure,
   AiSend,
@@ -681,6 +682,23 @@ export class InboxProviderService
       });
       return result;
     } catch (error) {
+      if (error instanceof AiSpendDeniedError) {
+        await this.budget.fail(reservation, {
+          errorCode: error.message,
+          attempts: error.attemptsSent,
+          latencyMs: Date.now() - started,
+          unsent: error.attemptsSent === 0,
+          model,
+        });
+        // Not retryable: the conversation goes to a person, as with any
+        // exhausted budget. Only an outage of the control is worth retrying.
+        const outage = error.reason === 'control_unavailable';
+        throw new InboxProviderError(
+          outage ? 'ai_spend_control_unavailable' : 'provider_budget_exhausted',
+          outage,
+          error.attemptsSent,
+        );
+      }
       const providerError =
         error instanceof InboxProviderError
           ? error

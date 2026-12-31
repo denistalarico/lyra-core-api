@@ -343,6 +343,7 @@ import { AddOrionAssistantConversations1807800000000 } from './migrations/180780
 import { AddOrionAnalyses1807900000000 } from './migrations/1807900000000-add-orion-analyses';
 import { AddOrionWorkActions1808000000000 } from './migrations/1808000000000-add-orion-work-actions';
 import { AllowAgentBindingPerChannel1808100000000 } from './migrations/1808100000000-allow-agent-binding-per-channel';
+import { CreateAiSpendReservations1808200000000 } from './migrations/1808200000000-create-ai-spend-reservations';
 import { CreateSocialTrendSnapshots1803600000000 } from './migrations/1803600000000-create-social-trend-snapshots';
 import { AddSocialApprovalCardCustomization1803300000000 } from './migrations/1803300000000-add-social-approval-card-customization';
 import { CreateSocialAnalyticsDashboards1794600000000 } from './migrations/1794600000000-create-social-analytics-dashboards';
@@ -716,5 +717,6 @@ export const AgencyDataSource = new DataSource({
     AddOrionAnalyses1807900000000,
     AddOrionWorkActions1808000000000,
     AllowAgentBindingPerChannel1808100000000,
+    CreateAiSpendReservations1808200000000,
   ],
 });

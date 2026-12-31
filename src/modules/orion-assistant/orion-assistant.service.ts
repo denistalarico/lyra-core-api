@@ -1,3 +1,4 @@
+import { AiSpendDeniedError } from '../ai-costs/ai-spend-gate.service';
 import { orionUsageSubject } from '../orion/orion.service';
 import {
   ConflictException,
@@ -416,7 +417,11 @@ export class OrionAssistantService {
         latencyMs: Date.now() - started,
         toolCalls: [],
       });
-      if (error instanceof OrionProviderError) return null;
+      if (
+        error instanceof OrionProviderError ||
+        error instanceof AiSpendDeniedError
+      )
+        return null;
       throw error;
     }
   }

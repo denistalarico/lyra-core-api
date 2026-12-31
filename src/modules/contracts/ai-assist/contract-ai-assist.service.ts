@@ -1,3 +1,4 @@
+import { AiSpendDeniedError } from '../../ai-costs/ai-spend-gate.service';
 import { BadRequestException, HttpException, Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
@@ -129,6 +130,7 @@ export class ContractAiAssistService {
     let response: ContractAiAssistProviderResult | undefined;
     let result: ContractAiAssistResult | null = null;
     let error: ContractAiAssistProviderError | null = null;
+    let denied: AiSpendDeniedError | null = null;
     try {
       // Internal UUID also scopes the provider's idempotency key across tenants.
       response = await this.provider.generate(dto, run.id, {
@@ -162,6 +164,7 @@ export class ContractAiAssistService {
         },
       };
     } catch (caught) {
+      if (caught instanceof AiSpendDeniedError) denied = caught;
       error =
         caught instanceof ContractAiAssistProviderError
           ? caught
@@ -197,6 +200,7 @@ export class ContractAiAssistService {
       if (closed.affected !== 1)
         throw new Error('contract_ai_run_closure_failed');
     });
+    if (denied) throw denied;
     if (error) fail(502, 'contract_ai_provider_failed');
     return result!;
   }

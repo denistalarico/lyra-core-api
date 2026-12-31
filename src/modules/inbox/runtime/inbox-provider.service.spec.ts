@@ -1,3 +1,4 @@
+import { AiSpendDeniedError } from '../../ai-costs/ai-spend-gate.service';
 import { InboxProviderService } from './inbox-provider.service';
 import {
   TEST_AI_SUBJECT,
@@ -918,6 +919,52 @@ describe('InboxProviderService', () => {
       code: 'provider_budget_exhausted',
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it('turns a spend refusal into an exhausted budget, holding nothing (AI-ECO-E2)', async () => {
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    const usage = fakeAiUsage();
+    usage.gate.reserve.mockRejectedValue(
+      new AiSpendDeniedError('tenant_budget_exhausted'),
+    );
+    const provider = new InboxProviderService(
+      {
+        ...config,
+        transcriptionMode: 'live',
+        transcriptionModel: 'gpt-transcribe',
+        endpoint: 'https://api.openai.com/v1',
+        apiKey: 'test',
+        timeoutMs: 1000,
+        maxAttempts: 2,
+      } as never,
+      budget as never,
+      usage,
+    );
+    await expect(
+      provider.transcribe({
+        usage: TEST_AI_SUBJECT,
+        tenantId: 't',
+        workspaceId: 'w',
+        assetId: 'a',
+        mimeType: 'audio/ogg',
+        byteSize: 4,
+        checksum: 'sum',
+        bytes: Buffer.from('OggS'),
+        correlationId: 'c',
+        idempotencyKey: 'i',
+      }),
+    ).rejects.toMatchObject({
+      code: 'provider_budget_exhausted',
+      retryable: false,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(usage.entries).toEqual([]);
+    expect(budget.fail).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        errorCode: 'ai_spend_tenant_budget_exhausted',
+        unsent: true,
+      }),
+    );
   });
 });
 

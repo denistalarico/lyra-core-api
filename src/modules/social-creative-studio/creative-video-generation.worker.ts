@@ -1,4 +1,9 @@
 import {
+  AiSpendDeniedError,
+  AiSpendGate,
+} from '../ai-costs/ai-spend-gate.service';
+import { VIDEO_COST_SOURCE } from './creative-cost.materializer';
+import {
   BadRequestException,
   Injectable,
   Logger,
@@ -106,6 +111,7 @@ export class CreativeVideoGenerationWorker {
     private readonly generationConfig: CreativeGenerationConfigService,
     private readonly config: CreativeVideoGenerationConfigService,
     private readonly brandKit: SocialBrandKitContextPort,
+    private readonly spend: AiSpendGate,
   ) {}
 
   @Interval(5_000)
@@ -261,12 +267,14 @@ export class CreativeVideoGenerationWorker {
       true,
     );
     const dispatchKey = `lyra-video-${operation.id}-${operation.submitAttempts + 1}`;
+    await this.reserveSpend(generation, operation, provider, dispatchKey);
     const stamped = await this.stampSubmitting(
       operation,
       provider,
       dispatchKey,
     );
     if (stamped === 'no_slot') {
+      await this.spend.release(dispatchKey, 'not_dispatched');
       await this.release(generation, SLOT_WAIT_SECONDS, 'keep');
       return 'waiting_provider_slot';
     }
@@ -294,6 +302,7 @@ export class CreativeVideoGenerationWorker {
         return 'submit_unknown';
       }
       await this.revertToPending(operation);
+      await this.spend.release(dispatchKey, 'not_dispatched');
       throw new StepFailure(
         failure.code,
         failure.retryable,
@@ -330,6 +339,7 @@ export class CreativeVideoGenerationWorker {
     }
     if (recovery.state === 'absent') {
       await this.revertToPending(operation);
+      await this.spend.release(operation.dispatchKey as string, 'absent');
       await this.release(generation, 0, 'keep');
       return 'recovered_absent';
     }
@@ -338,6 +348,42 @@ export class CreativeVideoGenerationWorker {
       throw new StepFailure('timeout', false);
     await this.release(generation, this.backoff(generation, null), 'increment');
     return 'recover_unknown';
+  }
+
+  /**
+   * AI-ECO-E2 — neither provider prices a job before running it (Vidu bills
+   * credits it reports, HeyGen the duration it produces), so there is no safe
+   * ceiling: `enforce` refuses video until one exists.
+   */
+  private async reserveSpend(
+    generation: CreativeVideoGenerationEntity,
+    operation: CreativeVideoOperationEntity,
+    provider: VideoGenerationProvider,
+    key: string,
+  ): Promise<void> {
+    try {
+      await this.spend.reserve({
+        key,
+        context: {
+          feature: 'social.video_generation',
+          tenantId: generation.tenantId,
+          workspaceId: generation.workspaceId,
+          agencyClientId: generation.agencyClientId,
+          companyContextId: generation.companyContextId,
+          logicalId: generation.id,
+        },
+        provider: provider.id,
+        model: null,
+        estimateUsd: null,
+        ledgerSource: { type: VIDEO_COST_SOURCE, id: operation.id },
+      });
+    } catch (error) {
+      if (!(error instanceof AiSpendDeniedError)) throw error;
+      this.logger.warn(
+        `video generation=${generation.id} refused reason=${error.reason}`,
+      );
+      throw new StepFailure('unavailable', false);
+    }
   }
 
   /** Writes the job id the moment the provider answered (op guard, not lease). */

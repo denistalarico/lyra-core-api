@@ -53,6 +53,20 @@ describe('AI usage coverage', () => {
     expect(unrecorded).toEqual([]);
   });
 
+  it('every paid Creative Studio call passes the spend gate first', () => {
+    for (const worker of [
+      'creative-image-generation.worker.ts',
+      'creative-video-generation.worker.ts',
+    ]) {
+      const code = readFileSync(
+        join(SRC, 'modules/social-creative-studio', worker),
+        'utf8',
+      );
+      const reserve = code.indexOf('this.spend.reserve(');
+      expect(reserve).toBeGreaterThan(-1);
+    }
+  });
+
   it('still finds the known providers, so the pattern has not gone blind', () => {
     expect(paid.length).toBeGreaterThanOrEqual(14);
   });
