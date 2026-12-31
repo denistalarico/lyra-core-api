@@ -1187,14 +1187,9 @@ export class WebchatService {
     return Math.max(parsed, 0);
   }
 
-  private optionalString(value?: string) {
-    if (value === undefined) {
-      return null;
-    }
-
-    const trimmed = value.trim();
-
-    return trimmed.length > 0 ? trimmed : null;
+  /** The widget sends `null` for a page without referrer or UTM. */
+  private optionalString(value?: string | null) {
+    return value?.trim() || null;
   }
 
   private nullableString(value?: string | null) {
