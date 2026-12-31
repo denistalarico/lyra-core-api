@@ -1,4 +1,8 @@
-import { evaluateBusinessHours } from './leadflow-automation-context-loader.service';
+import { LeadFlowAutomationContextSignal } from '../types/leadflow-automation-context.types';
+import {
+  evaluateBusinessHours,
+  LeadFlowAutomationContextLoaderService,
+} from './leadflow-automation-context-loader.service';
 
 describe('evaluateBusinessHours', () => {
   const config = {
@@ -68,5 +72,53 @@ describe('evaluateBusinessHours', () => {
       new Date('2026-07-20T23:00:00Z'),
     );
     expect(result).toBe(false);
+  });
+});
+
+describe('handoff signal for an opportunity without a conversation', () => {
+  const load = (
+    inboxConversationId: string | null,
+    ownershipState?: string,
+  ) => {
+    const conversations = {
+      findOne: jest.fn().mockResolvedValue({ id: 'c1', ownershipState }),
+    };
+    const opportunities = {
+      findOne: jest.fn().mockResolvedValue({ id: 'o1', inboxConversationId }),
+    };
+    const loader = new LeadFlowAutomationContextLoaderService(
+      conversations as never,
+      {} as never,
+      {} as never,
+      opportunities as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    return loader.load({
+      tenantId: 't',
+      workspaceId: 'w',
+      subjects: { crm_opportunity: 'o1' },
+      signals: new Set([LeadFlowAutomationContextSignal.HandoffActive]),
+      triggerMessageId: null,
+      automationIds: [],
+      now: new Date(),
+    });
+  };
+
+  it('reads "no handoff" for a form or ad lead', async () => {
+    const loaded = await load(null);
+    expect(loaded.shared[LeadFlowAutomationContextSignal.HandoffActive]).toBe(
+      false,
+    );
+    expect(loaded.gaps).toEqual([]);
+  });
+
+  it('follows the conversation the card does have', async () => {
+    const loaded = await load('c1', 'human_active');
+    expect(loaded.shared[LeadFlowAutomationContextSignal.HandoffActive]).toBe(
+      true,
+    );
   });
 });

@@ -252,6 +252,32 @@ export class LeadFlowAutomationContextLoaderService {
       }
     }
 
+    // --- an opportunity with no conversation --------------------------------
+    // A form or ad lead is born outside the Inbox: there is no thread for a
+    // human to be holding. That is a fact read from the card, not a gap — left
+    // as one, `stopIfHandoff` skipped tagging and colour for every such lead.
+    if (
+      want(LeadFlowAutomationContextSignal.HandoffActive) &&
+      !conversationId &&
+      opportunityId
+    ) {
+      const subjectId = opportunityId;
+      await source('crm_opportunity_conversation', async () => {
+        queryCount += 1;
+        const opportunity = await this.opportunities.findOne({
+          where: { id: subjectId, ...scope },
+          select: { id: true, inboxConversationId: true },
+        });
+        if (!opportunity) return;
+        if (opportunity.inboxConversationId) {
+          conversationId = opportunity.inboxConversationId;
+          derivedSubjects.inbox_conversation = conversationId;
+        } else {
+          shared[LeadFlowAutomationContextSignal.HandoffActive] = false;
+        }
+      });
+    }
+
     // --- conversation: handoff -------------------------------------------
     if (want(LeadFlowAutomationContextSignal.HandoffActive) && conversationId) {
       const subjectId = conversationId;

@@ -142,14 +142,28 @@ run('InboxWebchatLeadService PostgreSQL', () => {
     expect(await contactOf(conversationId)).toBe(existingId);
   });
 
-  it('skips incomplete leads and stays idempotent', async () => {
+  it('creates a contact from a form with only an e-mail', async () => {
     const { conversationId, webchatConversationId } =
       await insertWebchatConversation();
 
-    await expect(
-      service.captureLead(scope, webchatConversationId, { name: 'Sem fone' }),
-    ).resolves.toEqual({ status: 'skipped', reason: 'lead_incomplete' });
-    expect(await contactOf(conversationId)).toBeNull();
+    await service.captureLead(scope, webchatConversationId, {
+      email: 'Ana@Example.com',
+    });
+
+    const methods = await AgencyDataSource.query<
+      Array<{ type: string; value: string; is_primary: boolean }>
+    >(
+      'SELECT type, value, is_primary FROM contact_methods WHERE contact_id = $1',
+      [await contactOf(conversationId)],
+    );
+    expect(methods).toEqual([
+      { type: 'email', value: 'ana@example.com', is_primary: true },
+    ]);
+  });
+
+  it('stays idempotent when the form is sent again', async () => {
+    const { conversationId, webchatConversationId } =
+      await insertWebchatConversation();
 
     const lead = { name: 'João', phone: '+55 21 97777-6666' };
     await service.captureLead(scope, webchatConversationId, lead);

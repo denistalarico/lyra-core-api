@@ -13,10 +13,25 @@ import { resolveRoutedCrmTarget } from '../runtime/inbox-crm-target-resolver';
 import { ensureLeadFlowContactMembership } from './inbox-leadflow-contact-membership';
 import { normalizeIdentity } from './inbox-governed-action.worker';
 
+export type WebchatLeadConsent = {
+  granted: boolean;
+  text?: string | null;
+  at: string;
+};
+
 export type WebchatLeadInput = {
   name?: string | null;
   phone?: string | null;
   email?: string | null;
+  consent?: WebchatLeadConsent | null;
+};
+
+type ContactLead = {
+  name: string;
+  /** Normalized phone; null when the form had none that can be dialled. */
+  identity: string | null;
+  email: string | null;
+  consent: WebchatLeadConsent | null;
 };
 
 export type WebchatLeadOutcome =
@@ -24,13 +39,13 @@ export type WebchatLeadOutcome =
   | { status: 'skipped'; reason: string };
 
 /**
- * Turns a Webchat lead form (name + phone) into a LeadFlow contact and a CRM
+ * Turns an answered Webchat lead form into a LeadFlow contact and a CRM
  * opportunity, in the Agency database.
  *
- * A visitor who leaves name and phone has shown real interest, so this does
+ * A visitor who answers the form has shown real interest, so this does
  * not wait for the AI attendant to qualify the conversation (the governed
  * `ensure_opportunity` path) and does not require the channel to have AI on.
- * Both paths converge: the contact is found by the same phone identity, and an
+ * Both paths converge: the contact is found by phone (or e-mail), and an
  * opportunity already linked to the conversation is reused, never duplicated.
  *
  * Idempotent: every call re-checks the conversation's contact and opportunity,
@@ -51,25 +66,31 @@ export class InboxWebchatLeadService {
     webchatConversationId: string,
     lead: WebchatLeadInput,
   ): Promise<WebchatLeadOutcome> {
-    const name = lead.name?.trim() || null;
-    const phone = lead.phone?.trim() || null;
-    if (!name || !phone) return { status: 'skipped', reason: 'lead_incomplete' };
-
-    let identity: string;
+    let identity: string | null = null;
     try {
-      identity = normalizeIdentity(phone);
+      if (lead.phone) identity = normalizeIdentity(lead.phone);
     } catch {
-      return { status: 'skipped', reason: 'phone_invalid' };
+      // An unusable phone still leaves the e-mail or the name.
     }
-
-    const linked = await this.ensureContact(scope, webchatConversationId, {
-      name,
+    const email = lead.email?.trim().toLowerCase() || null;
+    const contactLead: ContactLead = {
+      name: lead.name?.trim() || email || identity || 'Visitante do webchat',
       identity,
-      email: lead.email?.trim().toLowerCase() || null,
-    });
+      email,
+      consent: lead.consent ?? null,
+    };
+
+    const linked = await this.ensureContact(
+      scope,
+      webchatConversationId,
+      contactLead,
+    );
     if (linked.status === 'skipped') return linked;
 
-    const opportunityId = await this.ensureOpportunity(linked.conversation);
+    const opportunityId = await this.ensureOpportunity(
+      linked.conversation,
+      contactLead.consent,
+    );
     return {
       status: 'captured',
       contactId: linked.conversation.contactId!,
@@ -80,7 +101,7 @@ export class InboxWebchatLeadService {
   private async ensureContact(
     scope: { tenantId: string; workspaceId: string },
     webchatConversationId: string,
-    lead: { name: string; identity: string; email: string | null },
+    lead: ContactLead,
   ): Promise<
     | { status: 'linked'; conversation: InboxConversationEntity }
     | { status: 'skipped'; reason: string }
@@ -102,41 +123,56 @@ export class InboxWebchatLeadService {
       }
       if (conversation.contactId) return { status: 'linked', conversation };
 
-      const externalIdentityHash = createHash('sha256')
-        .update(lead.identity)
-        .digest('hex');
-      await manager.query(
-        `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
-        [
-          `${scope.tenantId}:${scope.workspaceId}:${conversation.channelId}:${externalIdentityHash}`,
-        ],
-      );
+      const matchKey = lead.identity ?? lead.email;
+      const externalIdentityHash = matchKey
+        ? createHash('sha256').update(matchKey).digest('hex')
+        : null;
+      if (externalIdentityHash) {
+        await manager.query(
+          `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+          [
+            `${scope.tenantId}:${scope.workspaceId}:${conversation.channelId}:${externalIdentityHash}`,
+          ],
+        );
+      }
       const identities = manager.getRepository(
         InboxChannelContactIdentityEntity,
       );
-      const known = await identities.findOneBy({
-        tenantId: scope.tenantId,
-        workspaceId: scope.workspaceId,
-        channelId: conversation.channelId,
-        externalIdentityHash,
-      });
+      // Only the phone is a channel identity; an e-mail is matched by method.
+      const phoneHash = lead.identity ? externalIdentityHash : null;
+      const known = phoneHash
+        ? await identities.findOneBy({
+            tenantId: scope.tenantId,
+            workspaceId: scope.workspaceId,
+            channelId: conversation.channelId,
+            externalIdentityHash: phoneHash,
+          })
+        : null;
 
       let contactId = known?.contactId ?? null;
       if (!contactId) {
-        const matches = await manager.query<
-          Array<{ id: string; status: string }>
-        >(
-          `SELECT DISTINCT contact.id, contact.status
+        const matches = matchKey
+          ? await manager.query<Array<{ id: string; status: string }>>(
+              `SELECT DISTINCT contact.id, contact.status
              FROM contacts contact
              JOIN contact_methods method
                ON method.contact_id = contact.id
               AND method.tenant_id = contact.tenant_id
               AND method.workspace_id = contact.workspace_id
             WHERE contact.tenant_id = $1 AND contact.workspace_id = $2
-              AND method.type IN ('phone', 'whatsapp')
-              AND regexp_replace(method.value, '\\D', '', 'g') = $3`,
-          [scope.tenantId, scope.workspaceId, lead.identity.slice(1)],
-        );
+              AND ${
+                lead.identity
+                  ? `method.type IN ('phone', 'whatsapp')
+              AND regexp_replace(method.value, '\\D', '', 'g') = $3`
+                  : `method.type = 'email' AND lower(method.value) = $3`
+              }`,
+              [
+                scope.tenantId,
+                scope.workspaceId,
+                lead.identity ? lead.identity.slice(1) : lead.email,
+              ],
+            )
+          : [];
         if (matches.length > 1) {
           return { status: 'skipped', reason: 'contact_ambiguous' };
         }
@@ -144,22 +180,23 @@ export class InboxWebchatLeadService {
           return { status: 'skipped', reason: 'contact_archived' };
         }
         contactId =
-          matches[0]?.id ??
-          (await this.createContact(manager, scope, lead)).id;
-        await identities.save({
-          tenantId: scope.tenantId,
-          workspaceId: scope.workspaceId,
-          channelId: conversation.channelId,
-          contactId,
-          externalIdentityHash,
-          identityType: 'phone',
-          provenance: {
-            source: matches[0]
-              ? 'existing_contact_method'
-              : 'webchat_lead_form',
-            webchatConversationId,
-          },
-        });
+          matches[0]?.id ?? (await this.createContact(manager, scope, lead)).id;
+        if (phoneHash) {
+          await identities.save({
+            tenantId: scope.tenantId,
+            workspaceId: scope.workspaceId,
+            channelId: conversation.channelId,
+            contactId,
+            externalIdentityHash: phoneHash,
+            identityType: 'phone',
+            provenance: {
+              source: matches[0]
+                ? 'existing_contact_method'
+                : 'webchat_lead_form',
+              webchatConversationId,
+            },
+          });
+        }
       }
 
       conversation.contactId = contactId;
@@ -177,7 +214,7 @@ export class InboxWebchatLeadService {
   private async createContact(
     manager: import('typeorm').EntityManager,
     scope: { tenantId: string; workspaceId: string },
-    lead: { name: string; identity: string; email: string | null },
+    lead: ContactLead,
   ): Promise<ContactEntity> {
     const contact = await manager.getRepository(ContactEntity).save({
       tenantId: scope.tenantId,
@@ -201,16 +238,18 @@ export class InboxWebchatLeadService {
       notes: null,
     });
     const methods = manager.getRepository(ContactMethodEntity);
-    await methods.save({
-      tenantId: scope.tenantId,
-      workspaceId: scope.workspaceId,
-      contactId: contact.id,
-      type: 'phone',
-      value: lead.identity,
-      label: 'LeadFlow Webchat',
-      isPrimary: true,
-      verifiedAt: null,
-    });
+    if (lead.identity) {
+      await methods.save({
+        tenantId: scope.tenantId,
+        workspaceId: scope.workspaceId,
+        contactId: contact.id,
+        type: 'phone',
+        value: lead.identity,
+        label: 'LeadFlow Webchat',
+        isPrimary: true,
+        verifiedAt: null,
+      });
+    }
     if (lead.email) {
       await methods.save({
         tenantId: scope.tenantId,
@@ -219,7 +258,7 @@ export class InboxWebchatLeadService {
         type: 'email',
         value: lead.email,
         label: 'LeadFlow Webchat',
-        isPrimary: false,
+        isPrimary: !lead.identity,
         verifiedAt: null,
       });
     }
@@ -233,6 +272,7 @@ export class InboxWebchatLeadService {
    */
   private async ensureOpportunity(
     conversation: InboxConversationEntity,
+    consent: WebchatLeadConsent | null,
   ): Promise<string | null> {
     if (!this.opportunityCommands) return null;
     const existing = await this.dataSource
@@ -272,15 +312,15 @@ export class InboxWebchatLeadService {
         tenantId: conversation.tenantId,
         workspaceId: conversation.workspaceId,
       });
-    const phone = await this.dataSource
+    const methods = await this.dataSource
       .getRepository(ContactMethodEntity)
-      .findOne({
+      .find({
         where: {
           tenantId: conversation.tenantId,
           workspaceId: conversation.workspaceId,
           contactId: conversation.contactId!,
-          isPrimary: true,
         },
+        order: { isPrimary: 'DESC' },
       });
     const clientId =
       typeof target.channel.metadata?.clientId === 'string'
@@ -299,11 +339,15 @@ export class InboxWebchatLeadService {
         stageId: target.initialStage.id,
         contactId: conversation.contactId,
         contactName: displayName,
-        contactEmail: null,
+        contactEmail:
+          methods.find((method) => method.type === 'email')?.value ?? null,
         contactPhone:
-          phone?.type === 'phone' || phone?.type === 'whatsapp'
-            ? phone.value
-            : null,
+          methods.find(
+            (method) => method.type === 'phone' || method.type === 'whatsapp',
+          )?.value ?? null,
+        description: consent
+          ? `Formulário do webchat. Autorizou contato por telefone, WhatsApp ou e-mail: ${consent.granted ? 'SIM' : 'NÃO'}.`
+          : null,
         inboxConversationId: conversation.id,
         title: `LeadFlow — ${displayName}`.slice(0, 180),
         status: 'open',
@@ -315,6 +359,7 @@ export class InboxWebchatLeadService {
           origin: 'leadflow_webchat_form',
           acquisitionChannel: 'webchat',
           channelId: conversation.channelId,
+          ...(consent ? { contactConsent: consent } : {}),
         },
         assignedUserId: null,
         currency: 'BRL',

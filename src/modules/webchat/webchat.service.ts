@@ -10,7 +10,10 @@ import { FindOptionsWhere, In, Not, Raw, Repository } from 'typeorm';
 import { FilesService } from '../../common/files/files.service';
 import { InboxService } from '../inbox/inbox.service';
 import { InboxSettingsService } from '../inbox/inbox-settings.service';
-import { InboxWebchatLeadService } from '../inbox/services/inbox-webchat-lead.service';
+import {
+  InboxWebchatLeadService,
+  WebchatLeadConsent,
+} from '../inbox/services/inbox-webchat-lead.service';
 import {
   assertDefaultAgentServesCompany,
   resolveInboxCompanyScope,
@@ -433,12 +436,12 @@ export class WebchatService {
     visitor.locale = this.nullableString(dto.locale);
     visitor.userAgent = userAgent ?? visitor.userAgent ?? null;
     visitor.lastSeenAt = now;
-    visitor.metadata = dto.metadata ?? visitor.metadata ?? {};
+    visitor.metadata = this.visitorMetadata(visitor.metadata, dto.metadata);
 
     const savedVisitor = await this.visitorsRepository.save(visitor);
 
     // The lead form can be answered mid-conversation; link what is open now.
-    if (savedVisitor.name && savedVisitor.phone) {
+    if (this.hasLeadForm(savedVisitor)) {
       const openConversations = await this.conversationsRepository.find({
         where: {
           widgetId: widget.id,
@@ -1047,7 +1050,37 @@ export class WebchatService {
   }
 
   /**
-   * A visitor who left name and phone becomes a LeadFlow contact and a CRM
+   * Merges, so a later call without the form keeps the recorded consent. The
+   * consent time is the server's: the widget only says what was ticked.
+   */
+  private visitorMetadata(
+    current: Record<string, unknown> | undefined,
+    incoming: Record<string, unknown> | undefined,
+  ): Record<string, unknown> {
+    const { contactConsent, ...rest } = incoming ?? {};
+    const next = { ...(current ?? {}), ...rest };
+    if (contactConsent && typeof contactConsent === 'object') {
+      const { granted, text } = contactConsent as Record<string, unknown>;
+      next.contactConsent = {
+        granted: granted === true,
+        text: typeof text === 'string' ? text.slice(0, 300) : null,
+        at: new Date().toISOString(),
+      };
+    }
+    return next;
+  }
+
+  private hasLeadForm(visitor: WebchatVisitorEntity) {
+    return Boolean(
+      visitor.name ||
+      visitor.phone ||
+      visitor.email ||
+      visitor.metadata?.contactConsent,
+    );
+  }
+
+  /**
+   * Every answered lead form becomes a LeadFlow contact and a CRM
    * opportunity in the Agency. Never fails the visitor's request: the chat must
    * keep working even when the CRM side refuses (ambiguous phone, no pipeline).
    */
@@ -1056,12 +1089,19 @@ export class WebchatService {
     conversationId: string,
     visitor: WebchatVisitorEntity | null,
   ) {
-    if (!visitor?.name || !visitor.phone) return;
+    if (!visitor || !this.hasLeadForm(visitor)) return;
     try {
       const outcome = await this.webchatLeads.captureLead(
         { tenantId: widget.tenantId, workspaceId: widget.workspaceId },
         conversationId,
-        { name: visitor.name, phone: visitor.phone, email: visitor.email },
+        {
+          name: visitor.name,
+          phone: visitor.phone,
+          email: visitor.email,
+          consent: visitor.metadata?.contactConsent as
+            | WebchatLeadConsent
+            | undefined,
+        },
       );
       if (outcome.status === 'skipped') {
         this.logger.debug({ event: 'webchat_lead_skipped', reason: outcome.reason });
