@@ -1,3 +1,8 @@
+import type {
+  AiSend,
+  AiUsageSubject,
+} from '../../ai-costs/ai-usage-recorder.service';
+import { AiUsageRecorder } from '../../ai-costs/ai-usage-recorder.service';
 import { Injectable } from '@nestjs/common';
 import {
   openAiGenerationControls,
@@ -24,6 +29,7 @@ export interface CopyGenerationFieldRequest {
 }
 
 export interface CopyGenerationInput {
+  usage: AiUsageSubject;
   idempotencyKey: string;
   /** Serialized editorial context — already trimmed and already safe to send. */
   context: string;
@@ -93,7 +99,10 @@ export interface CopyGenerationResult {
  */
 @Injectable()
 export class SocialCopyGenerationProvider {
-  constructor(private readonly config: SocialCopyGenerationConfigService) {}
+  constructor(
+    private readonly config: SocialCopyGenerationConfigService,
+    private readonly aiUsage: AiUsageRecorder,
+  ) {}
 
   async generate(input: CopyGenerationInput): Promise<CopyGenerationResult> {
     if (this.config.mode === 'disabled')
@@ -123,73 +132,81 @@ export class SocialCopyGenerationProvider {
       };
     }
 
-    const { response, attempts } = await this.request(
-      '/chat/completions',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: this.config.model,
-          ...generationControls(this.config.model),
-          messages: [
-            { role: 'system', content: systemPrompt(input) },
-            { role: 'user', content: userPrompt(input) },
-          ],
-          response_format: {
-            type: 'json_schema',
-            json_schema: copySchemaFor(input.fields),
+    return this.aiUsage.track(
+      { ...input.usage, feature: 'social.copy' },
+      this.config.model,
+      async (send) => {
+        const { response, attempts } = await this.request(
+          '/chat/completions',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: this.config.model,
+              ...generationControls(this.config.model),
+              messages: [
+                { role: 'system', content: systemPrompt(input) },
+                { role: 'user', content: userPrompt(input) },
+              ],
+              response_format: {
+                type: 'json_schema',
+                json_schema: copySchemaFor(input.fields),
+              },
+            }),
           },
-        }),
+          input.idempotencyKey,
+          send,
+        );
+
+        const body = (await response.json()) as Record<string, unknown>;
+        const choice = firstChoice(body);
+        const message = messageRecord(choice);
+        assertNotRefused(message, choice, attempts);
+
+        const raw = message?.content;
+        if (typeof raw !== 'string')
+          throw new SocialCopyGenerationError(
+            'generation_response_missing',
+            attempts,
+          );
+
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          throw new SocialCopyGenerationError(
+            'generation_schema_invalid',
+            attempts,
+          );
+        }
+
+        return {
+          proposals: normalizeProposals(
+            parsed,
+            input.fields.map((request) => request.field),
+          ),
+          provider: 'openai-compatible',
+          model: this.config.model,
+          promptVersion: SOCIAL_COPY_PROMPT_VERSION,
+          usage: providerUsage(body),
+          latencyMs: Date.now() - started,
+          attempts,
+        };
       },
-      input.idempotencyKey,
     );
-
-    const body = (await response.json()) as Record<string, unknown>;
-    const choice = firstChoice(body);
-    const message = messageRecord(choice);
-    assertNotRefused(message, choice, attempts);
-
-    const raw = message?.content;
-    if (typeof raw !== 'string')
-      throw new SocialCopyGenerationError(
-        'generation_response_missing',
-        attempts,
-      );
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new SocialCopyGenerationError(
-        'generation_schema_invalid',
-        attempts,
-      );
-    }
-
-    return {
-      proposals: normalizeProposals(
-        parsed,
-        input.fields.map((request) => request.field),
-      ),
-      provider: 'openai-compatible',
-      model: this.config.model,
-      promptVersion: SOCIAL_COPY_PROMPT_VERSION,
-      usage: providerUsage(body),
-      latencyMs: Date.now() - started,
-      attempts,
-    };
   }
 
   private async request(
     path: string,
     init: RequestInit,
     idempotencyKey: string,
+    send: AiSend,
   ): Promise<{ response: Response; attempts: number }> {
     let lastCode = 'generation_provider_unavailable';
 
     for (let attempt = 1; attempt <= this.config.maxAttempts; attempt += 1) {
       try {
-        const response = await fetch(`${this.config.endpoint}${path}`, {
+        const response = await send(`${this.config.endpoint}${path}`, {
           ...init,
           redirect: 'error',
           headers: {

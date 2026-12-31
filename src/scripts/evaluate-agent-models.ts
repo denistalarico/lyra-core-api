@@ -25,6 +25,7 @@ import { evalScenarios } from '../modules/inbox/eval/agent-eval-scenarios';
 import { estimateProviderCost } from '../modules/inbox/runtime/inbox-provider-budget.service';
 import { InboxProviderService } from '../modules/inbox/runtime/inbox-provider.service';
 import { InboxRuntimeConfigService } from '../modules/inbox/runtime/inbox-runtime-config.service';
+import { unrecordedAiUsage } from './unrecorded-ai-usage';
 
 const DEFAULT_MODELS = 'gpt-6.1-terra,gpt-6.2-sol,gpt-6.2-astra';
 /** Plan §7.2: 8k input tokens (70% cached) and 400 output per turn. */
@@ -110,7 +111,11 @@ async function main() {
         model,
         {
           config,
-          service: new InboxProviderService(config, ledger.asBudget()),
+          service: new InboxProviderService(
+            config,
+            ledger.asBudget(),
+            unrecordedAiUsage,
+          ),
         },
       ];
     }),

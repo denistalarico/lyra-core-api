@@ -6,6 +6,10 @@ import {
   SocialAnalyticsInsightService,
   type SocialAnalyticsInsightRequest,
 } from './social-analytics-insight.service';
+import {
+  TEST_AI_SUBJECT,
+  fakeAiUsage,
+} from '../../ai-costs/testing/ai-usage.fake';
 
 const scope: CompanyAwareScope = {
   tenantId: '10000000-0000-4000-8000-000000000001',
@@ -297,10 +301,12 @@ describe('SocialAnalyticsInsightProvider', () => {
       async () => {
         const provider = new SocialAnalyticsInsightProvider(
           new SocialAnalyticsInsightConfigService(),
+          fakeAiUsage(),
         );
 
         await expect(
           provider.generate({
+            usage: TEST_AI_SUBJECT,
             idempotencyKey: 'k',
             sectionTitle: 'Ads',
             channelLabel: 'Meta Ads',
@@ -318,10 +324,12 @@ describe('SocialAnalyticsInsightProvider', () => {
       async () => {
         const provider = new SocialAnalyticsInsightProvider(
           new SocialAnalyticsInsightConfigService(),
+          fakeAiUsage(),
         );
 
         await expect(
           provider.generate({
+            usage: TEST_AI_SUBJECT,
             idempotencyKey: 'k',
             sectionTitle: 'Ads',
             channelLabel: 'Meta Ads',
@@ -341,9 +349,11 @@ describe('SocialAnalyticsInsightProvider', () => {
       async () => {
         const provider = new SocialAnalyticsInsightProvider(
           new SocialAnalyticsInsightConfigService(),
+          fakeAiUsage(),
         );
 
         const result = await provider.generate({
+          usage: TEST_AI_SUBJECT,
           idempotencyKey: 'k',
           sectionTitle: 'Ads',
           channelLabel: 'Meta Ads',

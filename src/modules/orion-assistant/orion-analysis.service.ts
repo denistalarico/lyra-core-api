@@ -1,3 +1,4 @@
+import { orionUsageSubject } from '../orion/orion.service';
 import {
   ConflictException,
   ForbiddenException,
@@ -537,6 +538,7 @@ export class OrionAnalysisService {
     let attempts = 0;
     try {
       const completion = await this.provider.analyze({
+        usage: orionUsageSubject(reservation),
         system: PROMPT,
         user: JSON.stringify({
           assunto: analysis.topic,

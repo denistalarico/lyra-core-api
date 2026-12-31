@@ -1,4 +1,8 @@
 import { LeadFlowBriefingExtractionProvider } from './leadflow-briefing-extraction-provider';
+import {
+  TEST_AI_SUBJECT,
+  fakeAiUsage,
+} from '../../ai-costs/testing/ai-usage.fake';
 
 function config(overrides: Record<string, unknown> = {}) {
   return {
@@ -30,6 +34,7 @@ function chatCompletion(suggestions: unknown[]): Record<string, unknown> {
 
 describe('LeadFlowBriefingExtractionProvider', () => {
   const baseInput = {
+    usage: TEST_AI_SUBJECT,
     tenantId: 't',
     workspaceId: 'w',
     idempotencyKey: 'idem-1',
@@ -46,7 +51,10 @@ describe('LeadFlowBriefingExtractionProvider', () => {
   });
 
   it('throws without calling the network when the provider is disabled', async () => {
-    const provider = new LeadFlowBriefingExtractionProvider(config({ mode: 'disabled' }) as never);
+    const provider = new LeadFlowBriefingExtractionProvider(
+      config({ mode: 'disabled' }) as never,
+      fakeAiUsage(),
+    );
     const fetchSpy = jest.spyOn(global, 'fetch');
 
     await expect(provider.extract(baseInput)).rejects.toMatchObject({
@@ -56,7 +64,10 @@ describe('LeadFlowBriefingExtractionProvider', () => {
   });
 
   it('returns a deterministic result in mock mode without touching the network', async () => {
-    const provider = new LeadFlowBriefingExtractionProvider(config({ mode: 'mock' }) as never);
+    const provider = new LeadFlowBriefingExtractionProvider(
+      config({ mode: 'mock' }) as never,
+      fakeAiUsage(),
+    );
     const fetchSpy = jest.spyOn(global, 'fetch');
 
     const result = await provider.extract(baseInput);
@@ -67,19 +78,34 @@ describe('LeadFlowBriefingExtractionProvider', () => {
   });
 
   it('parses a successful live response into normalized suggestions', async () => {
-    jest.spyOn(global, 'fetch').mockResolvedValue(
-      jsonResponse(
-        chatCompletion([
-          { field_path: 'identity.publicName', value: 'Acme', confidence: 0.9, rationale: 'evidence' },
-        ]),
-      ),
-    );
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(
+        jsonResponse(
+          chatCompletion([
+            {
+              field_path: 'identity.publicName',
+              value: 'Acme',
+              confidence: 0.9,
+              rationale: 'evidence',
+            },
+          ]),
+        ),
+      );
 
-    const provider = new LeadFlowBriefingExtractionProvider(config() as never);
+    const provider = new LeadFlowBriefingExtractionProvider(
+      config() as never,
+      fakeAiUsage(),
+    );
     const result = await provider.extract(baseInput);
 
     expect(result.suggestions).toEqual([
-      { fieldPath: 'identity.publicName', value: 'Acme', confidence: 0.9, rationale: 'evidence' },
+      {
+        fieldPath: 'identity.publicName',
+        value: 'Acme',
+        confidence: 0.9,
+        rationale: 'evidence',
+      },
     ]);
     expect(result.attempts).toBe(1);
   });
@@ -89,7 +115,10 @@ describe('LeadFlowBriefingExtractionProvider', () => {
       .spyOn(global, 'fetch')
       .mockResolvedValue(jsonResponse({}, false, 500));
 
-    const provider = new LeadFlowBriefingExtractionProvider(config({ maxAttempts: 2 }) as never);
+    const provider = new LeadFlowBriefingExtractionProvider(
+      config({ maxAttempts: 2 }) as never,
+      fakeAiUsage(),
+    );
 
     await expect(provider.extract(baseInput)).rejects.toMatchObject({
       code: 'extraction_provider_unavailable',
@@ -102,7 +131,10 @@ describe('LeadFlowBriefingExtractionProvider', () => {
       .spyOn(global, 'fetch')
       .mockResolvedValue(jsonResponse({}, false, 400));
 
-    const provider = new LeadFlowBriefingExtractionProvider(config({ maxAttempts: 3 }) as never);
+    const provider = new LeadFlowBriefingExtractionProvider(
+      config({ maxAttempts: 3 }) as never,
+      fakeAiUsage(),
+    );
 
     await expect(provider.extract(baseInput)).rejects.toMatchObject({
       code: 'extraction_provider_request_rejected',
@@ -117,7 +149,10 @@ describe('LeadFlowBriefingExtractionProvider', () => {
       }),
     );
 
-    const provider = new LeadFlowBriefingExtractionProvider(config() as never);
+    const provider = new LeadFlowBriefingExtractionProvider(
+      config() as never,
+      fakeAiUsage(),
+    );
 
     await expect(provider.extract(baseInput)).rejects.toMatchObject({
       code: 'extraction_refused',
@@ -125,11 +160,16 @@ describe('LeadFlowBriefingExtractionProvider', () => {
   });
 
   it('throws on malformed JSON content instead of silently dropping suggestions', async () => {
-    jest.spyOn(global, 'fetch').mockResolvedValue(
-      jsonResponse({ choices: [{ message: { content: 'not json' } }] }),
-    );
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(
+        jsonResponse({ choices: [{ message: { content: 'not json' } }] }),
+      );
 
-    const provider = new LeadFlowBriefingExtractionProvider(config() as never);
+    const provider = new LeadFlowBriefingExtractionProvider(
+      config() as never,
+      fakeAiUsage(),
+    );
 
     await expect(provider.extract(baseInput)).rejects.toMatchObject({
       code: 'extraction_schema_invalid',
@@ -141,7 +181,10 @@ describe('LeadFlowBriefingExtractionProvider', () => {
       throw new DOMException('aborted', 'TimeoutError');
     });
 
-    const provider = new LeadFlowBriefingExtractionProvider(config({ maxAttempts: 1 }) as never);
+    const provider = new LeadFlowBriefingExtractionProvider(
+      config({ maxAttempts: 1 }) as never,
+      fakeAiUsage(),
+    );
 
     await expect(provider.extract(baseInput)).rejects.toMatchObject({
       code: 'extraction_provider_timeout',

@@ -4,6 +4,10 @@ import {
   SocialPlanGenerationProvider,
   type PlanGenerationInput,
 } from './social-plan-generation-provider';
+import {
+  TEST_AI_SUBJECT,
+  fakeAiUsage,
+} from '../../ai-costs/testing/ai-usage.fake';
 
 function config(
   overrides: Partial<SocialCopyGenerationConfigService> = {},
@@ -29,6 +33,7 @@ function input(
   overrides: Partial<PlanGenerationInput> = {},
 ): PlanGenerationInput {
   return {
+    usage: TEST_AI_SUBJECT,
     idempotencyKey: 'plan:1',
     context: 'Planejamento: Setembro',
     instruction: null,
@@ -68,6 +73,7 @@ describe('SocialPlanGenerationProvider', () => {
   it('refuses to call the provider when generation is disabled', async () => {
     const provider = new SocialPlanGenerationProvider(
       config({ mode: 'disabled' }),
+      fakeAiUsage(),
     );
 
     await expect(provider.generate(input())).rejects.toMatchObject({
@@ -79,7 +85,10 @@ describe('SocialPlanGenerationProvider', () => {
     const fetchMock = jest.fn();
     global.fetch = fetchMock as unknown as typeof fetch;
 
-    const provider = new SocialPlanGenerationProvider(config({ mode: 'mock' }));
+    const provider = new SocialPlanGenerationProvider(
+      config({ mode: 'mock' }),
+      fakeAiUsage(),
+    );
     const result = await provider.generate(input({ itemCount: 3 }));
 
     expect(fetchMock).not.toHaveBeenCalled();
@@ -111,7 +120,7 @@ describe('SocialPlanGenerationProvider', () => {
       { prompt_tokens: 1_200, completion_tokens: 300 },
     ) as unknown as typeof fetch;
 
-    const provider = new SocialPlanGenerationProvider(config());
+    const provider = new SocialPlanGenerationProvider(config(), fakeAiUsage());
     const result = await provider.generate(input({ itemCount: 1 }));
 
     expect(result.items).toEqual([
@@ -156,7 +165,7 @@ describe('SocialPlanGenerationProvider', () => {
       ],
     }) as unknown as typeof fetch;
 
-    const provider = new SocialPlanGenerationProvider(config());
+    const provider = new SocialPlanGenerationProvider(config(), fakeAiUsage());
     const [item] = (await provider.generate(input({ itemCount: 1 }))).items;
 
     // An unknown channel is filtered out; the known one survives.
@@ -214,7 +223,7 @@ describe('SocialPlanGenerationProvider', () => {
       ],
     }) as unknown as typeof fetch;
 
-    const provider = new SocialPlanGenerationProvider(config());
+    const provider = new SocialPlanGenerationProvider(config(), fakeAiUsage());
     const result = await provider.generate(input({ itemCount: 3 }));
 
     expect(result.items).toHaveLength(1);
@@ -238,7 +247,7 @@ describe('SocialPlanGenerationProvider', () => {
       })),
     }) as unknown as typeof fetch;
 
-    const provider = new SocialPlanGenerationProvider(config());
+    const provider = new SocialPlanGenerationProvider(config(), fakeAiUsage());
     const result = await provider.generate(input({ itemCount: 2 }));
 
     expect(result.items).toHaveLength(2);
@@ -247,7 +256,7 @@ describe('SocialPlanGenerationProvider', () => {
   it('fails when the model returned nothing usable', async () => {
     global.fetch = respondWith({ items: [] }) as unknown as typeof fetch;
 
-    const provider = new SocialPlanGenerationProvider(config());
+    const provider = new SocialPlanGenerationProvider(config(), fakeAiUsage());
 
     await expect(provider.generate(input())).rejects.toBeInstanceOf(
       SocialCopyGenerationError,
@@ -263,7 +272,7 @@ describe('SocialPlanGenerationProvider', () => {
       }),
     }) as unknown as typeof fetch;
 
-    const provider = new SocialPlanGenerationProvider(config());
+    const provider = new SocialPlanGenerationProvider(config(), fakeAiUsage());
 
     await expect(provider.generate(input())).rejects.toMatchObject({
       code: 'generation_refused',
@@ -276,7 +285,7 @@ describe('SocialPlanGenerationProvider', () => {
       .mockResolvedValue({ ok: false, status: 400, json: async () => ({}) });
     global.fetch = fetchMock as unknown as typeof fetch;
 
-    const provider = new SocialPlanGenerationProvider(config());
+    const provider = new SocialPlanGenerationProvider(config(), fakeAiUsage());
 
     await expect(provider.generate(input())).rejects.toMatchObject({
       code: 'generation_provider_request_rejected',
@@ -292,6 +301,7 @@ describe('SocialPlanGenerationProvider', () => {
 
     const provider = new SocialPlanGenerationProvider(
       config({ maxAttempts: 2 }),
+      fakeAiUsage(),
     );
 
     await expect(provider.generate(input())).rejects.toMatchObject({
@@ -320,7 +330,7 @@ describe('SocialPlanGenerationProvider', () => {
     });
     global.fetch = fetchMock as unknown as typeof fetch;
 
-    await new SocialPlanGenerationProvider(config()).generate(
+    await new SocialPlanGenerationProvider(config(), fakeAiUsage()).generate(
       input({ itemCount: 1 }),
     );
 
@@ -348,7 +358,7 @@ describe('SocialPlanGenerationProvider', () => {
     });
     global.fetch = fetchMock as unknown as typeof fetch;
 
-    await new SocialPlanGenerationProvider(config()).generate(
+    await new SocialPlanGenerationProvider(config(), fakeAiUsage()).generate(
       input({ itemCount: 1 }),
     );
 
@@ -395,7 +405,7 @@ describe('SocialPlanGenerationProvider', () => {
     });
     global.fetch = fetchMock as unknown as typeof fetch;
 
-    await new SocialPlanGenerationProvider(config()).generate(
+    await new SocialPlanGenerationProvider(config(), fakeAiUsage()).generate(
       input({ itemCount: 1, instruction: 'foco em vídeos curtos' }),
     );
 

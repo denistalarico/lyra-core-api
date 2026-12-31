@@ -1,3 +1,8 @@
+import type {
+  AiSend,
+  AiUsageSubject,
+} from '../../ai-costs/ai-usage-recorder.service';
+import { AiUsageRecorder } from '../../ai-costs/ai-usage-recorder.service';
 import {
   CONTRACT_DEFAULT_KEYS,
   CONTRACT_DEFAULTS_CATALOG,
@@ -29,11 +34,15 @@ const NOTE_KINDS = ['missing_variable', 'ambiguous', 'legal_attention'];
 
 @Injectable()
 export class ContractAiAssistProvider {
-  constructor(private readonly config: ContractAiAssistConfigService) {}
+  constructor(
+    private readonly config: ContractAiAssistConfigService,
+    private readonly aiUsage: AiUsageRecorder,
+  ) {}
 
   async generate(
     input: ContractAiAssistDto,
     requestKey: string,
+    usage: AiUsageSubject,
   ): Promise<ContractAiAssistProviderResult> {
     if (this.config.mode === 'disabled')
       throw new ContractAiAssistProviderError('disabled');
@@ -67,12 +76,24 @@ export class ContractAiAssistProvider {
         paid: false,
       };
 
+    return this.aiUsage.track(
+      { ...usage, feature: 'agency.contract_assist' },
+      this.config.model,
+      (send) => this.call(input, requestKey, send),
+    );
+  }
+
+  private async call(
+    input: ContractAiAssistDto,
+    requestKey: string,
+    send: AiSend,
+  ): Promise<ContractAiAssistProviderResult> {
     const signal = AbortSignal.timeout(this.config.timeoutMs);
     let failureReason = 'unavailable';
     for (let attempt = 1; attempt <= 2; attempt++) {
       let response: Response;
       try {
-        response = await fetch(`${this.config.endpoint}/chat/completions`, {
+        response = await send(`${this.config.endpoint}/chat/completions`, {
           method: 'POST',
           redirect: 'error',
           signal,

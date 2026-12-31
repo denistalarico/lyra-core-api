@@ -55,6 +55,7 @@ import {
   CreativeGenerationOutputEntity,
   CreativeGenerationReferenceEntity,
 } from './entities';
+import { fakeAiUsage } from '../ai-costs/testing/ai-usage.fake';
 
 /** AI-ECO-E0 access and limits have their own specs (`creative-image-access*`). */
 jest.mock('./creative-image-access', () => ({
@@ -153,6 +154,7 @@ run('CS3.6.2 regeneration & variations (real PostgreSQL)', () => {
       mediaUpload,
       config,
       {} as never,
+      fakeAiUsage(),
     );
   const cleanup = () =>
     new CreativeGenerationCleanupWorker(db, mediaUpload, config);

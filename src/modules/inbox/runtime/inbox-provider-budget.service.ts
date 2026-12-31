@@ -1,3 +1,7 @@
+import {
+  openAiAudioRate,
+  openAiTokenRates,
+} from '../../ai-costs/ai-price-catalog';
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -297,25 +301,6 @@ export function assertBudgetAvailable(
     throw new InboxProviderError('provider_budget_exhausted', false);
 }
 
-/** Published USD per million tokens, used only when no env rate is set. */
-const KNOWN_DECISION_PRICES: Record<
-  string,
-  { input: number; cached: number; output: number }
-> = {
-  'gpt-5.6-terra': { input: 2, cached: 0.2, output: 12 },
-  'gpt-5.6-luna': { input: 0.2, cached: 0.02, output: 1.2 },
-  'gpt-6.2-astra': { input: 8, cached: 0.4, output: 40 },
-  'gpt-6.2-sol': { input: 2, cached: 0.1, output: 10 },
-  'gpt-6.1-sol': { input: 2, cached: 0.1, output: 10 },
-  'gpt-6.1-terra': { input: 1, cached: 0.05, output: 5 },
-  'gpt-6-luna': { input: 0.1, cached: 0.01, output: 0.5 },
-};
-
-const KNOWN_TRANSCRIPTION_USD_PER_MINUTE: Record<string, number> = {
-  'gpt-4o-mini-transcribe': 0.003,
-  'gpt-transcribe': 0.0045,
-};
-
 export function estimateProviderCost(
   operation: InboxProviderOperation,
   model: string,
@@ -331,14 +316,13 @@ export function estimateProviderCost(
 ): number {
   if (operation === 'transcription') {
     const perMinute =
-      config.transcriptionUsdPerMinute ??
-      KNOWN_TRANSCRIPTION_USD_PER_MINUTE[model] ??
-      null;
+      config.transcriptionUsdPerMinute ?? openAiAudioRate(model);
     if (perMinute !== null && usage.audioSeconds !== undefined)
       return roundUsd((usage.audioSeconds / 60) * perMinute);
     return fallbackUsd;
   }
-  const known = KNOWN_DECISION_PRICES[model] ?? null;
+  // Published prices (AI price catalog), used only when no env rate is set.
+  const known = openAiTokenRates(model);
   const inputRate = config.decisionInputUsdPerMillion ?? known?.input;
   const cachedRate =
     config.decisionCachedInputUsdPerMillion ?? known?.cached ?? inputRate;

@@ -67,7 +67,11 @@ function setup(mode: 'disabled' | 'mock' | 'live' = 'live') {
         Promise<unknown>,
         [{ scope: OrionTurnScope; idempotencyKey: string }]
       >()
-      .mockResolvedValue({ id: 'turn-1', reservedCostUsd: 0.08 }),
+      .mockResolvedValue({
+        id: 'turn-1',
+        reservedCostUsd: 0.08,
+        scope: { tenantId: 'tenant', workspaceId: 'workspace' },
+      }),
     succeed: jest.fn().mockResolvedValue(0.01),
     fail: jest.fn().mockResolvedValue(undefined),
     monthlyBudgetAvailable: jest.fn().mockResolvedValue(true),
@@ -182,7 +186,7 @@ describe('OrionService.runTurn', () => {
       dado_nao_confiavel: { agents: [{ name: 'Ana' }] },
     });
     expect(budget.succeed).toHaveBeenCalledWith(
-      { id: 'turn-1', reservedCostUsd: 0.08 },
+      expect.objectContaining({ id: 'turn-1', reservedCostUsd: 0.08 }),
       expect.objectContaining({
         usage: { inputTokens: 250, cachedInputTokens: 80, outputTokens: 30 },
         rounds: 2,
@@ -359,7 +363,7 @@ describe('OrionService.runTurn', () => {
       response: { code: 'orion_provider_timeout' },
     });
     expect(budget.fail).toHaveBeenCalledWith(
-      { id: 'turn-1', reservedCostUsd: 0.08 },
+      expect.objectContaining({ id: 'turn-1', reservedCostUsd: 0.08 }),
       expect.objectContaining({
         errorCode: 'orion_provider_timeout',
         attempts: 2,

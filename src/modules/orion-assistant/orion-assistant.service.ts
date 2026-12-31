@@ -1,3 +1,4 @@
+import { orionUsageSubject } from '../orion/orion.service';
 import {
   ConflictException,
   Injectable,
@@ -372,6 +373,7 @@ export class OrionAssistantService {
     let attempts = 0;
     try {
       const completion = await this.provider.classify({
+        usage: orionUsageSubject(reservation),
         // The date last, so the long part stays a cached prefix.
         system: `${ORION_CLASSIFIER_PROMPT}\n${today(this.config.timeZone)}`,
         user: text,

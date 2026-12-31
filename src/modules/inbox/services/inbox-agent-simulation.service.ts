@@ -496,6 +496,17 @@ export class InboxAgentSimulationService {
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         result = await this.provider.decide({
+          usage: {
+            feature: options.flowTest
+              ? 'leadflow.flow_test'
+              : 'leadflow.agent_simulation',
+            tenantId: ctx.tenantId,
+            workspaceId,
+            agencyClientId: agent.agencyClientId ?? null,
+            companyContextId: agent.companyContextId ?? null,
+            logicalId: correlationId,
+            executorUserId: ctx.userId,
+          },
           tenantId: ctx.tenantId,
           workspaceId,
           correlationId,

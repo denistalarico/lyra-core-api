@@ -1,3 +1,4 @@
+import { LeadFlowClientSettingsEntity } from '../../leadflow-settings/entities/leadflow-client-settings.entity';
 import { Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -168,7 +169,27 @@ export class LeadFlowBriefingExtractionWorker {
       const { text, images } = await this.buildContent(version);
       const fields = getCompanyContextFieldCatalog();
 
+      const settings = await this.dataSource
+        .getRepository(LeadFlowClientSettingsEntity)
+        .findOne({
+          where: {
+            id: job.settingsId,
+            tenantId: job.tenantId,
+            workspaceId: job.workspaceId,
+          },
+          select: { id: true, agencyClientId: true, companyContextId: true },
+        });
+
       const result = await this.provider.extract({
+        usage: {
+          tenantId: job.tenantId,
+          workspaceId: job.workspaceId,
+          agencyClientId: settings?.agencyClientId ?? null,
+          companyContextId: settings?.companyContextId ?? null,
+          clientUnresolved: !settings,
+          logicalId: job.id,
+          executorUserId: job.createdById,
+        },
         tenantId: job.tenantId,
         workspaceId: job.workspaceId,
         idempotencyKey: job.idempotencyKey,

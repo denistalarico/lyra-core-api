@@ -1,20 +1,7 @@
+import { openAiTokenRates } from '../ai-costs/ai-price-catalog';
 import { Injectable, OnModuleInit } from '@nestjs/common';
 
 export type OrionProviderMode = 'disabled' | 'mock' | 'live';
-
-/** Published price per million tokens, used only when no env price is set. */
-const KNOWN_PRICES: Record<
-  string,
-  { input: number; cached: number; output: number }
-> = {
-  'gpt-5.6-terra': { input: 2, cached: 0.2, output: 12 },
-  'gpt-5.6-luna': { input: 0.2, cached: 0.02, output: 1.2 },
-  'gpt-6.2-astra': { input: 8, cached: 0.4, output: 40 },
-  'gpt-6.2-sol': { input: 2, cached: 0.1, output: 10 },
-  'gpt-6.1-sol': { input: 2, cached: 0.1, output: 10 },
-  'gpt-6.1-terra': { input: 1, cached: 0.05, output: 5 },
-  'gpt-6-luna': { input: 0.1, cached: 0.01, output: 0.5 },
-};
 
 /**
  * OR4 — runtime config of the Orion assistant.
@@ -150,7 +137,8 @@ export class OrionConfigService implements OnModuleInit {
   prices(
     model = this.model,
   ): { input: number; cached: number; output: number } | null {
-    const known = KNOWN_PRICES[model];
+    // Published prices (AI price catalog), used only when no env price is set.
+    const known = openAiTokenRates(model);
     const own = model === this.model;
     const input = (own ? this.inputUsdPerMillion : undefined) ?? known?.input;
     const output =

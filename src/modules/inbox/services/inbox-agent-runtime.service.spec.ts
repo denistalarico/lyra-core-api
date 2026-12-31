@@ -796,9 +796,16 @@ describe('InboxAgentRuntimeService safety contracts', () => {
           loadDocumentReadings: (
             media: unknown[],
             derivatives: unknown[],
+            client: {
+              agencyClientId: string | null;
+              companyContextId: string | null;
+            },
           ) => Promise<Array<Record<string, unknown>>>;
         }
-      ).loadDocumentReadings(items, cache);
+      ).loadDocumentReadings(items, cache, {
+        agencyClientId: null,
+        companyContextId: null,
+      });
 
     const readings = await load(media, derivatives);
 

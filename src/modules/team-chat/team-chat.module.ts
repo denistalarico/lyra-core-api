@@ -1,3 +1,4 @@
+import { AiCostsModule } from '../ai-costs/ai-costs.module';
 import { Module, forwardRef } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -50,6 +51,7 @@ const AGENCY_CONNECTION = 'agency';
 
 @Module({
   imports: [
+    AiCostsModule,
     FilesModule,
     DocumentLayoutsModule,
     NotificationsModule,

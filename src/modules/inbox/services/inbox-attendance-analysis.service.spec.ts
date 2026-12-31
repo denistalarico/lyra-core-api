@@ -7,6 +7,10 @@ import {
   ATTENDANCE_ANALYSIS_DAILY_LIMIT,
   InboxAttendanceAnalysisService,
 } from './inbox-attendance-analysis.service';
+import {
+  TEST_AI_SUBJECT,
+  fakeAiUsage,
+} from '../../ai-costs/testing/ai-usage.fake';
 
 const ctx = { tenantId: 't', workspaceId: 'w', userId: 'u', role: 'admin' };
 const saved = 'Ofereça a borda recheada em pizza grande.';
@@ -165,10 +169,12 @@ describe('InboxProviderService.analyzeAttendance', () => {
         timeoutMs: 20_000,
       } as never,
       budget as never,
+      fakeAiUsage(),
     );
 
     await expect(
       provider.analyzeAttendance({
+        usage: { ...TEST_AI_SUBJECT, feature: 'leadflow.agent_decision' },
         tenantId: 't',
         workspaceId: 'w',
         idempotencyKey: 'i',

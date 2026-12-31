@@ -1,8 +1,4 @@
 import type { DataSource } from 'typeorm';
-import type {
-  AiCostEntryInput,
-  AiCostLedgerService,
-} from '../ai-costs/ai-cost-ledger.service';
 import {
   OrionBudgetService,
   assertOrionLimits,
@@ -33,9 +29,6 @@ const reservation = (provider = 'openai-compatible'): OrionReservation => ({
 
 function setup() {
   const query = jest.fn().mockResolvedValue([]);
-  const record = jest
-    .fn<Promise<{ inserted: number; upgraded: number }>, [AiCostEntryInput[]]>()
-    .mockResolvedValue({ inserted: 1, upgraded: 0 });
   const config = {
     turnReserveUsd: 0.08,
     tenantMonthlyBudgetUsd: 5,
@@ -45,9 +38,8 @@ function setup() {
   const service = new OrionBudgetService(
     { query } as unknown as DataSource,
     config,
-    { record } as unknown as AiCostLedgerService,
   );
-  return { service, query, record };
+  return { service, query };
 }
 
 const outcome = {
@@ -81,8 +73,8 @@ describe('Orion budget (D-OR-1)', () => {
     expect(estimateOrionCost(outcome.usage, null)).toBeNull();
   });
 
-  it('settles a live turn at its priced cost and materializes it once in the cost ledger', async () => {
-    const { service, query, record } = setup();
+  it('settles a live turn at its priced cost', async () => {
+    const { service, query } = setup();
     await expect(service.succeed(reservation(), outcome)).resolves.toBe(
       0.01405,
     );
@@ -90,33 +82,20 @@ describe('Orion budget (D-OR-1)', () => {
     expect(sql).toContain("WHERE id = $1 AND status = 'reserved'");
     expect(params.slice(0, 3)).toEqual(['turn-1', 'succeeded', 0.01405]);
     expect(params[6]).toBe(JSON.stringify(outcome.toolCalls));
-    expect(record).toHaveBeenCalledTimes(1);
-    expect(record.mock.calls[0][0][0]).toMatchObject({
-      sourceDomain: 'orion',
-      sourceType: 'orion_turn',
-      sourceId: 'turn-1',
-      outcome: 'succeeded',
-      cost: {
-        status: 'known',
-        amount: '0.014050',
-        currency: 'USD',
-        source: 'lyra_calculated',
-      },
-      usage: { unit: 'tokens', quantity: '6870' },
-    });
+    // The cost ledger is the provider's, one row per attempt.
+    expect(query).toHaveBeenCalledTimes(1);
   });
 
-  it('settles mock turns at zero and keeps them out of the cost ledger', async () => {
-    const { service, query, record } = setup();
+  it('settles mock turns at zero', async () => {
+    const { service, query } = setup();
     await expect(service.succeed(reservation('mock'), outcome)).resolves.toBe(
       0,
     );
     expect((query.mock.calls[0] as [string, unknown[]])[1][2]).toBe(0);
-    expect(record).not.toHaveBeenCalled();
   });
 
   it('a failed call that never left costs nothing; one that left keeps its reservation', async () => {
-    const { service, query, record } = setup();
+    const { service, query } = setup();
     await service.fail(reservation(), {
       ...outcome,
       usage: {},
@@ -126,7 +105,6 @@ describe('Orion budget (D-OR-1)', () => {
     expect((query.mock.calls[0] as [string, unknown[]])[1].slice(1, 3)).toEqual(
       ['failed', 0],
     );
-    expect(record).not.toHaveBeenCalled();
 
     await service.fail(reservation(), {
       ...outcome,
@@ -137,14 +115,10 @@ describe('Orion budget (D-OR-1)', () => {
     expect((query.mock.calls[1] as [string, unknown[]])[1].slice(1, 3)).toEqual(
       ['failed', 0.08],
     );
-    expect(record.mock.calls[0][0][0]).toMatchObject({
-      outcome: 'failed',
-      cost: { status: 'unknown', reason: 'outcome_unknown' },
-    });
   });
 
   it('keeps the known rounds when another one leaves and reports no usage', async () => {
-    const { service, query, record } = setup();
+    const { service, query } = setup();
     await service.fail(reservation(), {
       ...outcome,
       errorCode: 'orion_provider_timeout',
@@ -153,10 +127,6 @@ describe('Orion budget (D-OR-1)', () => {
     // 0.01405 measured + 0.08 held for the round nobody reported.
     const [, params] = query.mock.calls[0] as [string, unknown[]];
     expect(params).toContain(0.09405);
-    expect(record.mock.calls[0][0][0]).toMatchObject({
-      cost: { status: 'known', amount: '0.014050' },
-      metadata: { unmeteredRound: true },
-    });
   });
 
   it('adds the reservation to a successful turn with an unmetered round too', async () => {
@@ -170,13 +140,5 @@ describe('Orion budget (D-OR-1)', () => {
         unmeteredRound: true,
       }),
     ).resolves.toBe(0);
-  });
-
-  it('never fails the turn when the cost ledger is unavailable', async () => {
-    const { service, record } = setup();
-    record.mockRejectedValueOnce(new Error('ledger down'));
-    await expect(service.succeed(reservation(), outcome)).resolves.toBe(
-      0.01405,
-    );
   });
 });

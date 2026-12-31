@@ -2,10 +2,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { QueryRunner } from 'typeorm';
 import { CreateContractAiAssistRuns1799200000000 } from '../../../database/migrations/1799200000000-create-contract-ai-assist-runs';
-import {
-  CONTRACT_AI_PRICING_VERSIONS,
-  CONTRACT_AI_UNPRICED_COST,
-} from './contract-ai-pricing';
 
 it('registers the migration at both agency datasource points and the run in the agency entity registry', () => {
   const datasource = readFileSync(
@@ -52,12 +48,4 @@ it('defines a scoped unique key, constrained lifecycle and daily index without s
   expect(queries[2]).toBe(
     'DROP TABLE IF EXISTS "agency_contract_ai_assist_runs"',
   );
-});
-
-it('has no price version or fabricated amount until text-model pricing is confirmed', () => {
-  expect(CONTRACT_AI_PRICING_VERSIONS).toEqual([]);
-  expect(CONTRACT_AI_UNPRICED_COST).toEqual({
-    status: 'unknown',
-    reason: 'unpriced',
-  });
 });

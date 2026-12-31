@@ -43,7 +43,10 @@ function build(options: { available?: boolean; permission?: string } = {}) {
     }),
   };
   const budget = {
-    reserve: jest.fn().mockResolvedValue({ id: 'turn-1' }),
+    reserve: jest.fn().mockResolvedValue({
+      id: 'turn-1',
+      scope: { tenantId: 'tenant', workspaceId: 'workspace' },
+    }),
     succeed: jest.fn(),
     fail: jest.fn(),
     classificationOf: jest.fn().mockResolvedValue(null),
@@ -175,7 +178,7 @@ describe('OrionAssistantService', () => {
       expect.objectContaining({ user: 'e aquilo que te falei?' }),
     );
     expect(deps.budget.succeed).toHaveBeenCalledWith(
-      { id: 'turn-1' },
+      expect.objectContaining({ id: 'turn-1' }),
       expect.objectContaining({
         toolCalls: [
           {
@@ -218,7 +221,7 @@ describe('OrionAssistantService', () => {
     const result = await deps.ask('xyz blá');
     expect(result.text).toContain('não entendi');
     expect(deps.budget.fail).toHaveBeenCalledWith(
-      { id: 'turn-1' },
+      expect.objectContaining({ id: 'turn-1' }),
       expect.objectContaining({
         errorCode: 'orion_provider_timeout',
         attempts: 2,

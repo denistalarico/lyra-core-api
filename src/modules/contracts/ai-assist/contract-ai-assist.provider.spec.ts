@@ -9,6 +9,10 @@ import {
   ContractAiAssistProviderError,
   type ContractAiAssistOutput,
 } from './contract-ai-assist.types';
+import {
+  TEST_AI_SUBJECT,
+  fakeAiUsage,
+} from '../../ai-costs/testing/ai-usage.fake';
 
 const output: ContractAiAssistOutput = {
   replacements: [
@@ -55,7 +59,10 @@ describe('ContractAiAssistProvider', () => {
     jest.restoreAllMocks();
   });
   const provider = () =>
-    new ContractAiAssistProvider(new ContractAiAssistConfigService());
+    new ContractAiAssistProvider(
+      new ContractAiAssistConfigService(),
+      fakeAiUsage(),
+    );
   const respond = (
     content: unknown = output,
     extras: Record<string, unknown> = {},
@@ -82,7 +89,7 @@ describe('ContractAiAssistProvider', () => {
 
   it('mock preserves text for deterministic processing and never calls the network or records paid work', async () => {
     process.env.CONTRACT_AI_ASSIST_PROVIDER_MODE = 'mock';
-    const result = await provider().generate(input, 'run-id');
+    const result = await provider().generate(input, 'run-id', TEST_AI_SUBJECT);
     expect(result.paid).toBe(false);
     expect(result.output.replacements).toEqual([]);
     expect(result.output.reviewNotes[0].message).toContain('mock');
@@ -91,7 +98,9 @@ describe('ContractAiAssistProvider', () => {
 
   it('disabled never calls the network', async () => {
     process.env.CONTRACT_AI_ASSIST_PROVIDER_MODE = 'disabled';
-    await expect(provider().generate(input, 'run-id')).rejects.toMatchObject({
+    await expect(
+      provider().generate(input, 'run-id', TEST_AI_SUBJECT),
+    ).rejects.toMatchObject({
       reason: 'disabled',
     });
     expect(fetchMock).not.toHaveBeenCalled();
@@ -99,7 +108,7 @@ describe('ContractAiAssistProvider', () => {
 
   it('uses strict allowlists, untrusted-data framing, redirect protection and reported usage', async () => {
     respond();
-    const result = await provider().generate(input, 'run-id');
+    const result = await provider().generate(input, 'run-id', TEST_AI_SUBJECT);
     expect(result.usage).toEqual({
       inputTokens: 100,
       cachedInputTokens: 30,
@@ -121,6 +130,30 @@ describe('ContractAiAssistProvider', () => {
     expect(
       schema.schema.properties.suggestions.properties.category.enum,
     ).toEqual(['category-id', null]);
+  });
+
+  it('records one priced agency cost row for the paid call', async () => {
+    respond();
+    const usage = fakeAiUsage();
+    await new ContractAiAssistProvider(
+      new ContractAiAssistConfigService(),
+      usage,
+    ).generate(input, 'run-id', TEST_AI_SUBJECT);
+    expect(usage.entries).toMatchObject([
+      {
+        sourceDomain: 'agency.contracts',
+        logicalType: 'contract_template_ai_assist',
+        provider: 'openai',
+        agencyClientId: null,
+        outcome: 'succeeded',
+        cost: { status: 'known', currency: 'USD', source: 'lyra_calculated' },
+        metadata: {
+          feature: 'agency.contract_assist',
+          economicClass: 'agency',
+        },
+      },
+    ]);
+    expect(JSON.stringify(usage.entries)).not.toContain('ACME');
   });
 
   it.each([
@@ -148,7 +181,9 @@ describe('ContractAiAssistProvider', () => {
     },
   ])('rejects invalid paid output and preserves its usage', async (invalid) => {
     respond(invalid);
-    await expect(provider().generate(input, 'run-id')).rejects.toMatchObject({
+    await expect(
+      provider().generate(input, 'run-id', TEST_AI_SUBJECT),
+    ).rejects.toMatchObject({
       message: 'contract_ai_provider_failed',
       paid: true,
       usage: { inputTokens: 100, outputTokens: 20 },
@@ -168,7 +203,9 @@ describe('ContractAiAssistProvider', () => {
           },
         ],
       });
-      await expect(provider().generate(input, 'run-id')).rejects.toMatchObject({
+      await expect(
+        provider().generate(input, 'run-id', TEST_AI_SUBJECT),
+      ).rejects.toMatchObject({
         paid: true,
         usage: { cachedInputTokens: 30 },
       });
@@ -179,7 +216,9 @@ describe('ContractAiAssistProvider', () => {
     fetchMock.mockResolvedValue(
       new Response('sensitive provider detail', { status: 401 }),
     );
-    await expect(provider().generate(input, 'run-id')).rejects.toMatchObject({
+    await expect(
+      provider().generate(input, 'run-id', TEST_AI_SUBJECT),
+    ).rejects.toMatchObject({
       reason: 'request_rejected',
       paid: false,
       message: 'contract_ai_provider_failed',
@@ -189,7 +228,9 @@ describe('ContractAiAssistProvider', () => {
 
   it('bounds retries on rate limit and server errors', async () => {
     fetchMock.mockResolvedValue(new Response('', { status: 429 }));
-    await expect(provider().generate(input, 'run-id')).rejects.toMatchObject({
+    await expect(
+      provider().generate(input, 'run-id', TEST_AI_SUBJECT),
+    ).rejects.toMatchObject({
       reason: 'rate_limited',
       paid: false,
     });
@@ -197,7 +238,9 @@ describe('ContractAiAssistProvider', () => {
     fetchMock.mockReset();
     fetchMock.mockResolvedValueOnce(new Response('', { status: 503 }));
     respond();
-    expect((await provider().generate(input, 'run-id')).paid).toBe(true);
+    expect(
+      (await provider().generate(input, 'run-id', TEST_AI_SUBJECT)).paid,
+    ).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -222,7 +265,7 @@ describe('ContractAiAssistProvider', () => {
         'service.businessHours': 'x'.repeat(2001),
       },
     });
-    const result = await provider().generate(input, 'run-id');
+    const result = await provider().generate(input, 'run-id', TEST_AI_SUBJECT);
     expect(result.paid).toBe(true);
     expect(result.output.contractDefaults).toMatchObject({
       'contract.city': 'São Paulo',
@@ -239,7 +282,9 @@ describe('ContractAiAssistProvider', () => {
       {},
     ]) {
       respond({ ...output, contractDefaults });
-      await expect(provider().generate(input, 'run-id')).rejects.toMatchObject({
+      await expect(
+        provider().generate(input, 'run-id', TEST_AI_SUBJECT),
+      ).rejects.toMatchObject({
         reason: 'invalid_response',
         paid: true,
       });
@@ -248,9 +293,9 @@ describe('ContractAiAssistProvider', () => {
 
   it('maps network failures to a safe error', async () => {
     fetchMock.mockRejectedValue(new Error('secret'));
-    await expect(provider().generate(input, 'run-id')).rejects.toBeInstanceOf(
-      ContractAiAssistProviderError,
-    );
+    await expect(
+      provider().generate(input, 'run-id', TEST_AI_SUBJECT),
+    ).rejects.toBeInstanceOf(ContractAiAssistProviderError);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

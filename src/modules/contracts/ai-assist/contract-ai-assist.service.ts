@@ -3,10 +3,6 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import type { AuthorizedRequestContext } from '../../../common/context/authorized-context.decorator';
-import {
-  AiCostLedgerService,
-  type AiCostEntryInput,
-} from '../../ai-costs/ai-cost-ledger.service';
 import { ContractAiAssistRun } from '../entities/contract-ai-assist-run.entity';
 import { sanitizeContractHtml } from '../contracts-sanitize';
 import { applyContractVariableMapping } from './contract-ai-assist-apply';
@@ -20,9 +16,7 @@ import {
   ContractAiAssistProviderError,
   type ContractAiAssistProviderResult,
   type ContractAiAssistResult,
-  type ContractAiAssistUsage,
 } from './contract-ai-assist.types';
-import { CONTRACT_AI_UNPRICED_COST } from './contract-ai-pricing';
 
 @Injectable()
 export class ContractAiAssistService {
@@ -30,7 +24,6 @@ export class ContractAiAssistService {
     @InjectDataSource('agency') private readonly dataSource: DataSource,
     private readonly config: ContractAiAssistConfigService,
     private readonly provider: ContractAiAssistProvider,
-    private readonly ledger: AiCostLedgerService,
   ) {}
 
   async assist(
@@ -138,7 +131,18 @@ export class ContractAiAssistService {
     let error: ContractAiAssistProviderError | null = null;
     try {
       // Internal UUID also scopes the provider's idempotency key across tenants.
-      response = await this.provider.generate(dto, run.id);
+      response = await this.provider.generate(dto, run.id, {
+        tenantId: run.tenantId,
+        workspaceId: run.workspaceId,
+        agencyClientId: null,
+        companyContextId: null,
+        logicalId: run.id,
+        executorUserId: context.userId,
+        metadata: {
+          promptVersion: run.promptVersion,
+          inputChars: run.inputChars,
+        },
+      });
       const applied = applyContractVariableMapping(dto, response.output);
       result = {
         runId: run.id,
@@ -168,9 +172,9 @@ export class ContractAiAssistService {
             );
     }
     const usage = response?.usage ?? error?.usage ?? {};
-    const paid = response?.paid ?? error?.paid ?? false;
-    // The closure and its cost are atomic. A storage failure leaves processing
-    // reserved; replay must never retry a potentially paid provider operation.
+    // The cost is already in the AI ledger (written by the provider). A storage
+    // failure here leaves the run processing; replay must never retry a
+    // potentially paid provider operation.
     await this.dataSource.transaction(async (manager) => {
       const status = error ? 'failed' : 'succeeded';
       const closed = await manager.getRepository(ContractAiAssistRun).update(
@@ -192,63 +196,9 @@ export class ContractAiAssistService {
       );
       if (closed.affected !== 1)
         throw new Error('contract_ai_run_closure_failed');
-      if (paid)
-        await this.ledger.record(
-          [this.costEntry(run, usage, status, result)],
-          manager,
-        );
     });
     if (error) fail(502, 'contract_ai_provider_failed');
     return result!;
-  }
-
-  private costEntry(
-    run: ContractAiAssistRun,
-    usage: ContractAiAssistUsage,
-    outcome: 'succeeded' | 'failed',
-    result: ContractAiAssistResult | null,
-  ): AiCostEntryInput {
-    const metrics: Record<string, number> = {};
-    if (usage.inputTokens !== undefined)
-      metrics.input_tokens = usage.inputTokens;
-    if (usage.cachedInputTokens !== undefined)
-      metrics.cached_input_tokens = usage.cachedInputTokens;
-    if (usage.outputTokens !== undefined)
-      metrics.output_tokens = usage.outputTokens;
-    return {
-      tenantId: run.tenantId,
-      workspaceId: run.workspaceId,
-      agencyClientId: null,
-      companyContextId: null,
-      sourceDomain: 'agency.contracts',
-      sourceType: 'template_ai_assist_run',
-      sourceId: run.id,
-      logicalType: 'contract_template_ai_assist',
-      logicalId: run.id,
-      operationKind: 'variable_mapping',
-      provider: 'openai',
-      model: result?.model ?? run.model,
-      outcome,
-      usage: {
-        unit: 'tokens',
-        quantity:
-          usage.inputTokens !== undefined && usage.outputTokens !== undefined
-            ? String(usage.inputTokens + usage.outputTokens)
-            : null,
-        metrics: Object.keys(metrics).length ? metrics : null,
-      },
-      unitPrice: null,
-      pricingVersion: null,
-      cost: CONTRACT_AI_UNPRICED_COST,
-      occurredAt: run.createdAt,
-      correlation: { contentItemId: null, projectId: null, taskId: null },
-      metadata: {
-        promptVersion: run.promptVersion,
-        inputChars: run.inputChars,
-        replacements:
-          result?.replacements.reduce((sum, r) => sum + r.occurrences, 0) ?? 0,
-      },
-    };
   }
 }
 

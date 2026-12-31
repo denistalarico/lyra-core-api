@@ -1,5 +1,5 @@
 import type { DataSource } from 'typeorm';
-import type { AiCostLedgerService } from '../../ai-costs/ai-cost-ledger.service';
+import { fakeAiUsage } from '../../ai-costs/testing/ai-usage.fake';
 import { FormEmailAiExtractor } from './form-email-ai.extractor';
 
 const scope = {
@@ -31,10 +31,10 @@ describe('Forms e-mail AI extraction attempt limit', () => {
     } as unknown as DataSource;
     const call = jest.fn(() => Promise.reject(new Error('timeout')));
     global.fetch = call as unknown as typeof fetch;
+    const usage = fakeAiUsage();
     return {
-      extractor: new FormEmailAiExtractor(dataSource, {
-        record: jest.fn(),
-      } as unknown as AiCostLedgerService),
+      extractor: new FormEmailAiExtractor(dataSource, usage),
+      usage,
       query,
       call,
     };
@@ -46,7 +46,7 @@ describe('Forms e-mail AI extraction attempt limit', () => {
     );
 
   it('counts a failed attempt before calling the provider', async () => {
-    const { extractor, query, call } = setup(1);
+    const { extractor, query, call, usage } = setup(1);
     const onAttempt = jest.fn();
     await expect(
       extractor.extract('Nome: Ana', scope, 'sub-1', onAttempt),
@@ -54,6 +54,15 @@ describe('Forms e-mail AI extraction attempt limit', () => {
     expect(marked(query)).toHaveLength(1);
     expect(onAttempt).toHaveBeenCalledTimes(1);
     expect(call).toHaveBeenCalledTimes(1);
+    expect(usage.entries).toMatchObject([
+      {
+        sourceDomain: 'agency.forms',
+        logicalId: 'sub-1',
+        outcome: 'failed',
+        cost: { status: 'unknown', reason: 'outcome_unknown' },
+        metadata: { economicClass: 'platform' },
+      },
+    ]);
   });
 
   it('neither marks nor calls once the day is used up', async () => {

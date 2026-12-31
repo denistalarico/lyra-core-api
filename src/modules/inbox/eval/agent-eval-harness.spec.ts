@@ -12,6 +12,7 @@ import {
   unsupportedClaims,
 } from './agent-eval-harness';
 import { evalScenarios, syntheticScenarios } from './agent-eval-scenarios';
+import { fakeAiUsage } from '../../ai-costs/testing/ai-usage.fake';
 
 const MODEL = 'gpt-6.1-terra';
 
@@ -80,6 +81,7 @@ describe('model evaluation harness (F6)', () => {
           imageDetail: 'low',
         } as InboxRuntimeConfigService,
         ledger.asBudget(),
+        fakeAiUsage(),
       );
     const answer = (content: unknown) =>
       new Response(

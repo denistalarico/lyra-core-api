@@ -830,6 +830,30 @@ run('CS6-B AI cost ledger (real PostgreSQL)', () => {
       ).toEqual(new Map());
     });
 
+    it('does not count an ambiguous last attempt twice', async () => {
+      const failed = await image(own, {
+        status: 'failed',
+        attempts: 2,
+        usageMetrics: null,
+        errorCode: 'timeout',
+        completedAt: null,
+        failedAt: PRICED_AT,
+      });
+      // What the image worker records live for that attempt.
+      await ledger.record([
+        {
+          ...known(`${failed.id}:2`, '0.000000'),
+          sourceDomain: 'social.creative_studio',
+          sourceType: 'image_generation_attempt',
+          logicalType: 'image_generation',
+          logicalId: failed.id,
+          cost: { status: 'unknown', reason: 'outcome_unknown' },
+        },
+      ]);
+      await reconcile();
+      expect(await count()).toBe(1);
+    });
+
     it('records each paid operation once under replays and concurrent reconciles', async () => {
       const fresh = await image(own);
       const reel = await video(own);
@@ -1151,43 +1175,41 @@ run('CS6-B AI cost ledger (real PostgreSQL)', () => {
       const date = new Date();
       date.setUTCDate(date.getUTCDate() - 60);
       const day = date.toISOString().slice(0, 10);
-      await db
-        .getRepository(FinanceInvoice)
-        .save([
-          ...['H-1', 'H-2'].map((invoiceNumber) => ({
-            tenantId,
-            workspaceId,
-            invoiceNumber,
-            customerId: contact,
-            status: FinanceInvoiceStatus.Issued,
-            totalAmount: '1000',
-            balanceDue: '1000',
-            issueDate: day,
-            dueDate: day,
-          })),
-          {
-            tenantId: foreignTenant,
-            workspaceId,
-            invoiceNumber: 'H-foreign',
-            customerId: contact,
-            status: FinanceInvoiceStatus.Issued,
-            totalAmount: '9000',
-            balanceDue: '9000',
-            issueDate: day,
-            dueDate: day,
-          },
-          {
-            tenantId,
-            workspaceId: foreignWorkspace,
-            invoiceNumber: 'H-workspace',
-            customerId: contact,
-            status: FinanceInvoiceStatus.Issued,
-            totalAmount: '9000',
-            balanceDue: '9000',
-            issueDate: day,
-            dueDate: day,
-          },
-        ]);
+      await db.getRepository(FinanceInvoice).save([
+        ...['H-1', 'H-2'].map((invoiceNumber) => ({
+          tenantId,
+          workspaceId,
+          invoiceNumber,
+          customerId: contact,
+          status: FinanceInvoiceStatus.Issued,
+          totalAmount: '1000',
+          balanceDue: '1000',
+          issueDate: day,
+          dueDate: day,
+        })),
+        {
+          tenantId: foreignTenant,
+          workspaceId,
+          invoiceNumber: 'H-foreign',
+          customerId: contact,
+          status: FinanceInvoiceStatus.Issued,
+          totalAmount: '9000',
+          balanceDue: '9000',
+          issueDate: day,
+          dueDate: day,
+        },
+        {
+          tenantId,
+          workspaceId: foreignWorkspace,
+          invoiceNumber: 'H-workspace',
+          customerId: contact,
+          status: FinanceInvoiceStatus.Issued,
+          totalAmount: '9000',
+          balanceDue: '9000',
+          issueDate: day,
+          dueDate: day,
+        },
+      ]);
       const overview = await finance.getOverview(financeCtx);
       expect(overview.clients).toHaveLength(1);
       expect(overview.clients[0]).toMatchObject({

@@ -1,3 +1,4 @@
+import type { AiUsageSubject } from '../../ai-costs/ai-usage-recorder.service';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Interval } from '@nestjs/schedule';
@@ -340,7 +341,7 @@ export class TeamChatMeetingAiWorkerService {
       return;
     }
     if (execution.stage === 'transcribing') {
-      await this.transcribe(row);
+      await this.transcribe(row, usageSubject(row, room));
       return;
     }
     if (execution.stage === 'summarizing') {
@@ -366,7 +367,7 @@ export class TeamChatMeetingAiWorkerService {
         'summary',
         'summary-v1',
         reservedUsd,
-        () => this.provider.summarize(transcript),
+        () => this.provider.summarize(transcript, usageSubject(row, room)),
       );
       let result;
       try {
@@ -417,7 +418,10 @@ export class TeamChatMeetingAiWorkerService {
     }
   }
 
-  private async transcribe(row: AgencyMeetingAiSummary) {
+  private async transcribe(
+    row: AgencyMeetingAiSummary,
+    subject: AiUsageSubject,
+  ) {
     const execution = row.execution!;
     const directory = await mkdtemp(join(tmpdir(), 'lyra-meeting-audio-'));
     try {
@@ -461,7 +465,9 @@ export class TeamChatMeetingAiWorkerService {
           key,
           0.05,
           () =>
-            readFile(target).then((buffer) => this.provider.transcribe(buffer)),
+            readFile(target).then((buffer) =>
+              this.provider.transcribe(buffer, subject, seconds),
+            ),
           seconds,
         );
         if (typeof response.data.text !== 'string')
@@ -716,6 +722,22 @@ export class TeamChatMeetingAiWorkerService {
  * before a model change runs the new models, so it takes the current table;
  * calls already recorded keep the cost they were given.
  */
+/** The meeting is the agency's; the room's client is context, not beneficiary. */
+function usageSubject(
+  row: AgencyMeetingAiSummary,
+  room: AgencyMeetingRoom,
+): AiUsageSubject {
+  return {
+    tenantId: row.tenantId,
+    workspaceId: row.workspaceId,
+    agencyClientId: null,
+    companyContextId: null,
+    logicalId: row.id,
+    executorUserId: row.requestedById,
+    metadata: { relatedClientId: room.relatedClientId ?? null },
+  };
+}
+
 function currentRates(snapshot: MeetingAiExecution['rates']) {
   return snapshot.date === MEETING_AI_RATES.date ? snapshot : MEETING_AI_RATES;
 }

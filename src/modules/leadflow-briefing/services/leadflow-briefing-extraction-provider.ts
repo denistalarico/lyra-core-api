@@ -1,3 +1,8 @@
+import type {
+  AiSend,
+  AiUsageSubject,
+} from '../../ai-costs/ai-usage-recorder.service';
+import { AiUsageRecorder } from '../../ai-costs/ai-usage-recorder.service';
 import { Injectable } from '@nestjs/common';
 import {
   openAiGenerationControls,
@@ -17,6 +22,7 @@ export interface ExtractionField {
 }
 
 export interface ExtractionInput {
+  usage: AiUsageSubject;
   tenantId: string;
   workspaceId: string;
   idempotencyKey: string;
@@ -63,6 +69,7 @@ export interface ExtractionResult {
 export class LeadFlowBriefingExtractionProvider {
   constructor(
     private readonly config: LeadFlowBriefingExtractionConfigService,
+    private readonly aiUsage: AiUsageRecorder,
   ) {}
 
   async extract(input: ExtractionInput): Promise<ExtractionResult> {
@@ -111,68 +118,76 @@ export class LeadFlowBriefingExtractionProvider {
       });
     }
 
-    const { response, attempts } = await this.request(
-      '/chat/completions',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: this.config.model,
-          ...chatGenerationControls(this.config.model),
-          messages: [
-            { role: 'system', content: systemPrompt(input.fields) },
-            { role: 'user', content },
-          ],
-          response_format: {
-            type: 'json_schema',
-            json_schema: extractionSchemaFor(input.fields),
+    return this.aiUsage.track(
+      { ...input.usage, feature: 'leadflow.briefing_extraction' },
+      this.config.model,
+      async (send) => {
+        const { response, attempts } = await this.request(
+          '/chat/completions',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: this.config.model,
+              ...chatGenerationControls(this.config.model),
+              messages: [
+                { role: 'system', content: systemPrompt(input.fields) },
+                { role: 'user', content },
+              ],
+              response_format: {
+                type: 'json_schema',
+                json_schema: extractionSchemaFor(input.fields),
+              },
+            }),
           },
-        }),
+          input.idempotencyKey,
+          send,
+        );
+
+        const body = (await response.json()) as Record<string, unknown>;
+        const choice = firstChoice(body);
+        const message = messageRecord(choice);
+        assertNotRefused(message, choice, attempts);
+
+        const raw = message?.content;
+        if (typeof raw !== 'string')
+          throw new LeadFlowBriefingExtractionError(
+            'extraction_response_missing',
+            attempts,
+          );
+
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          throw new LeadFlowBriefingExtractionError(
+            'extraction_schema_invalid',
+            attempts,
+          );
+        }
+
+        return {
+          suggestions: normalizeSuggestions(parsed),
+          provider: 'openai-compatible',
+          model: this.config.model,
+          usage: providerUsage(body, input.images.length),
+          latencyMs: Date.now() - started,
+          attempts,
+        };
       },
-      input.idempotencyKey,
     );
-
-    const body = (await response.json()) as Record<string, unknown>;
-    const choice = firstChoice(body);
-    const message = messageRecord(choice);
-    assertNotRefused(message, choice, attempts);
-
-    const raw = message?.content;
-    if (typeof raw !== 'string')
-      throw new LeadFlowBriefingExtractionError(
-        'extraction_response_missing',
-        attempts,
-      );
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new LeadFlowBriefingExtractionError(
-        'extraction_schema_invalid',
-        attempts,
-      );
-    }
-
-    return {
-      suggestions: normalizeSuggestions(parsed),
-      provider: 'openai-compatible',
-      model: this.config.model,
-      usage: providerUsage(body, input.images.length),
-      latencyMs: Date.now() - started,
-      attempts,
-    };
   }
 
   private async request(
     path: string,
     init: RequestInit,
     idempotencyKey: string,
+    send: AiSend,
   ): Promise<{ response: Response; attempts: number }> {
     let lastCode = 'extraction_provider_unavailable';
     for (let attempt = 1; attempt <= this.config.maxAttempts; attempt += 1) {
       try {
-        const response = await fetch(`${this.config.endpoint}${path}`, {
+        const response = await send(`${this.config.endpoint}${path}`, {
           ...init,
           redirect: 'error',
           headers: {

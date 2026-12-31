@@ -8,10 +8,6 @@ import {
   type ContractAiAssistProviderResult,
 } from './contract-ai-assist.types';
 import { ContractAiAssistRun } from '../entities/contract-ai-assist-run.entity';
-import {
-  AiCostLedgerService,
-  type AiCostEntryInput,
-} from '../../ai-costs/ai-cost-ledger.service';
 import type { AuthorizedRequestContext } from '../../../common/context/authorized-context.decorator';
 
 const context: AuthorizedRequestContext = {
@@ -53,7 +49,6 @@ const response: ContractAiAssistProviderResult = {
 
 function harness() {
   const runs: ContractAiAssistRun[] = [];
-  const entries: AiCostEntryInput[] = [];
   const repository = {
     create: (data: Partial<ContractAiAssistRun>) =>
       Object.assign(new ContractAiAssistRun(), data),
@@ -97,40 +92,31 @@ function harness() {
   const transaction = jest.fn(
     async (work: (m: EntityManager) => Promise<unknown>) => {
       const beforeRuns = runs.map((r) => ({ ...r }));
-      const beforeEntries = [...entries];
       try {
         return await work(manager);
       } catch (error) {
         runs.splice(0, runs.length, ...(beforeRuns as ContractAiAssistRun[]));
-        entries.splice(0, entries.length, ...beforeEntries);
         throw error;
       }
     },
   );
   const generate = jest
-    .fn<Promise<ContractAiAssistProviderResult>, [typeof dto, string]>()
+    .fn<
+      Promise<ContractAiAssistProviderResult>,
+      [typeof dto, string, unknown]
+    >()
     .mockResolvedValue(response);
-  const record = jest.fn(
-    (items: readonly AiCostEntryInput[], m?: EntityManager) => {
-      expect(m).toBe(manager);
-      entries.push(...items);
-      return Promise.resolve({ inserted: items.length, upgraded: 0 });
-    },
-  );
   const config = new ContractAiAssistConfigService();
   const service = new ContractAiAssistService(
     { transaction } as unknown as DataSource,
     config,
     { generate } as unknown as ContractAiAssistProvider,
-    { record } as unknown as AiCostLedgerService,
   );
   return {
     service,
     config,
     runs,
-    entries,
     generate,
-    record,
     query,
     transaction,
     repository,
@@ -156,7 +142,7 @@ describe('ContractAiAssistService', () => {
     process.env = originalEnv;
   });
 
-  it('carries only non-null defaults through one provider call and one ledger entry', async () => {
+  it('carries only non-null defaults through one provider call', async () => {
     const h = harness();
     h.generate.mockResolvedValue({
       ...response,
@@ -175,52 +161,36 @@ describe('ContractAiAssistService', () => {
       'contract.autoRenewal': 'monthly',
     });
     expect(h.generate).toHaveBeenCalledTimes(1);
-    expect(h.entries).toHaveLength(1);
   });
 
-  it('returns a sanitized result and atomically records unknown/unpriced internal agency cost', async () => {
+  it('returns a sanitized result and attributes the paid call to the run', async () => {
     const h = harness();
     const result = await h.service.assist(context, dto, 'key');
     expect(result.bodyHtml).toBe('<p>{{client.name}}</p>');
     expect(h.runs[0].status).toBe('succeeded');
     expect(h.runs[0].inputChars).toBe(dto.sourceText.length);
     expect(h.runs[0].inputSha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(h.entries[0]).toMatchObject({
+    expect(Object.keys(h.runs[0])).not.toContain('sourceText');
+    expect(h.generate).toHaveBeenCalledWith(dto, result.runId, {
       tenantId: context.tenantId,
       workspaceId: context.workspaceId,
-      sourceDomain: 'agency.contracts',
-      sourceType: 'template_ai_assist_run',
-      sourceId: result.runId,
-      logicalType: 'contract_template_ai_assist',
-      logicalId: result.runId,
-      operationKind: 'variable_mapping',
-      provider: 'openai',
       agencyClientId: null,
       companyContextId: null,
-      cost: { status: 'unknown', reason: 'unpriced' },
-      outcome: 'succeeded',
-      usage: {
-        unit: 'tokens',
-        quantity: '130',
-        metrics: {
-          input_tokens: 100,
-          cached_input_tokens: 20,
-          output_tokens: 30,
-        },
+      logicalId: result.runId,
+      executorUserId: context.userId,
+      metadata: {
+        promptVersion: result.promptVersion,
+        inputChars: dto.sourceText.length,
       },
     });
-    expect(JSON.stringify(h.entries[0].metadata)).not.toContain('ACME');
-    expect(Object.keys(h.runs[0])).not.toContain('sourceText');
-    expect(h.generate).toHaveBeenCalledWith(dto, result.runId);
   });
 
-  it('replays exactly without a second provider call, cost row or daily reservation', async () => {
+  it('replays exactly without a second provider call or daily reservation', async () => {
     const h = harness();
     const first = await h.service.assist(context, dto, 'key');
     const replay = await h.service.assist(context, dto, 'key');
     expect(replay).toEqual(first);
     expect(h.generate).toHaveBeenCalledTimes(1);
-    expect(h.entries).toHaveLength(1);
     expect(h.runs).toHaveLength(1);
   });
 
@@ -315,7 +285,7 @@ describe('ContractAiAssistService', () => {
     expect(h.generate).toHaveBeenCalledTimes(1);
   });
 
-  it('records usage and failed cost after a paid invalid response, and never calls again on replay', async () => {
+  it('keeps the usage of a paid invalid response on the run, and never calls again on replay', async () => {
     const h = harness();
     h.generate.mockRejectedValue(
       new ContractAiAssistProviderError('invalid_response', true, {
@@ -331,11 +301,6 @@ describe('ContractAiAssistService', () => {
       status: 'failed',
       result: null,
       usage: { inputTokens: 50, outputTokens: 15 },
-    });
-    expect(h.entries[0]).toMatchObject({
-      outcome: 'failed',
-      cost: { status: 'unknown', reason: 'unpriced' },
-      usage: { metrics: { input_tokens: 50, output_tokens: 15 } },
     });
     await expect(h.service.assist(context, dto, 'key')).rejects.toMatchObject({
       status: 502,
@@ -354,30 +319,27 @@ describe('ContractAiAssistService', () => {
     h.generate.mockResolvedValueOnce({ ...response, paid: false, usage: {} });
     const result = await h.service.assist(context, dto, 'mock-key');
     expect(result.usage).toEqual({ inputTokens: null, outputTokens: null });
-    expect(h.entries).toHaveLength(0);
   });
 
-  it('rolls back closure when ledger storage fails, leaving replay in progress instead of charging again', async () => {
+  it('leaves the run in progress when closing it fails, instead of charging again', async () => {
     const h = harness();
-    h.record.mockRejectedValue(new Error('storage failure'));
+    h.repository.update.mockRejectedValueOnce(new Error('storage failure'));
     await expect(h.service.assist(context, dto, 'key')).rejects.toThrow(
       'storage failure',
     );
     expect(h.runs[0].status).toBe('processing');
-    expect(h.entries).toHaveLength(0);
     await expect(h.service.assist(context, dto, 'key')).rejects.toMatchObject({
       status: 409,
     });
     expect(h.generate).toHaveBeenCalledTimes(1);
   });
 
-  it('does not write a ledger entry if closure did not update the reserved run', async () => {
+  it('keeps the run in progress if closure did not update it', async () => {
     const h = harness();
     h.repository.update.mockResolvedValue({ affected: 0 });
     await expect(h.service.assist(context, dto, 'key')).rejects.toThrow(
       'contract_ai_run_closure_failed',
     );
-    expect(h.entries).toHaveLength(0);
     expect(h.runs[0].status).toBe('processing');
   });
 

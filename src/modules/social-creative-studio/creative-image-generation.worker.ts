@@ -1,3 +1,5 @@
+import { AiUsageRecorder } from '../ai-costs/ai-usage-recorder.service';
+import { IMAGE_ATTEMPT_SOURCE } from './creative-cost.materializer';
 import {
   BadRequestException,
   Injectable,
@@ -98,6 +100,7 @@ export class CreativeImageGenerationWorker {
     private readonly mediaUpload: MediaAssetUploadService,
     private readonly config: CreativeGenerationConfigService,
     private readonly brandKit: SocialBrandKitContextPort,
+    private readonly aiUsage: AiUsageRecorder,
   ) {}
 
   @Interval(5_000)
@@ -232,6 +235,7 @@ export class CreativeImageGenerationWorker {
         if (error instanceof ImageGenerationProviderError) {
           usage = error.usage;
           retryAfterSeconds = error.retryAfterSeconds;
+          await this.recordAmbiguousAttempt(generation, error, started);
         }
         throw this.sanitize(error);
       }
@@ -272,6 +276,43 @@ export class CreativeImageGenerationWorker {
         failure.code,
       );
     }
+  }
+
+  /**
+   * A timeout, network drop or 5xx may have been billed and returns no usage.
+   * Recorded as `unknown` here, because the generation row only keeps the
+   * usage of the attempts that answered.
+   */
+  private async recordAmbiguousAttempt(
+    generation: CreativeGenerationEntity,
+    error: ImageGenerationProviderError,
+    started: number,
+  ): Promise<void> {
+    if (
+      this.provider.id === 'mock' ||
+      error.usage ||
+      !error.retryable ||
+      (error.code !== 'timeout' && error.code !== 'unavailable')
+    )
+      return;
+    await this.aiUsage.recordUnknownAttempt({
+      context: {
+        feature: 'social.image_generation',
+        tenantId: generation.tenantId,
+        workspaceId: generation.workspaceId,
+        agencyClientId: generation.agencyClientId,
+        companyContextId: generation.companyContextId,
+        logicalId: generation.id,
+        executorUserId: generation.requestedById,
+        metadata: { attempt: generation.attempts, errorCode: error.code },
+      },
+      provider: this.provider.id,
+      model: this.config.imageModel,
+      sourceType: IMAGE_ATTEMPT_SOURCE,
+      sourceId: `${generation.id}:${generation.attempts}`,
+      operationKind: 'image_generation',
+      occurredAt: new Date(started),
+    });
   }
 
   /**

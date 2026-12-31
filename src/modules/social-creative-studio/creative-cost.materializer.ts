@@ -1,3 +1,8 @@
+import {
+  AI_FEATURES,
+  economicClassOf,
+  type AiFeature,
+} from '../ai-costs/ai-features';
 import { Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -13,6 +18,8 @@ import type { CreativeStudioScope } from './creative-studio.scope';
 
 export const CREATIVE_COST_SOURCE_DOMAIN = 'social.creative_studio';
 export const IMAGE_COST_SOURCE = 'image_generation';
+/** Ambiguous provider attempts, recorded live by the image worker. */
+export const IMAGE_ATTEMPT_SOURCE = 'image_generation_attempt';
 export const VIDEO_COST_SOURCE = 'video_operation';
 export const IMAGE_LOGICAL = 'image_generation';
 export const VIDEO_LOGICAL = 'video_generation';
@@ -40,6 +47,19 @@ export type CreativeCostReconcileResult = {
   upgraded: number;
   correlated: number;
 };
+
+function attribution(
+  feature: AiFeature,
+  row: { agency_client_id: string | null },
+) {
+  return {
+    product: AI_FEATURES[feature].product,
+    feature,
+    economicClass: economicClassOf(feature, {
+      agencyClientId: row.agency_client_id,
+    }),
+  };
+}
 
 type ImageSourceRow = {
   id: string;
@@ -237,6 +257,12 @@ export class CreativeCostMaterializer {
           AND (g.usage_metrics IS NOT NULL OR g.status = 'completed'
                OR g.error_code IS NULL OR NOT (g.error_code = ANY($3::text[])))
           AND g.id::text > $4
+          -- A failed last attempt already recorded live is not counted twice.
+          AND NOT (g.usage_metrics IS NULL AND g.status = 'failed' AND EXISTS (
+            SELECT 1 FROM ai_operational_costs a
+             WHERE a.source_domain = $1
+               AND a.source_type = '${IMAGE_ATTEMPT_SOURCE}'
+               AND a.source_id = g.id::text || ':' || g.attempts))
           ${scope}
           AND ${ledger}
         ORDER BY g.id::text
@@ -302,6 +328,7 @@ export class CreativeCostMaterializer {
       occurredAt,
       correlation: { contentItemId: null, projectId: null, taskId: null },
       metadata: {
+        ...attribution('social.image_generation', row),
         attempts: row.attempts,
         outputCount: row.output_count,
         originType: row.origin_type,
@@ -406,6 +433,7 @@ export class CreativeCostMaterializer {
       occurredAt: new Date(row.occurred_at),
       correlation: { contentItemId: null, projectId: null, taskId: null },
       metadata: {
+        ...attribution('social.video_generation', row),
         mode: row.mode,
         sequence: row.sequence,
         submitAttempts: row.submit_attempts,

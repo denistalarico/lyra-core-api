@@ -1,7 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { AiCostLedgerService } from '../ai-costs/ai-cost-ledger.service';
 import type {
   OrionToolCallRecord,
   OrionTurnPrincipal,
@@ -65,18 +64,14 @@ const MONTH_SPEND_SQL = `
  * `reserve` runs under a per-tenant advisory lock, so two concurrent turns
  * cannot both pass a ceiling only one of them fits under. The hourly user
  * limit is counted in the same transaction. Only a `live` turn is a paid
- * operation: it is also materialized in `ai_operational_costs`
- * (`source_domain = 'orion'`) for Finance; `mock` turns settle at zero and
- * stay out of that ledger.
+ * operation; `mock` turns settle at zero. The AI cost ledger is written by
+ * `OrionProvider`, one row per provider attempt, not from here.
  */
 @Injectable()
 export class OrionBudgetService {
-  private readonly logger = new Logger(OrionBudgetService.name);
-
   constructor(
     @InjectDataSource('agency') private readonly dataSource: DataSource,
     private readonly config: OrionConfigService,
-    private readonly costs: AiCostLedgerService,
   ) {}
 
   async reserve(input: {
@@ -231,7 +226,6 @@ export class OrionBudgetService {
       ? turnEstimate(priced, reservation.reservedCostUsd, outcome)
       : 0;
     await this.settle(reservation, 'succeeded', estimated, outcome, null);
-    if (live) await this.materialize(reservation, 'succeeded', priced, outcome);
     return estimated;
   }
 
@@ -257,7 +251,6 @@ export class OrionBudgetService {
       outcome,
       outcome.errorCode.slice(0, 80),
     );
-    if (paid) await this.materialize(reservation, 'failed', priced, outcome);
   }
 
   private async settle(
@@ -288,87 +281,6 @@ export class OrionBudgetService {
         errorCode,
       ],
     );
-  }
-
-  /**
-   * The cost ledger is a projection: a failure here is logged and the turn
-   * row (which already carries tokens and cost) stays the source to replay.
-   */
-  private async materialize(
-    reservation: OrionReservation,
-    outcome: 'succeeded' | 'failed',
-    priced: number | null,
-    result: OrionTurnOutcome,
-  ): Promise<void> {
-    const metrics = Object.fromEntries(
-      Object.entries(result.usage).filter(
-        (entry): entry is [string, number] => typeof entry[1] === 'number',
-      ),
-    );
-    const totalTokens =
-      (result.usage.inputTokens ?? 0) + (result.usage.outputTokens ?? 0);
-    try {
-      await this.costs.record([
-        {
-          tenantId: reservation.scope.tenantId,
-          workspaceId: reservation.scope.workspaceId,
-          agencyClientId: reservation.scope.agencyClientId,
-          companyContextId: reservation.scope.companyContextId,
-          sourceDomain: 'orion',
-          sourceType: 'orion_turn',
-          sourceId: reservation.id,
-          logicalType: reservation.analysisId ? 'orion_analysis' : 'orion_turn',
-          logicalId: reservation.analysisId ?? reservation.id,
-          operationKind: reservation.analysisId
-            ? 'analysis'
-            : 'chat_completion',
-          provider: reservation.provider,
-          model: reservation.model,
-          outcome,
-          usage: {
-            unit: Object.keys(metrics).length ? 'tokens' : null,
-            quantity: Object.keys(metrics).length ? String(totalTokens) : null,
-            metrics: Object.keys(metrics).length ? metrics : null,
-          },
-          unitPrice: null,
-          pricingVersion:
-            priced === null
-              ? null
-              : this.config.pricingVersion(reservation.model),
-          cost:
-            priced === null
-              ? {
-                  status: 'unknown',
-                  reason: Object.keys(metrics).length
-                    ? 'unpriced'
-                    : outcome === 'failed'
-                      ? 'outcome_unknown'
-                      : 'usage_missing',
-                }
-              : {
-                  status: 'known',
-                  amount: priced.toFixed(6),
-                  currency: 'USD',
-                  source: 'lyra_calculated',
-                },
-          occurredAt: new Date(),
-          correlation: { contentItemId: null, projectId: null, taskId: null },
-          metadata: {
-            surface: reservation.scope.surface,
-            principal: reservation.scope.principal,
-            promptVersion: reservation.promptVersion,
-            rounds: result.rounds,
-            attempts: result.attempts,
-            // The amount above is then only the measured part of the turn.
-            ...(result.unmeteredRound ? { unmeteredRound: true } : {}),
-          },
-        },
-      ]);
-    } catch (error) {
-      this.logger.warn(
-        `orion cost not materialized turn=${reservation.id}: ${(error as Error).message}`,
-      );
-    }
   }
 }
 

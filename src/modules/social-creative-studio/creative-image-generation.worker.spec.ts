@@ -20,6 +20,7 @@ import type {
 } from './entities';
 
 import { creativeImageAttemptRefusal } from './creative-image-access';
+import { fakeAiUsage } from '../ai-costs/testing/ai-usage.fake';
 
 /** AI-ECO-E0: open by default; the refusal tests close it. */
 jest.mock('./creative-image-access', () => ({
@@ -169,12 +170,14 @@ function harness<P extends ImageGenerationProvider = FakeImageProvider>(
       return body ? { mimeType: 'image/png', checksum: null, body } : null;
     }),
   };
+  const aiUsage = fakeAiUsage();
   const worker = new CreativeImageGenerationWorker(
     dataSource as never,
     provider,
     mediaUpload as unknown as MediaAssetUploadService,
     new CreativeGenerationConfigService(),
     brandKit as unknown as SocialBrandKitContextPort,
+    aiUsage,
   );
   (worker as unknown as { workerId: string }).workerId = 'me';
   const terminal = (kind: 'completed' | 'fail') =>
@@ -185,6 +188,7 @@ function harness<P extends ImageGenerationProvider = FakeImageProvider>(
     );
   return {
     worker,
+    aiUsage,
     provider,
     mediaUpload,
     query,
@@ -397,6 +401,35 @@ describe('CreativeImageGenerationWorker (CS3.2)', () => {
   });
 
   describe('failure and retry', () => {
+    it.each([
+      // The call may have run: one unknown row for that attempt.
+      ['timeout', true, 1],
+      ['unavailable', true, 1],
+      // Refused or never processed: the provider does not bill it.
+      ['rate_limited', true, 0],
+      ['rejected', false, 0],
+    ] as const)(
+      'records an ambiguous attempt for the cost ledger (%s)',
+      async (code, retryable, rows) => {
+        const provider = new FakeImageProvider();
+        Object.defineProperty(provider, 'id', { value: 'openai' });
+        provider.next = () =>
+          Promise.reject(new ImageGenerationProviderError(code, retryable));
+        const h = harness(provider, claimed({ attempts: 2, maxAttempts: 3 }));
+
+        await h.worker.processPending();
+
+        expect(h.aiUsage.entries).toHaveLength(rows);
+        if (rows)
+          expect(h.aiUsage.entries[0]).toMatchObject({
+            sourceType: 'image_generation_attempt',
+            sourceId: 'gen-1:2',
+            logicalId: 'gen-1',
+            cost: { status: 'unknown', reason: 'outcome_unknown' },
+          });
+      },
+    );
+
     it('returns a retryable failure with attempts left to the queue, with backoff and the code', async () => {
       const provider = new FakeImageProvider();
       provider.next = () =>

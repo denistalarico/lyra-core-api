@@ -452,6 +452,20 @@ export function isAppointmentHandoffMode(
   );
 }
 
+/** Attribution of a paid reading of one file the lead sent. */
+function mediaUsage(
+  asset: InboxMediaAssetEntity,
+  client: Pick<InboxConversationEntity, 'agencyClientId' | 'companyContextId'>,
+) {
+  return {
+    tenantId: asset.tenantId,
+    workspaceId: asset.workspaceId,
+    agencyClientId: client.agencyClientId ?? null,
+    companyContextId: client.companyContextId ?? null,
+    logicalId: asset.id,
+  };
+}
+
 @Injectable()
 export class InboxAgentRuntimeService {
   private readonly logger = new Logger(InboxAgentRuntimeService.name);
@@ -850,12 +864,16 @@ export class InboxAgentRuntimeService {
         this.config.visionFallbackEnabled
       ) {
         transcriptionProjection.push(
-          ...(await this.loadVisionFallback(media, derivatives)),
+          ...(await this.loadVisionFallback(media, derivatives, conversation)),
         );
       }
       if (this.provider.supportsMultimodal()) {
         transcriptionProjection.push(
-          ...(await this.loadDocumentReadings(media, derivatives)),
+          ...(await this.loadDocumentReadings(
+            media,
+            derivatives,
+            conversation,
+          )),
         );
       }
       const images = this.provider.supportsMultimodal()
@@ -1013,6 +1031,14 @@ export class InboxAgentRuntimeService {
       try {
         for (let repairAttempt = 0; repairAttempt < 2; repairAttempt += 1) {
           providerResult = await this.provider.decide({
+            usage: {
+              feature: 'leadflow.agent_decision',
+              tenantId: batch.tenantId,
+              workspaceId: batch.workspaceId,
+              agencyClientId: conversation.agencyClientId ?? null,
+              companyContextId: conversation.companyContextId ?? null,
+              logicalId: batch.id,
+            },
             tenantId: batch.tenantId,
             workspaceId: batch.workspaceId,
             correlationId,
@@ -3395,6 +3421,10 @@ export class InboxAgentRuntimeService {
   private async loadVisionFallback(
     media: InboxMediaAssetEntity[],
     derivatives: InboxMediaDerivativeEntity[],
+    client: Pick<
+      InboxConversationEntity,
+      'agencyClientId' | 'companyContextId'
+    >,
   ): Promise<Array<Record<string, unknown>>> {
     const output: Array<Record<string, unknown>> = [];
     for (const asset of media) {
@@ -3426,6 +3456,7 @@ export class InboxAgentRuntimeService {
       const file = await this.files.getPrivateAsset(asset.objectKey);
       const bytes = await readStream(file.body, this.config.maxImageBytes);
       const result = await this.provider.analyzeImage({
+        usage: mediaUsage(asset, client),
         tenantId: asset.tenantId,
         workspaceId: asset.workspaceId,
         assetId: asset.id,
@@ -3484,6 +3515,10 @@ export class InboxAgentRuntimeService {
   private async loadDocumentReadings(
     media: InboxMediaAssetEntity[],
     derivatives: InboxMediaDerivativeEntity[],
+    client: Pick<
+      InboxConversationEntity,
+      'agencyClientId' | 'companyContextId'
+    >,
   ): Promise<Array<Record<string, unknown>>> {
     const pdfs = media
       .filter(
@@ -3529,6 +3564,7 @@ export class InboxAgentRuntimeService {
         const file = await this.files.getPrivateAsset(asset.objectKey!);
         const bytes = await readStream(file.body, this.config.maxImageBytes);
         const result = await this.provider.readDocument({
+          usage: mediaUsage(asset, client),
           tenantId: asset.tenantId,
           workspaceId: asset.workspaceId,
           assetId: asset.id,

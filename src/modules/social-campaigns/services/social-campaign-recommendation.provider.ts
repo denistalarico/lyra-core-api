@@ -1,3 +1,8 @@
+import type {
+  AiSend,
+  AiUsageSubject,
+} from '../../ai-costs/ai-usage-recorder.service';
+import { AiUsageRecorder } from '../../ai-costs/ai-usage-recorder.service';
 import { Injectable } from '@nestjs/common';
 import {
   openAiGenerationControls,
@@ -20,6 +25,7 @@ export type SocialCampaignRecommendationUsage = {
 };
 
 export type SocialCampaignRecommendationProviderInput = {
+  usage: AiUsageSubject;
   requestId: string;
   evidence: Record<string, unknown>;
   evidenceKeys: string[];
@@ -42,6 +48,7 @@ export type SocialCampaignRecommendationProviderResult = {
 export class SocialCampaignRecommendationProvider {
   constructor(
     private readonly config: SocialCampaignRecommendationConfigService,
+    private readonly aiUsage: AiUsageRecorder,
   ) {}
 
   async generate(
@@ -60,59 +67,67 @@ export class SocialCampaignRecommendationProvider {
     const started = Date.now();
     if (this.config.mode === 'mock') return this.mock(input, started);
 
-    const { response, attempts } = await this.request(
-      '/chat/completions',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: this.config.model,
-          ...generationControls(this.config.model),
-          messages: [
-            { role: 'system', content: systemPrompt(input) },
-            { role: 'user', content: JSON.stringify(input.evidence) },
-          ],
-          response_format: {
-            type: 'json_schema',
-            json_schema: recommendationSchema(input.evidenceKeys),
+    return this.aiUsage.track(
+      { ...input.usage, feature: 'social.campaign_recommendation' },
+      this.config.model,
+      async (send) => {
+        const { response, attempts } = await this.request(
+          '/chat/completions',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: this.config.model,
+              ...generationControls(this.config.model),
+              messages: [
+                { role: 'system', content: systemPrompt(input) },
+                { role: 'user', content: JSON.stringify(input.evidence) },
+              ],
+              response_format: {
+                type: 'json_schema',
+                json_schema: recommendationSchema(input.evidenceKeys),
+              },
+            }),
           },
-        }),
-      },
-      input.requestId,
-    );
+          input.requestId,
+          send,
+        );
 
-    const body = (await response.json()) as Record<string, unknown>;
-    const content = readContent(body);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(content);
-    } catch {
-      throw new SocialCampaignRecommendationError(
-        'recommendation_schema_invalid',
-        attempts,
-      );
-    }
-    const normalized = normalizeResult(parsed, input);
-    return {
-      ...normalized,
-      provider: 'openai-compatible',
-      model: this.config.model,
-      promptVersion: SOCIAL_CAMPAIGN_RECOMMENDATION_PROMPT_VERSION,
-      usage: providerUsage(body),
-      latencyMs: Date.now() - started,
-      attempts,
-    };
+        const body = (await response.json()) as Record<string, unknown>;
+        const content = readContent(body);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(content);
+        } catch {
+          throw new SocialCampaignRecommendationError(
+            'recommendation_schema_invalid',
+            attempts,
+          );
+        }
+        const normalized = normalizeResult(parsed, input);
+        return {
+          ...normalized,
+          provider: 'openai-compatible',
+          model: this.config.model,
+          promptVersion: SOCIAL_CAMPAIGN_RECOMMENDATION_PROMPT_VERSION,
+          usage: providerUsage(body),
+          latencyMs: Date.now() - started,
+          attempts,
+        };
+      },
+    );
   }
 
   private async request(
     path: string,
     init: RequestInit,
     requestId: string,
+    send: AiSend,
   ): Promise<{ response: Response; attempts: number }> {
     let lastCode = 'recommendation_provider_unavailable';
     for (let attempt = 1; attempt <= this.config.maxAttempts; attempt += 1) {
       try {
-        const response = await fetch(`${this.config.endpoint}${path}`, {
+        const response = await send(`${this.config.endpoint}${path}`, {
           ...init,
           redirect: 'error',
           headers: {

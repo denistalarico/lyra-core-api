@@ -43,9 +43,7 @@ export type SocialAnalyticsInsightView = {
  * places to keep the contract in sync.
  *
  * The scope is taken but not used for a query, deliberately: it is what the
- * cost log is keyed by, and taking it in the signature means a future credit
- * ledger has the tenant already at hand rather than needing the endpoint
- * re-plumbed.
+ * AI cost ledger (written by the provider) and the log are keyed by.
  */
 @Injectable()
 export class SocialAnalyticsInsightService {
@@ -68,8 +66,16 @@ export class SocialAnalyticsInsightService {
       throw new SocialAnalyticsInsightError('insight_source_restricted');
     }
 
+    const requestId = randomUUID();
     const result = await this.provider.generate({
-      idempotencyKey: randomUUID(),
+      usage: {
+        tenantId: scope.tenantId,
+        workspaceId: scope.workspaceId,
+        agencyClientId: scope.agencyClientId,
+        companyContextId: scope.companyContextId,
+        logicalId: requestId,
+      },
+      idempotencyKey: requestId,
       sectionTitle: request.sectionTitle,
       channelLabel: request.channelLabel,
       period: { since: request.since, until: request.until },
@@ -81,9 +87,6 @@ export class SocialAnalyticsInsightService {
       result.usage.outputTokens ?? 0,
     );
 
-    // Logged rather than written to a table: §6.3 defers the credit ledger, and
-    // a log line carries the tenant, the model and the cents needed to
-    // reconstruct a charge when that ledger arrives.
     this.logger.log(
       `social_analytics_insight tenant=${scope.tenantId} client=${
         scope.agencyClientId ?? '-'

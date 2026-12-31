@@ -1,3 +1,7 @@
+import type {
+  AiUsageContext,
+  AiUsageSubject,
+} from '../../ai-costs/ai-usage-recorder.service';
 import type { AgentDisposition } from '../../leadflow-agents/catalog/agent-disposition.catalog';
 import type { InboundKind } from '../../leadflow-agents/catalog/agent-inbound-filter.catalog';
 import type { AgentIntent } from '../../leadflow-agents/catalog/agent-scope.catalog';
@@ -17,6 +21,8 @@ export type InboxProviderUsage = {
 };
 
 export type AudioTranscriptionInput = {
+  /** Attribution of the paid call in the AI cost ledger. */
+  usage: AiUsageSubject;
   tenantId: string;
   workspaceId: string;
   assetId: string;
@@ -49,6 +55,8 @@ export interface AudioTranscriptionProvider {
 }
 
 export type VisionAnalysisInput = {
+  /** Attribution of the paid call in the AI cost ledger. */
+  usage: AiUsageSubject;
   tenantId: string;
   workspaceId: string;
   assetId: string;
@@ -226,6 +234,8 @@ export type AgentDecisionV1 = {
 };
 
 export type AgentDecisionInput = {
+  /** Attribution of the paid call in the AI cost ledger. */
+  usage: AiUsageContext;
   tenantId: string;
   workspaceId: string;
   correlationId: string;

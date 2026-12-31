@@ -1,3 +1,12 @@
+import {
+  AiUsageRecorder,
+  type AiUsageSubject,
+} from '../../ai-costs/ai-usage-recorder.service';
+import {
+  openAiAudioRate,
+  openAiTokenRates,
+} from '../../ai-costs/ai-price-catalog';
+import type { AiFeature } from '../../ai-costs/ai-features';
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -16,13 +25,14 @@ import type { MeetingAiExecution, MeetingAiResult } from '../meeting-ai.types';
 export const MEETING_TRANSCRIPTION_MODEL = 'gpt-transcribe';
 export const MEETING_SUMMARY_MODEL = 'gpt-6-luna';
 /** US$: transcription per audio minute, summary per million tokens. */
+const SUMMARY_RATES = openAiTokenRates(MEETING_SUMMARY_MODEL)!;
 export const MEETING_AI_RATES = {
   date: '2026-12-30',
-  transcriptionPerMinute: 0.0045,
-  summaryInput: 0.1,
-  summaryCached: 0.01,
-  summaryCacheWrite: 0.125,
-  summaryOutput: 0.5,
+  transcriptionPerMinute: openAiAudioRate(MEETING_TRANSCRIPTION_MODEL)!,
+  summaryInput: SUMMARY_RATES.input,
+  summaryCached: SUMMARY_RATES.cached,
+  summaryCacheWrite: SUMMARY_RATES.cacheWrite!,
+  summaryOutput: SUMMARY_RATES.output,
 };
 const evidenceSchema = {
   type: 'object',
@@ -70,7 +80,10 @@ export type MeetingAiProviderResponse = {
 
 @Injectable()
 export class TeamChatMeetingAiProviderService {
-  constructor(private readonly config: ConfigService) {}
+  constructor(
+    private readonly config: ConfigService,
+    private readonly aiUsage: AiUsageRecorder,
+  ) {}
 
   availability() {
     const missing: string[] = [];
@@ -211,7 +224,12 @@ export class TeamChatMeetingAiProviderService {
     );
   }
 
-  async transcribe(audio: Buffer): Promise<MeetingAiProviderResponse> {
+  /** `seconds`: the chunk sent, used when the provider reports no duration. */
+  async transcribe(
+    audio: Buffer,
+    usage: AiUsageSubject,
+    seconds: number,
+  ): Promise<MeetingAiProviderResponse> {
     if (audio.length > 24 * 1024 * 1024)
       throw new Error('Trecho de áudio excede o limite permitido.');
     const form = new FormData();
@@ -223,10 +241,20 @@ export class TeamChatMeetingAiProviderService {
     form.append('model', MEETING_TRANSCRIPTION_MODEL);
     form.append('languages[]', 'pt');
     form.append('response_format', 'json');
-    return this.post('audio/transcriptions', form);
+    return this.post(
+      'audio/transcriptions',
+      form,
+      'agency.meeting_transcription',
+      MEETING_TRANSCRIPTION_MODEL,
+      usage,
+      seconds,
+    );
   }
 
-  async summarize(transcript: string): Promise<MeetingAiProviderResponse> {
+  async summarize(
+    transcript: string,
+    usage: AiUsageSubject,
+  ): Promise<MeetingAiProviderResponse> {
     return this.post(
       'responses',
       JSON.stringify({
@@ -249,35 +277,49 @@ export class TeamChatMeetingAiProviderService {
           },
         },
       }),
+      'agency.meeting_summary',
+      MEETING_SUMMARY_MODEL,
+      usage,
     );
   }
 
   private async post(
     path: string,
     body: string | FormData,
+    feature: AiFeature,
+    model: string,
+    usage: AiUsageSubject,
+    audioSeconds?: number,
   ): Promise<MeetingAiProviderResponse> {
     const key = process.env.OPENAI_API_KEY?.trim();
     if (!key)
       throw new ServiceUnavailableException(
         'Credencial da OpenAI indisponível.',
       );
-    const response = await fetch(`https://api.openai.com/v1/${path}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${key}`,
-        ...(typeof body === 'string'
-          ? { 'Content-Type': 'application/json' }
-          : {}),
+    return this.aiUsage.track(
+      { ...usage, feature },
+      model,
+      async (send, measure) => {
+        if (audioSeconds !== undefined) measure({ audioSeconds });
+        const response = await send(`https://api.openai.com/v1/${path}`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${key}`,
+            ...(typeof body === 'string'
+              ? { 'Content-Type': 'application/json' }
+              : {}),
+          },
+          body,
+          signal: AbortSignal.timeout(180_000),
+        });
+        const requestId = response.headers.get('x-request-id');
+        const data: unknown = await response.json();
+        // The caller treats transport/non-2xx outcomes as uncertain, with no automatic paid retry.
+        if (!response.ok || !data || typeof data !== 'object')
+          throw new Error('A OpenAI não concluiu esta etapa.');
+        return { data: data as Record<string, unknown>, requestId };
       },
-      body,
-      signal: AbortSignal.timeout(180_000),
-    });
-    const requestId = response.headers.get('x-request-id');
-    const data: unknown = await response.json();
-    // The caller treats transport/non-2xx outcomes as uncertain, with no automatic paid retry.
-    if (!response.ok || !data || typeof data !== 'object')
-      throw new Error('A OpenAI não concluiu esta etapa.');
-    return { data: data as Record<string, unknown>, requestId };
+    );
   }
 }
 

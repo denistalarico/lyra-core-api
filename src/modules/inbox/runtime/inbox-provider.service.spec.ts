@@ -1,4 +1,8 @@
 import { InboxProviderService } from './inbox-provider.service';
+import {
+  TEST_AI_SUBJECT,
+  fakeAiUsage,
+} from '../../ai-costs/testing/ai-usage.fake';
 
 const config = {
   transcriptionMode: 'mock',
@@ -23,8 +27,13 @@ describe('InboxProviderService', () => {
     jest.clearAllMocks();
   });
   it('transcribes valid synthetic audio without touching the original asset', async () => {
-    const provider = new InboxProviderService(config as never, budget as never);
+    const provider = new InboxProviderService(
+      config as never,
+      budget as never,
+      fakeAiUsage(),
+    );
     const result = await provider.transcribe({
+      usage: TEST_AI_SUBJECT,
       tenantId: 't',
       workspaceId: 'w',
       assetId: 'a',
@@ -43,8 +52,13 @@ describe('InboxProviderService', () => {
   });
 
   it('represents inaudible audio as an empty result instead of invented text', async () => {
-    const provider = new InboxProviderService(config as never, budget as never);
+    const provider = new InboxProviderService(
+      config as never,
+      budget as never,
+      fakeAiUsage(),
+    );
     const result = await provider.transcribe({
+      usage: TEST_AI_SUBJECT,
       tenantId: 't',
       workspaceId: 'w',
       assetId: 'a',
@@ -59,8 +73,13 @@ describe('InboxProviderService', () => {
   });
 
   it('uses images in the same multimodal decision run in mock mode', async () => {
-    const provider = new InboxProviderService(config as never, budget as never);
+    const provider = new InboxProviderService(
+      config as never,
+      budget as never,
+      fakeAiUsage(),
+    );
     const result = await provider.decide({
+      usage: { ...TEST_AI_SUBJECT, feature: 'leadflow.agent_decision' },
       tenantId: 't',
       workspaceId: 'w',
       correlationId: 'c',
@@ -99,10 +118,12 @@ describe('InboxProviderService', () => {
         visionFallbackEnabled: false,
       } as never,
       budget as never,
+      fakeAiUsage(),
     );
     expect(disabled.supportsMultimodal()).toBe(false);
     await expect(
       disabled.analyzeImage({
+        usage: TEST_AI_SUBJECT,
         tenantId: 't',
         workspaceId: 'w',
         assetId: 'a',
@@ -120,9 +141,11 @@ describe('InboxProviderService', () => {
         visionProcessorVersion: 'vision-test-v1',
       } as never,
       budget as never,
+      fakeAiUsage(),
     );
     await expect(
       enabled.analyzeImage({
+        usage: TEST_AI_SUBJECT,
         tenantId: 't',
         workspaceId: 'w',
         assetId: 'a',
@@ -152,9 +175,11 @@ describe('InboxProviderService', () => {
         timeoutMs: 1_000,
       } as never,
       budget as never,
+      fakeAiUsage(),
     );
     await expect(
       provider.transcribe({
+        usage: TEST_AI_SUBJECT,
         tenantId: 't',
         workspaceId: 'w',
         assetId: 'a',
@@ -296,7 +321,9 @@ describe('InboxProviderService', () => {
       idempotencyKey: 'i',
     };
 
-    await expect(provider.readDocument(input)).resolves.toMatchObject({
+    await expect(
+      provider.readDocument({ ...input, usage: TEST_AI_SUBJECT }),
+    ).resolves.toMatchObject({
       text: 'OD -1,25  OE -1,00',
       readable: true,
       model: 'gpt-5.6-terra',
@@ -322,7 +349,9 @@ describe('InboxProviderService', () => {
       expect.objectContaining({ operation: 'vision' }),
     );
 
-    await expect(provider.readDocument(input)).resolves.toMatchObject({
+    await expect(
+      provider.readDocument({ ...input, usage: TEST_AI_SUBJECT }),
+    ).resolves.toMatchObject({
       text: '',
       readable: false,
     });
@@ -410,6 +439,7 @@ describe('InboxProviderService', () => {
           imageDetail: 'low',
         } as never,
         budget as never,
+        fakeAiUsage(),
       );
       const result = await provider.decide(decisionInput());
       const init = fetchMock.mock.calls[0][1] as RequestInit;
@@ -819,6 +849,7 @@ describe('InboxProviderService', () => {
         imageDetail: 'low',
       } as never,
       budget as never,
+      fakeAiUsage(),
     );
     await expect(provider.decide(decisionInput())).rejects.toMatchObject({
       code: 'provider_refusal',
@@ -881,6 +912,7 @@ describe('InboxProviderService', () => {
         imageDetail: 'low',
       } as never,
       exhaustedBudget as never,
+      fakeAiUsage(),
     );
     await expect(provider.decide(decisionInput())).rejects.toMatchObject({
       code: 'provider_budget_exhausted',
@@ -891,6 +923,10 @@ describe('InboxProviderService', () => {
 
 function decisionInput() {
   return {
+    usage: {
+      ...TEST_AI_SUBJECT,
+      feature: 'leadflow.agent_decision' as const,
+    },
     tenantId: 't',
     workspaceId: 'w',
     correlationId: 'c',
@@ -921,6 +957,7 @@ function decisionInput() {
 
 function transcriptionInput() {
   return {
+    usage: TEST_AI_SUBJECT,
     tenantId: 't',
     workspaceId: 'w',
     assetId: 'a',
@@ -946,6 +983,7 @@ function liveTranscriptionProvider(overrides: Record<string, unknown> = {}) {
       ...overrides,
     } as never,
     budget as never,
+    fakeAiUsage(),
   );
 }
 
@@ -962,6 +1000,7 @@ function liveDecisionProvider() {
       imageDetail: 'low',
     } as never,
     budget as never,
+    fakeAiUsage(),
   );
 }
 

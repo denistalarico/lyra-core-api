@@ -84,6 +84,16 @@ export class InboxAttendanceAnalysisService {
     let result: Awaited<ReturnType<InboxProviderService['analyzeAttendance']>>;
     try {
       result = await this.provider.analyzeAttendance({
+        usage: {
+          feature: 'leadflow.attendance_review',
+          tenantId: ctx.tenantId,
+          workspaceId,
+          agencyClientId: agent.agencyClientId ?? null,
+          companyContextId: agent.companyContextId ?? null,
+          logicalId: randomUUID(),
+          executorUserId: ctx.userId,
+          metadata: { agentId: agent.id },
+        },
         tenantId: ctx.tenantId,
         workspaceId,
         correlationId,
@@ -153,6 +163,8 @@ export class InboxAttendanceAnalysisService {
 
     let repair: string | undefined;
     let calls = 0;
+    // The draft and its correction are one operation.
+    const draftId = randomUUID();
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const prompt = buildAttendanceFlowDraftPrompt({
         businessMode,
@@ -171,6 +183,16 @@ export class InboxAttendanceAnalysisService {
       try {
         calls += 1;
         result = await this.provider.analyzeAttendance({
+          usage: {
+            feature: 'leadflow.flow_draft',
+            tenantId: ctx.tenantId,
+            workspaceId,
+            agencyClientId: agent.agencyClientId ?? null,
+            companyContextId: agent.companyContextId ?? null,
+            logicalId: draftId,
+            executorUserId: ctx.userId,
+            metadata: { agentId: agent.id },
+          },
           tenantId: ctx.tenantId,
           workspaceId,
           correlationId,

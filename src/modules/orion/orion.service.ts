@@ -1,3 +1,4 @@
+import type { AiUsageSubject } from '../ai-costs/ai-usage-recorder.service';
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -187,6 +188,7 @@ export class OrionService {
         rounds = round;
         const completion = await this.provider
           .complete({
+            usage: orionUsageSubject(reservation),
             messages,
             tools: definitions,
             allowTools: round < this.config.maxRounds,
@@ -384,6 +386,26 @@ export class OrionService {
     const first = name?.trim().split(/\s+/)[0];
     return first ? first.slice(0, 40) : null;
   }
+}
+
+/** Attribution of the provider calls of one reserved turn. */
+export function orionUsageSubject(
+  reservation: OrionReservation,
+): AiUsageSubject {
+  return {
+    tenantId: reservation.scope.tenantId,
+    workspaceId: reservation.scope.workspaceId,
+    agencyClientId: reservation.scope.agencyClientId,
+    companyContextId: reservation.scope.companyContextId,
+    logicalId: reservation.analysisId ?? reservation.id,
+    executorUserId: reservation.scope.userId,
+    metadata: {
+      turnId: reservation.id,
+      surface: reservation.scope.surface,
+      principal: reservation.scope.principal,
+      promptVersion: reservation.promptVersion,
+    },
+  };
 }
 
 /** The turn's scope, from the authenticated principal only. */

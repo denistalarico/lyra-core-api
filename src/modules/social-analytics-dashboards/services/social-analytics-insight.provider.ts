@@ -1,3 +1,8 @@
+import type {
+  AiSend,
+  AiUsageSubject,
+} from '../../ai-costs/ai-usage-recorder.service';
+import { AiUsageRecorder } from '../../ai-costs/ai-usage-recorder.service';
 import { Injectable } from '@nestjs/common';
 import { SocialAnalyticsInsightConfigService } from './social-analytics-insight-config.service';
 import { SocialAnalyticsInsightError } from './social-analytics-insight.errors';
@@ -18,6 +23,7 @@ export interface InsightMetricInput {
 }
 
 export interface InsightGenerationInput {
+  usage: AiUsageSubject;
   idempotencyKey: string;
   /** The dashboard section's title — "Redes Sociais", "Ads", a channel name. */
   sectionTitle: string;
@@ -68,7 +74,10 @@ export interface InsightGenerationResult {
  */
 @Injectable()
 export class SocialAnalyticsInsightProvider {
-  constructor(private readonly config: SocialAnalyticsInsightConfigService) {}
+  constructor(
+    private readonly config: SocialAnalyticsInsightConfigService,
+    private readonly aiUsage: AiUsageRecorder,
+  ) {}
 
   async generate(
     input: InsightGenerationInput,
@@ -101,71 +110,85 @@ export class SocialAnalyticsInsightProvider {
       };
     }
 
-    const { response, attempts } = await this.request(
-      '/chat/completions',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: this.config.model,
-          messages: [
-            { role: 'system', content: systemPrompt() },
-            {
-              role: 'user',
-              content: userPrompt(input, this.config.maxContextChars),
-            },
-          ],
-          response_format: {
-            type: 'json_schema',
-            json_schema: INSIGHT_SCHEMA,
+    return this.aiUsage.track(
+      { ...input.usage, feature: 'social.analytics_insight' },
+      this.config.model,
+      async (send) => {
+        const { response, attempts } = await this.request(
+          '/chat/completions',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: this.config.model,
+              messages: [
+                { role: 'system', content: systemPrompt() },
+                {
+                  role: 'user',
+                  content: userPrompt(input, this.config.maxContextChars),
+                },
+              ],
+              response_format: {
+                type: 'json_schema',
+                json_schema: INSIGHT_SCHEMA,
+              },
+            }),
           },
-        }),
+          input.idempotencyKey,
+          send,
+        );
+
+        const body = (await response.json()) as Record<string, unknown>;
+        const raw = messageContent(body);
+
+        if (typeof raw !== 'string')
+          throw new SocialAnalyticsInsightError(
+            'insight_response_missing',
+            attempts,
+          );
+
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          throw new SocialAnalyticsInsightError(
+            'insight_schema_invalid',
+            attempts,
+          );
+        }
+
+        const text = (parsed as { body?: unknown } | null)?.body;
+        if (typeof text !== 'string' || !text.trim())
+          throw new SocialAnalyticsInsightError(
+            'insight_schema_invalid',
+            attempts,
+          );
+
+        return {
+          body: text.trim(),
+          provider: 'openai-compatible',
+          model: this.config.model,
+          promptVersion: SOCIAL_ANALYTICS_INSIGHT_PROMPT_VERSION,
+          usage: providerUsage(body),
+          latencyMs: Date.now() - started,
+          attempts,
+        };
       },
-      input.idempotencyKey,
     );
-
-    const body = (await response.json()) as Record<string, unknown>;
-    const raw = messageContent(body);
-
-    if (typeof raw !== 'string')
-      throw new SocialAnalyticsInsightError(
-        'insight_response_missing',
-        attempts,
-      );
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new SocialAnalyticsInsightError('insight_schema_invalid', attempts);
-    }
-
-    const text = (parsed as { body?: unknown } | null)?.body;
-    if (typeof text !== 'string' || !text.trim())
-      throw new SocialAnalyticsInsightError('insight_schema_invalid', attempts);
-
-    return {
-      body: text.trim(),
-      provider: 'openai-compatible',
-      model: this.config.model,
-      promptVersion: SOCIAL_ANALYTICS_INSIGHT_PROMPT_VERSION,
-      usage: providerUsage(body),
-      latencyMs: Date.now() - started,
-      attempts,
-    };
   }
 
   private async request(
     path: string,
     init: RequestInit,
     idempotencyKey: string,
+    send: AiSend,
   ): Promise<{ response: Response; attempts: number }> {
     let lastCode: Parameters<typeof failure>[0] =
       'insight_provider_unavailable';
 
     for (let attempt = 1; attempt <= this.config.maxAttempts; attempt += 1) {
       try {
-        const response = await fetch(`${this.config.endpoint}${path}`, {
+        const response = await send(`${this.config.endpoint}${path}`, {
           ...init,
           // A redirect would re-send the Authorization header to whatever host
           // the provider named; erroring is the only safe answer.

@@ -20,6 +20,7 @@ import { LeadFlowBriefingJobStateMachine } from './leadflow-briefing-job-state-m
 import { LeadFlowBriefingSourceService } from './leadflow-briefing-source.service';
 import { LeadFlowBriefingSuggestionService } from './leadflow-briefing-suggestion.service';
 import { describePostgresIntegration } from '../../../testing/postgres-integration';
+import { fakeAiUsage } from '../../ai-costs/testing/ai-usage.fake';
 
 const run = describePostgresIntegration();
 
@@ -36,7 +37,9 @@ function fakeExtractionConfig(overrides: Record<string, unknown> = {}) {
 }
 
 function fakePlatformContext(allowed = true) {
-  return { isTenantProductAvailable: jest.fn().mockResolvedValue(allowed) } as never;
+  return {
+    isTenantProductAvailable: jest.fn().mockResolvedValue(allowed),
+  } as never;
 }
 
 run('LeadFlowBriefingExtractionWorker PostgreSQL', () => {
@@ -57,6 +60,7 @@ run('LeadFlowBriefingExtractionWorker PostgreSQL', () => {
   ) {
     const provider = new LeadFlowBriefingExtractionProvider(
       fakeExtractionConfig(opts.configOverrides),
+      fakeAiUsage(),
     );
     return new LeadFlowBriefingExtractionWorker(
       AgencyDataSource,

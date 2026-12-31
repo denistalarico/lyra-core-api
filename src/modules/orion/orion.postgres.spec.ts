@@ -8,7 +8,6 @@ import {
 import { AgencyDataSource } from '../../database/agency-typeorm.datasource';
 import { CreateOrionTurnsAndHelpSearch1800700000000 } from '../../database/migrations/1800700000000-create-orion-turns-and-help-search';
 import { describePostgresIntegration } from '../../testing/postgres-integration';
-import type { AiCostLedgerService } from '../ai-costs/ai-cost-ledger.service';
 import { HelpArticle } from '../knowledge/help/entities';
 import {
   OrionBudgetService,
@@ -57,18 +56,14 @@ describePostgresIntegration()(
     };
 
     const budget = (overrides: Partial<OrionConfigService> = {}) =>
-      new OrionBudgetService(
-        scoped(),
-        {
-          turnReserveUsd: 0.08,
-          tenantMonthlyBudgetUsd: 0.1,
-          userHourlyLimit: 30,
-          prices: () => null,
-          pricingVersion: () => null,
-          ...overrides,
-        } as unknown as OrionConfigService,
-        { record: jest.fn() } as unknown as AiCostLedgerService,
-      );
+      new OrionBudgetService(scoped(), {
+        turnReserveUsd: 0.08,
+        tenantMonthlyBudgetUsd: 0.1,
+        userHourlyLimit: 30,
+        prices: () => null,
+        pricingVersion: () => null,
+        ...overrides,
+      } as unknown as OrionConfigService);
 
     const scope = (
       tenantId: string,

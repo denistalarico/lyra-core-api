@@ -166,6 +166,12 @@ export class SocialCopyGenerationWorker {
         throw new SocialCopyGenerationError('generation_fields_empty');
 
       const result = await this.provider.generate({
+        usage: {
+          ...scope,
+          logicalId: run.id,
+          executorUserId: run.requestedById,
+          contentItemId: run.contentItemId,
+        },
         idempotencyKey: run.idempotencyKey,
         context: work.context,
         fields: work.fields,

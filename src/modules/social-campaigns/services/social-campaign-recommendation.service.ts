@@ -136,6 +136,14 @@ export class SocialCampaignRecommendationService {
 
     try {
       const result = await this.provider.generate({
+        usage: {
+          tenantId: scope.tenantId,
+          workspaceId: scope.workspaceId,
+          agencyClientId: scope.agencyClientId,
+          companyContextId: scope.companyContextId ?? null,
+          logicalId: run.id,
+          executorUserId: userId,
+        },
         requestId: dto.requestId,
         evidence,
         evidenceKeys: Object.keys(evidence.evidenceIndex),

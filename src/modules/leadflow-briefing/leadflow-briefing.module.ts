@@ -1,3 +1,4 @@
+import { AiCostsModule } from '../ai-costs/ai-costs.module';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { FilesModule } from '../../common/files/files.module';
@@ -38,6 +39,7 @@ import { SsrfSafeUrlFetcherService } from './services/ssrf-safe-url-fetcher.serv
  */
 @Module({
   imports: [
+    AiCostsModule,
     LeadFlowSettingsModule,
     FilesModule,
     PermissionsModule,

@@ -1,3 +1,4 @@
+import { AiCostsModule } from '../ai-costs/ai-costs.module';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AnalyticsReportsModule } from '../analytics-reports/analytics-reports.module';
@@ -38,6 +39,7 @@ import { SocialAnalyticsReportService } from './services/social-analytics-report
  */
 @Module({
   imports: [
+    AiCostsModule,
     PermissionsModule,
     FilesModule,
     DocumentLayoutsModule,

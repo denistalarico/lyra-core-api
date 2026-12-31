@@ -7,6 +7,7 @@ import type {
   AiCostStatus,
   AiCostUnknownReason,
 } from './entities';
+import type { AiEconomicClass } from './ai-features';
 
 /**
  * How much a recorded amount can be trusted, derived from its source (never
@@ -107,6 +108,52 @@ export type AiCostFilter = {
   contentItemId?: string;
   sourceDomain?: string;
   logical?: readonly { type: string; id: string }[];
+  product?: string;
+  feature?: string;
+  provider?: string;
+  model?: string;
+  economicClass?: AiEconomicClass;
+  outcome?: AiCostOutcome;
+  /** `unknown` = paid calls whose cost cannot be stated. */
+  confidence?: AiCostConfidence | 'unknown';
+};
+
+/** Dimensions of the consolidated report. */
+export const AI_COST_REPORT_DIMENSIONS = [
+  'month',
+  'day',
+  'product',
+  'feature',
+  'provider',
+  'model',
+  'tenant',
+  'client',
+  'economicClass',
+  'outcome',
+  'confidence',
+] as const;
+
+export type AiCostReportDimension = (typeof AI_COST_REPORT_DIMENSIONS)[number];
+
+/**
+ * Who may be read. `platform` (every tenant) is for the operator's own tools
+ * only: no HTTP route may pass it.
+ */
+export type AiCostReportScope =
+  | 'platform'
+  | { tenantId: string; workspaceId?: string };
+
+export type AiCostReportFilter = Omit<AiCostFilter, 'tenantId' | 'workspaceId'>;
+
+export type AiCostReportRow = {
+  keys: Partial<Record<AiCostReportDimension, string | null>>;
+  /** Reference cost: the sum of what is in USD. Unknown rows add nothing. */
+  usd: string | null;
+  /** Rows in another currency (no FX): listed, never converted or summed. */
+  nonUsdAttempts: number;
+  attempts: number;
+  operations: number;
+  unknownAttempts: number;
 };
 
 export type AiCostGroupBy =
@@ -139,6 +186,45 @@ export const EMPTY_AI_COST_SUMMARY: AiCostSummary = Object.freeze({
   operations: 0,
   generations: 0,
 }) as AiCostSummary;
+
+/**
+ * Product, feature and class live in `metadata`. Rows written before they
+ * existed are read by their source; their class stays `undetermined`.
+ */
+const PRODUCT_SQL = `COALESCE(metadata->>'product', CASE
+  WHEN source_domain LIKE 'social.%' THEN 'social'
+  WHEN source_domain LIKE 'agency.%' THEN 'agency'
+  WHEN source_domain LIKE 'leadflow.%' THEN 'leadflow'
+  ELSE source_domain END)`;
+const FEATURE_SQL = `COALESCE(metadata->>'feature', CASE source_type
+  WHEN 'image_generation' THEN 'social.image_generation'
+  WHEN 'video_operation' THEN 'social.video_generation'
+  WHEN 'template_ai_assist_run' THEN 'agency.contract_assist'
+  WHEN 'form_email_ai_extraction' THEN 'agency.form_email_extraction'
+  WHEN 'orion_turn' THEN CASE logical_type
+    WHEN 'orion_analysis' THEN 'orion.analysis' ELSE 'orion.chat' END
+  ELSE source_domain || ':' || operation_kind END)`;
+const CLASS_SQL = `COALESCE(metadata->>'economicClass', 'undetermined')`;
+/** Same reading as `confidenceOf`, in SQL. */
+const CONFIDENCE_SQL = `CASE
+  WHEN cost_status = 'unknown' THEN 'unknown'
+  WHEN cost_source IN ('provider_reported', 'reconciled') THEN 'authoritative'
+  WHEN cost_source = 'lyra_calculated' THEN 'calculated'
+  ELSE 'estimated' END`;
+
+const REPORT_KEY: Record<AiCostReportDimension, string> = {
+  month: `to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM')`,
+  day: `to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
+  product: PRODUCT_SQL,
+  feature: FEATURE_SQL,
+  provider: 'provider',
+  model: 'model',
+  tenant: 'tenant_id::text',
+  client: 'agency_client_id::text',
+  economicClass: CLASS_SQL,
+  outcome: 'outcome',
+  confidence: CONFIDENCE_SQL,
+};
 
 const MAX_ENTRIES = 1000;
 const MAX_PAGE = 200;
@@ -389,6 +475,50 @@ export class AiCostLedgerService {
     return result;
   }
 
+  /**
+   * The consolidated view of consumption: any filter, grouped by any set of
+   * dimensions, largest known cost first.
+   */
+  async report(
+    scope: AiCostReportScope,
+    filter: AiCostReportFilter,
+    groupBy: readonly AiCostReportDimension[],
+  ): Promise<AiCostReportRow[]> {
+    const keys = [...new Set(groupBy)];
+    if (keys.some((key) => !(key in REPORT_KEY)))
+      throw new BadRequestException('Dimensão de relatório inválida.');
+    const { where, params } = this.where(filter, scope);
+    const select = keys
+      .map((key, i) => `${REPORT_KEY[key]} AS k${i}, `)
+      .join('');
+    const group = keys.length
+      ? `GROUP BY ${keys.map((_, i) => `k${i}`).join(', ')}`
+      : '';
+    const rows = await this.dataSource.query<Record<string, unknown>[]>(
+      `SELECT ${select}
+              sum(provider_cost) FILTER (WHERE provider_currency = 'USD')::text AS usd,
+              count(*) FILTER (WHERE provider_currency <> 'USD')::int AS non_usd,
+              count(*)::int AS attempts,
+              count(DISTINCT source_domain || ':' || logical_type || ':' || logical_id)::int AS operations,
+              count(*) FILTER (WHERE cost_status = 'unknown')::int AS unknown_attempts
+         FROM ai_operational_costs
+        WHERE ${where}
+        ${group}
+        ORDER BY sum(provider_cost) DESC NULLS LAST, count(*) DESC`,
+      params,
+    );
+    return rows.map((row) => ({
+      keys: Object.fromEntries(
+        keys.map((key, i) => [key, row[`k${i}`] as string | null]),
+      ),
+      usd: row.usd as string | null,
+      nonUsdAttempts: Number(row.non_usd),
+      attempts: Number(row.attempts),
+      operations: Number(row.operations),
+      unknownAttempts: Number(row.unknown_attempts),
+    }));
+  }
+
   /** Rows for an aggregate's drill-down, bounded (no pagination). */
   async entries(filter: AiCostFilter): Promise<AiCostEntryView[]> {
     const { where, params } = this.where(filter);
@@ -429,13 +559,22 @@ export class AiCostLedgerService {
     };
   }
 
-  private where(filter: AiCostFilter): { where: string; params: unknown[] } {
-    const params: unknown[] = [filter.tenantId, filter.workspaceId];
-    const clauses = ['tenant_id = $1', 'workspace_id = $2'];
+  private where(
+    filter: AiCostReportFilter,
+    scope: AiCostReportScope = filter as AiCostFilter,
+  ): { where: string; params: unknown[] } {
+    const params: unknown[] = [];
+    const clauses: string[] = [];
     const add = (sql: (n: number) => string, value: unknown) => {
       params.push(value);
       clauses.push(sql(params.length));
     };
+    if (scope !== 'platform') {
+      // Every tenant read is closed: a missing id matches nothing.
+      add((n) => `tenant_id = $${n}`, scope.tenantId ?? null);
+      if ('workspaceId' in scope)
+        add((n) => `workspace_id = $${n}`, scope.workspaceId ?? null);
+    }
     if (filter.from) add((n) => `occurred_at >= $${n}`, filter.from);
     if (filter.to) add((n) => `occurred_at < $${n}`, filter.to);
     if (filter.agencyClientId === null)
@@ -470,7 +609,16 @@ export class AiCostLedgerService {
         );
       }
     }
-    return { where: clauses.join(' AND '), params };
+    if (filter.product) add((n) => `${PRODUCT_SQL} = $${n}`, filter.product);
+    if (filter.feature) add((n) => `${FEATURE_SQL} = $${n}`, filter.feature);
+    if (filter.provider) add((n) => `provider = $${n}`, filter.provider);
+    if (filter.model) add((n) => `model = $${n}`, filter.model);
+    if (filter.economicClass)
+      add((n) => `${CLASS_SQL} = $${n}`, filter.economicClass);
+    if (filter.outcome) add((n) => `outcome = $${n}`, filter.outcome);
+    if (filter.confidence)
+      add((n) => `${CONFIDENCE_SQL} = $${n}`, filter.confidence);
+    return { where: clauses.join(' AND ') || 'true', params };
   }
 }
 

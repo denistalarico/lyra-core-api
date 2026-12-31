@@ -201,6 +201,13 @@ export class InboxCommentAgentService {
       }
 
       const composed = await this.provider.composeCommentReply({
+        usage: {
+          tenantId: action.tenantId,
+          workspaceId: action.workspaceId,
+          agencyClientId: action.agencyClientId ?? null,
+          companyContextId: action.companyContextId ?? null,
+          logicalId: action.id,
+        },
         tenantId: action.tenantId,
         workspaceId: action.workspaceId,
         idempotencyKey: `comment-agent:${action.id}:compose`,

@@ -5,6 +5,7 @@ import { ClientAreaBridgeRegistryModule } from '../../common/client-area-bridge/
 import { OperationalContextResolver } from '../../common/context/operational-context.resolver';
 import { AiCostLedgerService } from '../ai-costs/ai-cost-ledger.service';
 import { AiCostsModule } from '../ai-costs/ai-costs.module';
+import { AiUsageRecorder } from '../ai-costs/ai-usage-recorder.service';
 import { CrmModule } from '../crm/crm.module';
 import { CrmService } from '../crm/crm.service';
 import { LeadFlowAgendaModule } from '../leadflow-agenda/leadflow-agenda.module';
@@ -62,7 +63,7 @@ describe('OrionModule wiring', () => {
       imports: [FixtureDatabase, ClientAreaBridgeRegistryModule, OrionModule],
     })
       .overrideModule(AiCostsModule)
-      .useModule(fixture(AiCostLedgerService))
+      .useModule(fixture(AiCostLedgerService, AiUsageRecorder))
       .overrideModule(PermissionsModule)
       // The real module also exports ContextModule, which the guard needs.
       .useModule(

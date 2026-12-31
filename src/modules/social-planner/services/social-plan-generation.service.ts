@@ -204,6 +204,14 @@ export class SocialPlanGenerationService {
     let result: PlanGenerationResult;
     try {
       result = await this.provider.generate({
+        usage: {
+          tenantId: plan.tenantId,
+          workspaceId: plan.workspaceId,
+          agencyClientId: scope.agencyClientId,
+          companyContextId: scope.companyContextId,
+          logicalId: run.id,
+          executorUserId: actorUserId,
+        },
         idempotencyKey: run.idempotencyKey,
         context,
         instruction: dto.instruction?.trim() || null,

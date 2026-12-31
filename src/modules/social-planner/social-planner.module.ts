@@ -1,3 +1,4 @@
+import { AiCostsModule } from '../ai-costs/ai-costs.module';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { PermissionsModule } from '../permissions';
@@ -46,6 +47,7 @@ import { SocialInsightsScheduler } from './services/social-insights.scheduler';
 
 @Module({
   imports: [
+    AiCostsModule,
     PermissionsModule,
     SocialApprovalsModule,
     TypeOrmModule.forFeature(
@@ -99,7 +101,11 @@ import { SocialInsightsScheduler } from './services/social-insights.scheduler';
       'agency',
     ),
   ],
-  controllers: [SocialPlannerController, SocialContentReferenceController, NewsTickerController],
+  controllers: [
+    SocialPlannerController,
+    SocialContentReferenceController,
+    NewsTickerController,
+  ],
   providers: [
     // AR4 — filled by the Social/Projects join module on init (D-30).
     SocialPlanContentChangeRegistry,

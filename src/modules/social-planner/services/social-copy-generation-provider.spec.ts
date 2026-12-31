@@ -4,6 +4,10 @@ import {
   SocialCopyGenerationProvider,
 } from './social-copy-generation-provider';
 import { SocialCopyGenerationError } from './social-copy-generation.errors';
+import {
+  TEST_AI_SUBJECT,
+  fakeAiUsage,
+} from '../../ai-costs/testing/ai-usage.fake';
 
 type Mode = 'disabled' | 'mock' | 'live';
 
@@ -51,6 +55,7 @@ const FIELDS = [
 
 function input(overrides: Partial<Record<string, unknown>> = {}) {
   return {
+    usage: TEST_AI_SUBJECT,
     idempotencyKey: 'planner-copy:abc:1',
     context: 'Tema: prova social',
     fields: FIELDS,
@@ -72,9 +77,10 @@ describe('SocialCopyGenerationProvider', () => {
     global.fetch = fetchSpy as unknown as typeof fetch;
 
     await expect(
-      new SocialCopyGenerationProvider(config({ mode: 'disabled' })).generate(
-        input(),
-      ),
+      new SocialCopyGenerationProvider(
+        config({ mode: 'disabled' }),
+        fakeAiUsage(),
+      ).generate(input()),
     ).rejects.toMatchObject({ code: 'generation_provider_disabled' });
 
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -90,6 +96,7 @@ describe('SocialCopyGenerationProvider', () => {
 
     const result = await new SocialCopyGenerationProvider(
       config({ mode: 'mock' }),
+      fakeAiUsage(),
     ).generate(input());
 
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -125,7 +132,9 @@ describe('SocialCopyGenerationProvider', () => {
     );
     global.fetch = fetchSpy as unknown as typeof fetch;
 
-    await new SocialCopyGenerationProvider(config()).generate(input());
+    await new SocialCopyGenerationProvider(config(), fakeAiUsage()).generate(
+      input(),
+    );
 
     const body = JSON.parse(
       (fetchSpy.mock.calls[0] as unknown as [string, RequestInit])[1]
@@ -156,7 +165,9 @@ describe('SocialCopyGenerationProvider', () => {
     );
     global.fetch = fetchSpy as unknown as typeof fetch;
 
-    await new SocialCopyGenerationProvider(config()).generate(input());
+    await new SocialCopyGenerationProvider(config(), fakeAiUsage()).generate(
+      input(),
+    );
 
     const init = (
       fetchSpy.mock.calls[0] as unknown as [string, RequestInit]
@@ -184,9 +195,10 @@ describe('SocialCopyGenerationProvider', () => {
         ),
       )) as unknown as typeof fetch;
 
-    const result = await new SocialCopyGenerationProvider(config()).generate(
-      input(),
-    );
+    const result = await new SocialCopyGenerationProvider(
+      config(),
+      fakeAiUsage(),
+    ).generate(input());
 
     expect(result.promptVersion).toBe(SOCIAL_COPY_PROMPT_VERSION);
     expect(result.usage).toEqual({
@@ -223,9 +235,10 @@ describe('SocialCopyGenerationProvider', () => {
         ),
       )) as unknown as typeof fetch;
 
-    const result = await new SocialCopyGenerationProvider(config()).generate(
-      input(),
-    );
+    const result = await new SocialCopyGenerationProvider(
+      config(),
+      fakeAiUsage(),
+    ).generate(input());
 
     expect(result.proposals.map((proposal) => proposal.field)).toEqual([
       'caption',
@@ -255,9 +268,10 @@ describe('SocialCopyGenerationProvider', () => {
         ),
       )) as unknown as typeof fetch;
 
-    const result = await new SocialCopyGenerationProvider(config()).generate(
-      input(),
-    );
+    const result = await new SocialCopyGenerationProvider(
+      config(),
+      fakeAiUsage(),
+    ).generate(input());
 
     expect(result.proposals).toHaveLength(1);
     expect(result.proposals[0].value).toBe('Primeira');
@@ -285,9 +299,10 @@ describe('SocialCopyGenerationProvider', () => {
         ),
       )) as unknown as typeof fetch;
 
-    const result = await new SocialCopyGenerationProvider(config()).generate(
-      input(),
-    );
+    const result = await new SocialCopyGenerationProvider(
+      config(),
+      fakeAiUsage(),
+    ).generate(input());
 
     expect(result.proposals).toEqual([]);
   });
@@ -309,9 +324,10 @@ describe('SocialCopyGenerationProvider', () => {
         ),
       )) as unknown as typeof fetch;
 
-    const result = await new SocialCopyGenerationProvider(config()).generate(
-      input(),
-    );
+    const result = await new SocialCopyGenerationProvider(
+      config(),
+      fakeAiUsage(),
+    ).generate(input());
 
     expect(result.proposals[0].value).toEqual(['#social', '#Marketing']);
   });
@@ -323,7 +339,9 @@ describe('SocialCopyGenerationProvider', () => {
       })) as unknown as typeof fetch;
 
     await expect(
-      new SocialCopyGenerationProvider(config()).generate(input()),
+      new SocialCopyGenerationProvider(config(), fakeAiUsage()).generate(
+        input(),
+      ),
     ).rejects.toMatchObject({ code: 'generation_refused' });
 
     global.fetch = (async () =>
@@ -334,7 +352,9 @@ describe('SocialCopyGenerationProvider', () => {
       })) as unknown as typeof fetch;
 
     await expect(
-      new SocialCopyGenerationProvider(config()).generate(input()),
+      new SocialCopyGenerationProvider(config(), fakeAiUsage()).generate(
+        input(),
+      ),
     ).rejects.toMatchObject({ code: 'generation_safety_rejected' });
   });
 
@@ -343,7 +363,9 @@ describe('SocialCopyGenerationProvider', () => {
       providerResponse(choice('not json'))) as unknown as typeof fetch;
 
     await expect(
-      new SocialCopyGenerationProvider(config()).generate(input()),
+      new SocialCopyGenerationProvider(config(), fakeAiUsage()).generate(
+        input(),
+      ),
     ).rejects.toMatchObject({ code: 'generation_schema_invalid' });
   });
 
@@ -352,7 +374,9 @@ describe('SocialCopyGenerationProvider', () => {
     global.fetch = fetchSpy as unknown as typeof fetch;
 
     await expect(
-      new SocialCopyGenerationProvider(config()).generate(input()),
+      new SocialCopyGenerationProvider(config(), fakeAiUsage()).generate(
+        input(),
+      ),
     ).rejects.toMatchObject({ code: 'generation_provider_request_rejected' });
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -363,9 +387,10 @@ describe('SocialCopyGenerationProvider', () => {
     global.fetch = fetchSpy as unknown as typeof fetch;
 
     await expect(
-      new SocialCopyGenerationProvider(config({ maxAttempts: 2 })).generate(
-        input(),
-      ),
+      new SocialCopyGenerationProvider(
+        config({ maxAttempts: 2 }),
+        fakeAiUsage(),
+      ).generate(input()),
     ).rejects.toMatchObject({
       code: 'generation_provider_unavailable',
       attempts: 2,
@@ -396,9 +421,10 @@ describe('SocialCopyGenerationProvider', () => {
       );
     global.fetch = fetchSpy as unknown as typeof fetch;
 
-    const result = await new SocialCopyGenerationProvider(config()).generate(
-      input(),
-    );
+    const result = await new SocialCopyGenerationProvider(
+      config(),
+      fakeAiUsage(),
+    ).generate(input());
 
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(result.attempts).toBe(2);
@@ -409,7 +435,7 @@ describe('SocialCopyGenerationProvider', () => {
     global.fetch = fetchSpy as unknown as typeof fetch;
 
     await expect(
-      new SocialCopyGenerationProvider(config()).generate(
+      new SocialCopyGenerationProvider(config(), fakeAiUsage()).generate(
         input({ fields: [] }),
       ),
     ).rejects.toBeInstanceOf(SocialCopyGenerationError);
@@ -440,9 +466,10 @@ describe('SocialCopyGenerationProvider', () => {
         ),
       );
       global.fetch = fetchSpy as unknown as typeof fetch;
-      await new SocialCopyGenerationProvider(config({ model })).generate(
-        input(),
-      );
+      await new SocialCopyGenerationProvider(
+        config({ model }),
+        fakeAiUsage(),
+      ).generate(input());
       return JSON.parse(
         (fetchSpy.mock.calls[0] as unknown as [string, RequestInit])[1]
           .body as string,

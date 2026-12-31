@@ -10,9 +10,16 @@ import {
   MEETING_SUMMARY_MODEL,
   MEETING_TRANSCRIPTION_MODEL,
 } from './team-chat-meeting-ai-provider.service';
+import {
+  TEST_AI_SUBJECT,
+  fakeAiUsage,
+} from '../../ai-costs/testing/ai-usage.fake';
 
 describe('Meeting AI provider contracts (HTTP boundary mocked)', () => {
-  const provider = new TeamChatMeetingAiProviderService(new ConfigService());
+  const provider = new TeamChatMeetingAiProviderService(
+    new ConfigService(),
+    fakeAiUsage(),
+  );
   const transcript = 'Ana disse: vamos publicar sexta-feira.';
   const result = {
     summary: 'Publicação combinada.',
@@ -70,9 +77,9 @@ describe('Meeting AI provider contracts (HTTP boundary mocked)', () => {
             headers: { 'x-request-id': 'response-1' },
           }),
       );
-      expect((await provider.summarize(transcript)).requestId).toBe(
-        'response-1',
-      );
+      expect(
+        (await provider.summarize(transcript, TEST_AI_SUBJECT)).requestId,
+      ).toBe('response-1');
       const [url, init] = fetchMock.mock.calls[0];
       expect(url).toBe('https://api.openai.com/v1/responses');
       const body = JSON.parse(init!.body as string);
@@ -83,7 +90,11 @@ describe('Meeting AI provider contracts (HTTP boundary mocked)', () => {
         text: { format: { strict: true, type: 'json_schema' } },
       });
       expect(body.tools).toBeUndefined();
-      await provider.transcribe(Buffer.from('test audio boundary'));
+      await provider.transcribe(
+        Buffer.from('test audio boundary'),
+        TEST_AI_SUBJECT,
+        5,
+      );
       const form = fetchMock.mock.calls[1][1]!.body as FormData;
       expect(form.get('model')).toBe(MEETING_TRANSCRIPTION_MODEL);
       expect(form.getAll('languages[]')).toEqual(['pt']);
@@ -105,7 +116,10 @@ describe('Meeting AI provider contracts (HTTP boundary mocked)', () => {
         },
       },
     });
-    const captureProvider = new TeamChatMeetingAiProviderService(config);
+    const captureProvider = new TeamChatMeetingAiProviderService(
+      config,
+      fakeAiUsage(),
+    );
     const client = {
       listEgress: jest.fn().mockResolvedValue([]),
       startRoomCompositeEgress: jest
@@ -174,9 +188,9 @@ describe('Meeting AI provider contracts (HTTP boundary mocked)', () => {
         .mockResolvedValue(
           new Response('{"error":"secret transcript"}', { status: 400 }),
         );
-      await expect(provider.summarize(transcript)).rejects.toThrow(
-        'A OpenAI não concluiu esta etapa.',
-      );
+      await expect(
+        provider.summarize(transcript, TEST_AI_SUBJECT),
+      ).rejects.toThrow('A OpenAI não concluiu esta etapa.');
     } finally {
       if (before === undefined) delete process.env.OPENAI_API_KEY;
       else process.env.OPENAI_API_KEY = before;

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AiCostLedgerService } from './ai-cost-ledger.service';
+import { AiUsageRecorder } from './ai-usage-recorder.service';
 import { AiOperationalCostEntity } from './entities';
 
 /**
@@ -10,7 +11,7 @@ import { AiOperationalCostEntity } from './entities';
  */
 @Module({
   imports: [TypeOrmModule.forFeature([AiOperationalCostEntity], 'agency')],
-  providers: [AiCostLedgerService],
-  exports: [AiCostLedgerService],
+  providers: [AiCostLedgerService, AiUsageRecorder],
+  exports: [AiCostLedgerService, AiUsageRecorder],
 })
 export class AiCostsModule {}

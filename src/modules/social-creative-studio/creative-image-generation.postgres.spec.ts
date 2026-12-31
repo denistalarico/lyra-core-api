@@ -56,6 +56,7 @@ import {
   CreativeGenerationOutputEntity,
   CreativeGenerationReferenceEntity,
 } from './entities';
+import { fakeAiUsage } from '../ai-costs/testing/ai-usage.fake';
 
 /** AI-ECO-E0 access and limits have their own specs (`creative-image-access*`). */
 jest.mock('./creative-image-access', () => ({
@@ -193,6 +194,7 @@ run('CS3.2 creative generation jobs (real PostgreSQL)', () => {
       mediaUpload,
       config,
       brandKitPort,
+      fakeAiUsage(),
     );
     (instance as unknown as { workerId: string }).workerId = id;
     return instance;

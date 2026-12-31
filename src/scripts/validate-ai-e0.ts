@@ -49,6 +49,7 @@ import {
   parseMeetingAiResult,
   TeamChatMeetingAiProviderService,
 } from '../modules/team-chat/services/team-chat-meeting-ai-provider.service';
+import { SCRIPT_AI_SUBJECT, unrecordedAiUsage } from './unrecorded-ai-usage';
 
 const STEPS = [
   'meeting',
@@ -296,12 +297,22 @@ async function main() {
 
   if (steps.includes('meeting') && meeting)
     await attempt('meeting', meeting.file, 0.05, async () => {
-      const provider = new TeamChatMeetingAiProviderService({} as never);
-      const transcribed = await provider.transcribe(toMp3(meeting.bytes));
+      const provider = new TeamChatMeetingAiProviderService(
+        {} as never,
+        unrecordedAiUsage,
+      );
+      const transcribed = await provider.transcribe(
+        toMp3(meeting.bytes),
+        SCRIPT_AI_SUBJECT,
+        meeting.seconds,
+      );
       const { text } = transcribed.data;
       const transcript = typeof text === 'string' ? text.trim() : '';
       if (!transcript) throw new Error('transcrição vazia');
-      const summarized = await provider.summarize(transcript);
+      const summarized = await provider.summarize(
+        transcript,
+        SCRIPT_AI_SUBJECT,
+      );
       const summary = parseMeetingAiResult(summarized.data, transcript);
       const usage = (summarized.data.usage ?? {}) as {
         input_tokens?: number;
@@ -357,6 +368,7 @@ async function main() {
   const inbox = new InboxProviderService(
     new InboxRuntimeConfigService(),
     budget,
+    unrecordedAiUsage,
   );
 
   if (steps.includes('audio')) {
@@ -372,6 +384,7 @@ async function main() {
         0.02,
         async () => {
           const result = await inbox.transcribe({
+            usage: SCRIPT_AI_SUBJECT,
             tenantId: 'e0',
             workspaceId: 'e0',
             assetId: randomUUID(),
@@ -411,6 +424,7 @@ async function main() {
       const attendant = new InboxProviderService(
         new InboxRuntimeConfigService(),
         ledger.asBudget(),
+        unrecordedAiUsage,
       );
       const found = evalScenarios().find((s) => s.id === item.id);
       if (!found) throw new Error(`Caso inexistente: ${item.id}.`);
@@ -488,6 +502,7 @@ async function main() {
     await attempt('pdf', 'cardapio.pdf', 0.05, async () => {
       const bytes = syntheticPdf(PDF_LINES);
       const result = await inbox.readDocument({
+        usage: SCRIPT_AI_SUBJECT,
         tenantId: 'e0',
         workspaceId: 'e0',
         assetId: randomUUID(),
@@ -511,10 +526,12 @@ async function main() {
       process.env.SOCIAL_COPY_GENERATION_MODEL = model;
       const provider = new SocialCopyGenerationProvider(
         new SocialCopyGenerationConfigService(),
+        unrecordedAiUsage,
       );
       for (const item of COPY_CASES)
         await attempt('copy', `${model} | ${item.brief}`, 0.03, async () => {
           const result = await provider.generate({
+            usage: SCRIPT_AI_SUBJECT,
             idempotencyKey: `e0-validate:${randomUUID()}`,
             context: `${COMPANY}\nPauta: ${item.brief}`,
             fields: item.fields.map((field) => ({
@@ -549,11 +566,13 @@ async function main() {
   if (steps.includes('briefing')) {
     const provider = new LeadFlowBriefingExtractionProvider(
       new LeadFlowBriefingExtractionConfigService(),
+      unrecordedAiUsage,
     );
     const fields = getCompanyContextFieldCatalog();
     for (const [index, text] of BRIEFING_CASES.entries())
       await attempt('briefing', `caso ${index + 1}`, 0.03, async () => {
         const result = await provider.extract({
+          usage: SCRIPT_AI_SUBJECT,
           tenantId: 'e0',
           workspaceId: 'e0',
           idempotencyKey: `e0-validate:${randomUUID()}`,

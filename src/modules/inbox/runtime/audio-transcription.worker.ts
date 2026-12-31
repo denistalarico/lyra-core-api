@@ -1,3 +1,4 @@
+import { InboxConversationEntity } from '../entities/inbox-conversation.entity';
 import { Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -115,7 +116,22 @@ export class AudioTranscriptionWorker {
       const file = await this.files.getPrivateAsset(asset.objectKey);
       const bytes = await streamBuffer(file.body, this.config.maxAudioBytes);
       const correlationId = randomUUID();
+      const conversation = await this.dataSource
+        .getRepository(InboxConversationEntity)
+        .findOneBy({
+          id: asset.conversationId,
+          tenantId: asset.tenantId,
+          workspaceId: asset.workspaceId,
+        });
       const result = await this.provider.transcribe({
+        usage: {
+          tenantId: asset.tenantId,
+          workspaceId: asset.workspaceId,
+          agencyClientId: conversation?.agencyClientId ?? null,
+          companyContextId: conversation?.companyContextId ?? null,
+          clientUnresolved: !conversation,
+          logicalId: asset.id,
+        },
         tenantId: asset.tenantId,
         workspaceId: asset.workspaceId,
         assetId: asset.id,

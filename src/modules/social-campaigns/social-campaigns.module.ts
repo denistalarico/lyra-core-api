@@ -1,3 +1,4 @@
+import { AiCostsModule } from '../ai-costs/ai-costs.module';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { PermissionsModule } from '../permissions';
@@ -38,6 +39,7 @@ import { SocialCampaignsController } from './social-campaigns.controller';
 
 @Module({
   imports: [
+    AiCostsModule,
     PermissionsModule,
     SocialIntegrationsModule,
     TypeOrmModule.forFeature(

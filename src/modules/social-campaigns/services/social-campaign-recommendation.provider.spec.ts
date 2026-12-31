@@ -3,6 +3,10 @@ import {
   SocialCampaignRecommendationProvider,
   SOCIAL_CAMPAIGN_RECOMMENDATION_PROMPT_VERSION,
 } from './social-campaign-recommendation.provider';
+import {
+  TEST_AI_SUBJECT,
+  fakeAiUsage,
+} from '../../ai-costs/testing/ai-usage.fake';
 
 describe('SocialCampaignRecommendationProvider', () => {
   const originalFetch = global.fetch;
@@ -52,9 +56,13 @@ describe('SocialCampaignRecommendationProvider', () => {
       timeoutMs: 1_000,
       maxAttempts: 1,
     } as SocialCampaignRecommendationConfigService;
-    const provider = new SocialCampaignRecommendationProvider(config);
+    const provider = new SocialCampaignRecommendationProvider(
+      config,
+      fakeAiUsage(),
+    );
 
     const result = await provider.generate({
+      usage: TEST_AI_SUBJECT,
       requestId: '37e211d5-21de-48e5-9d23-17373302f21a',
       evidence: { account: { spend: 1200 } },
       evidenceKeys: ['account.current.spend'],
@@ -92,16 +100,20 @@ describe('SocialCampaignRecommendationProvider', () => {
       ),
     );
     global.fetch = fetchMock as jest.MockedFunction<typeof fetch>;
-    const provider = new SocialCampaignRecommendationProvider({
-      mode: 'live',
-      endpoint: 'https://llm.example.test/v1',
-      apiKey: 'secret',
-      model: 'test-model',
-      timeoutMs: 1_000,
-      maxAttempts: 1,
-    } as SocialCampaignRecommendationConfigService);
+    const provider = new SocialCampaignRecommendationProvider(
+      {
+        mode: 'live',
+        endpoint: 'https://llm.example.test/v1',
+        apiKey: 'secret',
+        model: 'test-model',
+        timeoutMs: 1_000,
+        maxAttempts: 1,
+      } as SocialCampaignRecommendationConfigService,
+      fakeAiUsage(),
+    );
 
     await provider.generate({
+      usage: TEST_AI_SUBJECT,
       requestId: '37e211d5-21de-48e5-9d23-17373302f21a',
       evidence: { safe: true },
       evidenceKeys: ['safe.fact'],

@@ -1,3 +1,8 @@
+import {
+  AiUsageRecorder,
+  type AiSend,
+  type AiUsageSubject,
+} from '../ai-costs/ai-usage-recorder.service';
 import { Injectable } from '@nestjs/common';
 import type { OrionUsage } from './orion-budget.service';
 import { OrionConfigService } from './orion-config.service';
@@ -50,7 +55,10 @@ export type OrionCompletion = {
  */
 @Injectable()
 export class OrionProvider {
-  constructor(private readonly config: OrionConfigService) {}
+  constructor(
+    private readonly config: OrionConfigService,
+    private readonly aiUsage: AiUsageRecorder,
+  ) {}
 
   get providerName(): string {
     return this.config.mode === 'mock' ? 'mock' : 'openai-compatible';
@@ -71,46 +79,58 @@ export class OrionProvider {
     tools: OrionToolDefinition[];
     allowTools: boolean;
     idempotencyKey: string;
+    usage: AiUsageSubject;
   }): Promise<OrionCompletion> {
     if (this.config.mode === 'disabled')
       throw new OrionProviderError('orion_provider_disabled');
     if (this.config.mode === 'mock') return mockCompletion(input);
 
-    const response = await this.request(
-      {
-        model: this.config.model,
-        messages: input.messages,
-        tools: input.tools,
-        // The last round is forced to text, so a turn always ends in an answer.
-        tool_choice: input.allowTools ? 'auto' : 'none',
-        parallel_tool_calls: true,
+    return this.aiUsage.track(
+      { ...input.usage, feature: 'orion.chat' },
+      this.config.model,
+      async (send) => {
+        const response = await this.request(
+          {
+            model: this.config.model,
+            messages: input.messages,
+            tools: input.tools,
+            // The last round is forced to text, so a turn always ends in an answer.
+            tool_choice: input.allowTools ? 'auto' : 'none',
+            parallel_tool_calls: true,
+          },
+          input.idempotencyKey,
+          send,
+        );
+        const body = (await response.response
+          .json()
+          .catch(() => null)) as Record<string, unknown> | null;
+        const message = body ? firstMessage(body) : null;
+        if (!message)
+          throw new OrionProviderError(
+            'orion_response_invalid',
+            response.attempts,
+          );
+
+        const content =
+          typeof message.content === 'string' && message.content.trim()
+            ? message.content.trim()
+            : null;
+        const toolCalls = parseToolCalls(message.tool_calls);
+        if (!content && !toolCalls.length)
+          throw new OrionProviderError(
+            'orion_response_invalid',
+            response.attempts,
+          );
+
+        return {
+          content,
+          toolCalls: input.allowTools ? toolCalls : [],
+          usage: providerUsage(body!),
+          attempts: response.attempts,
+        };
       },
-      input.idempotencyKey,
     );
-    const body = (await response.response.json().catch(() => null)) as Record<
-      string,
-      unknown
-    > | null;
-    const message = body ? firstMessage(body) : null;
-    if (!message)
-      throw new OrionProviderError('orion_response_invalid', response.attempts);
-
-    const content =
-      typeof message.content === 'string' && message.content.trim()
-        ? message.content.trim()
-        : null;
-    const toolCalls = parseToolCalls(message.tool_calls);
-    if (!content && !toolCalls.length)
-      throw new OrionProviderError('orion_response_invalid', response.attempts);
-
-    return {
-      content,
-      toolCalls: input.allowTools ? toolCalls : [],
-      usage: providerUsage(body!),
-      attempts: response.attempts,
-    };
   }
-
   /**
    * F7 (layer 2) — one JSON answer from the cheap model: no tools, no data,
    * only the question. The caller validates every field.
@@ -119,37 +139,46 @@ export class OrionProvider {
     system: string;
     user: string;
     idempotencyKey: string;
+    usage: AiUsageSubject;
   }): Promise<{ content: string; usage: OrionUsage; attempts: number }> {
     if (this.config.mode === 'disabled')
       throw new OrionProviderError('orion_provider_disabled');
     if (this.config.mode === 'mock')
       return { content: '{"intent":"unknown"}', usage: {}, attempts: 1 };
 
-    const response = await this.request(
-      {
-        model: this.config.classifierModel,
-        messages: [
-          { role: 'system', content: input.system },
-          { role: 'user', content: input.user },
-        ],
-        response_format: { type: 'json_object' },
+    return this.aiUsage.track(
+      { ...input.usage, feature: 'orion.classification' },
+      this.config.classifierModel,
+      async (send) => {
+        const response = await this.request(
+          {
+            model: this.config.classifierModel,
+            messages: [
+              { role: 'system', content: input.system },
+              { role: 'user', content: input.user },
+            ],
+            response_format: { type: 'json_object' },
+          },
+          input.idempotencyKey,
+          send,
+        );
+        const body = (await response.response
+          .json()
+          .catch(() => null)) as Record<string, unknown> | null;
+        const content = body ? firstMessage(body)?.content : null;
+        if (typeof content !== 'string' || !content.trim())
+          throw new OrionProviderError(
+            'orion_response_invalid',
+            response.attempts,
+          );
+        return {
+          content,
+          usage: providerUsage(body!),
+          attempts: response.attempts,
+        };
       },
-      input.idempotencyKey,
     );
-    const body = (await response.response.json().catch(() => null)) as Record<
-      string,
-      unknown
-    > | null;
-    const content = body ? firstMessage(body)?.content : null;
-    if (typeof content !== 'string' || !content.trim())
-      throw new OrionProviderError('orion_response_invalid', response.attempts);
-    return {
-      content,
-      usage: providerUsage(body!),
-      attempts: response.attempts,
-    };
   }
-
   /**
    * F8 — the text of one analysis. The caller sends aggregated numbers only:
    * no tools and nothing typed by the person.
@@ -158,6 +187,7 @@ export class OrionProvider {
     system: string;
     user: string;
     idempotencyKey: string;
+    usage: AiUsageSubject;
   }): Promise<{ content: string; usage: OrionUsage; attempts: number }> {
     if (this.config.mode === 'disabled')
       throw new OrionProviderError('orion_provider_disabled');
@@ -169,39 +199,48 @@ export class OrionProvider {
         attempts: 1,
       };
 
-    const response = await this.request(
-      {
-        model: this.config.model,
-        messages: [
-          { role: 'system', content: input.system },
-          { role: 'user', content: input.user },
-        ],
+    return this.aiUsage.track(
+      { ...input.usage, feature: 'orion.analysis' },
+      this.config.model,
+      async (send) => {
+        const response = await this.request(
+          {
+            model: this.config.model,
+            messages: [
+              { role: 'system', content: input.system },
+              { role: 'user', content: input.user },
+            ],
+          },
+          input.idempotencyKey,
+          send,
+        );
+        const body = (await response.response
+          .json()
+          .catch(() => null)) as Record<string, unknown> | null;
+        const content = body ? firstMessage(body)?.content : null;
+        if (typeof content !== 'string' || !content.trim())
+          throw new OrionProviderError(
+            'orion_response_invalid',
+            response.attempts,
+          );
+        return {
+          content: content.trim(),
+          usage: providerUsage(body!),
+          attempts: response.attempts,
+        };
       },
-      input.idempotencyKey,
     );
-    const body = (await response.response.json().catch(() => null)) as Record<
-      string,
-      unknown
-    > | null;
-    const content = body ? firstMessage(body)?.content : null;
-    if (typeof content !== 'string' || !content.trim())
-      throw new OrionProviderError('orion_response_invalid', response.attempts);
-    return {
-      content: content.trim(),
-      usage: providerUsage(body!),
-      attempts: response.attempts,
-    };
   }
-
   private async request(
     payload: Record<string, unknown>,
     idempotencyKey: string,
+    send: AiSend,
   ): Promise<{ response: Response; attempts: number }> {
     let lastCode: OrionProviderErrorCode = 'orion_provider_unavailable';
 
     for (let attempt = 1; attempt <= this.config.maxAttempts; attempt += 1) {
       try {
-        const response = await fetch(
+        const response = await send(
           `${this.config.endpoint}/chat/completions`,
           {
             method: 'POST',
