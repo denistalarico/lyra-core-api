@@ -92,8 +92,20 @@ describe('InboxProviderBudgetService contracts', () => {
       0.1,
       pricing,
     );
-    expect(terra).toBe(0.0091);
-    expect(luna).toBe(0.00364);
+    expect(terra).toBe(0.00728);
+    expect(luna).toBe(0.000728);
+  });
+
+  it('estimates gpt-transcribe at its documented per-minute rate', () => {
+    expect(
+      estimateProviderCost(
+        'transcription',
+        'gpt-transcribe',
+        { audioSeconds: 60 },
+        0.02,
+        pricing,
+      ),
+    ).toBe(0.0045);
   });
 
   it('estimates gpt-4o-mini-transcribe at its documented per-minute rate', () => {

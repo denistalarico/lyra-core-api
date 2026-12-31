@@ -51,7 +51,7 @@ describe('InboxRuntimeConfigService activation safety', () => {
     expect(config).toMatchObject({
       transcriptionMode: 'disabled',
       decisionMode: 'disabled',
-      transcriptionModel: 'gpt-4o-mini-transcribe',
+      transcriptionModel: 'gpt-transcribe',
       decisionModel: 'gpt-6.1-terra',
       autoReplyEnabled: false,
       autoCrmEnabled: false,

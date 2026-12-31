@@ -79,13 +79,15 @@ describe('Meeting AI provider contracts (HTTP boundary mocked)', () => {
       expect(body).toMatchObject({
         model: MEETING_SUMMARY_MODEL,
         store: false,
+        reasoning: { effort: 'none' },
         text: { format: { strict: true, type: 'json_schema' } },
       });
       expect(body.tools).toBeUndefined();
       await provider.transcribe(Buffer.from('test audio boundary'));
       const form = fetchMock.mock.calls[1][1]!.body as FormData;
       expect(form.get('model')).toBe(MEETING_TRANSCRIPTION_MODEL);
-      expect(form.get('language')).toBe('pt');
+      expect(form.getAll('languages[]')).toEqual(['pt']);
+      expect(form.has('language')).toBe(false);
     } finally {
       if (before === undefined) delete process.env.OPENAI_API_KEY;
       else process.env.OPENAI_API_KEY = before;

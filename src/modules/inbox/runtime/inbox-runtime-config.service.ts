@@ -59,7 +59,7 @@ export class InboxRuntimeConfigService implements OnModuleInit {
   ).replace(/\/$/, '');
   readonly apiKey = providerApiKey(this.endpoint);
   readonly transcriptionModel =
-    process.env.INBOX_TRANSCRIPTION_MODEL ?? 'gpt-4o-mini-transcribe';
+    process.env.INBOX_TRANSCRIPTION_MODEL ?? 'gpt-transcribe';
   readonly decisionModel = process.env.INBOX_DECISION_MODEL ?? 'gpt-6.1-terra';
   readonly visionModel = process.env.INBOX_VISION_MODEL ?? '';
   // Rare and quality-critical (D8): the most capable model, not the runtime's.

@@ -17,10 +17,11 @@ import {
 import { AgencyWorkspaceUserEntity as WorkspaceUserEntity } from '../../agency/entities/agency-settings.entities';
 import { FilesService } from '../../../common/files/files.service';
 import { TeamChatAiSummaryStatus, TeamChatMeetingStatus } from '../enums';
-import type { MeetingAiCall } from '../meeting-ai.types';
+import type { MeetingAiCall, MeetingAiExecution } from '../meeting-ai.types';
 import {
   MEETING_TRANSCRIPTION_MODEL,
   MEETING_SUMMARY_MODEL,
+  MEETING_AI_RATES,
   parseMeetingAiResult,
   TeamChatMeetingAiProviderService,
   type MeetingAiProviderResponse,
@@ -355,9 +356,10 @@ export class TeamChatMeetingAiWorkerService {
         throw new MeetingAiTerminalError(
           'A transcrição excede o limite desta análise.',
         );
+      const rates = currentRates(execution.rates);
       const reservedUsd =
-        ((Buffer.byteLength(transcript) + 4096) * execution.rates.summaryInput +
-          6000 * execution.rates.summaryOutput) /
+        ((Buffer.byteLength(transcript) + 4096) * rates.summaryCacheWrite +
+          6000 * rates.summaryOutput) /
         1_000_000;
       const response = await this.call(
         row,
@@ -453,8 +455,14 @@ export class TeamChatMeetingAiWorkerService {
           await this.chunk(source, target, offset, seconds);
           dispatched = true;
         }
-        const response = await this.call(row, 'transcription', key, 0.05, () =>
-          readFile(target).then((buffer) => this.provider.transcribe(buffer)),
+        const response = await this.call(
+          row,
+          'transcription',
+          key,
+          0.05,
+          () =>
+            readFile(target).then((buffer) => this.provider.transcribe(buffer)),
+          seconds,
         );
         if (typeof response.data.text !== 'string')
           throw new MeetingAiTerminalError(
@@ -546,6 +554,7 @@ export class TeamChatMeetingAiWorkerService {
     key: string,
     reservedUsd: number,
     dispatch: () => Promise<MeetingAiProviderResponse>,
+    audioSeconds = 0,
   ) {
     const execution = row.execution!;
     const previous = execution.calls.find((call) => call.key === key);
@@ -598,9 +607,13 @@ export class TeamChatMeetingAiWorkerService {
     call.requestId = response.requestId;
     const usage = response.data.usage as
       | {
+          seconds?: number;
           input_tokens?: number;
           output_tokens?: number;
-          input_tokens_details?: { cached_tokens?: number };
+          input_tokens_details?: {
+            cached_tokens?: number;
+            cache_write_tokens?: number;
+          };
         }
       | undefined;
     const valid = (value: unknown): value is number =>
@@ -609,26 +622,39 @@ export class TeamChatMeetingAiWorkerService {
     call.outputTokens = valid(usage?.output_tokens)
       ? usage.output_tokens
       : null;
-    call.cachedTokens =
-      kind === 'summary' && valid(usage?.input_tokens_details?.cached_tokens)
+    const details =
+      kind === 'summary' ? usage?.input_tokens_details : undefined;
+    call.cachedTokens = valid(details?.cached_tokens)
+      ? Math.min(call.inputTokens ?? 0, details.cached_tokens)
+      : 0;
+    const rates = currentRates(execution.rates);
+    if (kind === 'transcription') {
+      // Billed per audio minute: the provider's figure, else the chunk sent.
+      const reported = usage?.seconds;
+      call.audioSeconds =
+        typeof reported === 'number' && reported > 0 ? reported : audioSeconds;
+      call.costUsd = Number(
+        ((call.audioSeconds / 60) * rates.transcriptionPerMinute).toFixed(8),
+      );
+    } else if (call.inputTokens !== null && call.outputTokens !== null) {
+      // Cache writes are input tokens billed at their own rate, not an extra.
+      call.cacheWriteTokens = valid(details?.cache_write_tokens)
         ? Math.min(
-            call.inputTokens ?? 0,
-            usage.input_tokens_details.cached_tokens,
+            call.inputTokens - call.cachedTokens,
+            details.cache_write_tokens,
           )
         : 0;
-    const rates = execution.rates;
-    if (call.inputTokens !== null && call.outputTokens !== null)
       call.costUsd = Number(
-        (kind === 'transcription'
-          ? (call.inputTokens * rates.transcriptionInput +
-              call.outputTokens * rates.transcriptionOutput) /
-            1_000_000
-          : ((call.inputTokens - call.cachedTokens) * rates.summaryInput +
-              call.cachedTokens * rates.summaryCached +
-              call.outputTokens * rates.summaryOutput) /
-            1_000_000
+        (
+          ((call.inputTokens - call.cachedTokens - call.cacheWriteTokens) *
+            rates.summaryInput +
+            call.cachedTokens * rates.summaryCached +
+            call.cacheWriteTokens * rates.summaryCacheWrite +
+            call.outputTokens * rates.summaryOutput) /
+          1_000_000
         ).toFixed(8),
       );
+    }
     // Persist usage even if saving the response or validating its content fails later.
     await this.save(row);
     call.resultRef = `${execution.audioRef.slice(0, -'audio.mp3'.length)}${key}.json`;
@@ -683,4 +709,13 @@ export class TeamChatMeetingAiWorkerService {
       }
     }
   }
+}
+
+/**
+ * The rates frozen on an execution belong to the models of that day. One opened
+ * before a model change runs the new models, so it takes the current table;
+ * calls already recorded keep the cost they were given.
+ */
+function currentRates(snapshot: MeetingAiExecution['rates']) {
+  return snapshot.date === MEETING_AI_RATES.date ? snapshot : MEETING_AI_RATES;
 }

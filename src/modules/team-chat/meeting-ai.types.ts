@@ -55,6 +55,8 @@ export type MeetingAiCall = {
   requestId: string | null;
   model: string;
   dispatchedAt: string;
+  audioSeconds?: number;
+  cacheWriteTokens?: number;
   resultRef?: string;
 };
 /** Private worker state. Never serialize this object in an HTTP response. */
@@ -82,10 +84,10 @@ export type MeetingAiExecution = {
   audioExpiredAt?: string;
   rates: {
     date: string;
-    transcriptionInput: number;
-    transcriptionOutput: number;
+    transcriptionPerMinute: number;
     summaryInput: number;
     summaryCached: number;
+    summaryCacheWrite: number;
     summaryOutput: number;
   };
 };

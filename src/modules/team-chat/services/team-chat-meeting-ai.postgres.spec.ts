@@ -342,10 +342,10 @@ describePostgresIntegration()(
       expect(row.execution!.config.expenseAccountId).toBe(expenseAccountId);
       expect(row.execution!.config.costCenterId).toBe(costCenterId);
       expect(row.execution!.calls.map((call) => call.costUsd)).toEqual([
-        0.000275, 0.000202,
+        0.00015, 0.0000602,
       ]);
       expect((await service.detail(context, meeting.id))!.costUsd).toBe(
-        0.000477,
+        0.0002102,
       );
       expect(
         JSON.stringify(await service.detail(context, meeting.id)),
@@ -553,6 +553,48 @@ describePostgresIntegration()(
       expect(row.execution!.calls[0].costUsd).not.toBeNull();
       expect(provider.summarize).not.toHaveBeenCalled();
     });
+    it('prices an execution opened before the model change with the current table', async () => {
+      const meeting = await room();
+      await service.request(context, meeting.id);
+      await step();
+      const stale = await get(meeting.id);
+      stale.execution!.rates = {
+        date: '2026-10-09',
+        transcriptionInput: 1.25,
+        transcriptionOutput: 5,
+        summaryInput: 0.4,
+        summaryCached: 0.1,
+        summaryOutput: 1.6,
+      } as never;
+      await db.getRepository(AgencyMeetingAiSummary).save(stale);
+      await finishRecording(meeting);
+      provider.summarize.mockResolvedValue({
+        data: {
+          status: 'completed',
+          output: [
+            {
+              content: [{ type: 'output_text', text: JSON.stringify(result) }],
+            },
+          ],
+          usage: {
+            input_tokens: 1200,
+            output_tokens: 100,
+            input_tokens_details: {
+              cached_tokens: 200,
+              cache_write_tokens: 400,
+            },
+          },
+        },
+        requestId: 'summary-cache-write',
+      });
+      await step();
+      const row = await get(meeting.id);
+      // 600 × 0.1 + 200 × 0.01 + 400 × 0.125 + 100 × 0.5 per million.
+      expect(row.execution!.calls.map((call) => call.costUsd)).toEqual([
+        0.00015, 0.000162,
+      ]);
+      expect(row.execution!.calls[1].cacheWriteTokens).toBe(400);
+    });
     it('keeps missing usage unknown and enforces retention without deleting the PDF', async () => {
       const meeting = await room();
       await service.request(context, meeting.id);
@@ -562,8 +604,25 @@ describePostgresIntegration()(
         data: { text: transcript },
         requestId: 'missing-usage',
       });
+      provider.summarize.mockResolvedValue({
+        data: {
+          status: 'completed',
+          output: [
+            {
+              content: [{ type: 'output_text', text: JSON.stringify(result) }],
+            },
+          ],
+        },
+        requestId: 'missing-usage-summary',
+      });
       await step();
       let row = await get(meeting.id);
+      // Transcription is billed per minute, so the 2 s sent are priced; the
+      // token-billed summary stays unknown and so does the total.
+      expect(row.execution!.calls.map((call) => call.costUsd)).toEqual([
+        0.00015,
+        null,
+      ]);
       expect((await service.detail(context, meeting.id))!.costUsd).toBeNull();
       row.execution!.captureRequestedAt = new Date(
         Date.now() - 31 * 86_400_000,

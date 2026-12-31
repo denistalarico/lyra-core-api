@@ -23,6 +23,7 @@ import {
   SUPPORT_TURNS,
 } from '../../leadflow-agents/catalog/agent-support.catalog';
 import { ATTENDANCE_ANALYSIS_SCHEMA } from './attendance-analysis';
+import { measureAudioSeconds } from './audio-duration';
 import { InboxRuntimeConfigService } from './inbox-runtime-config.service';
 import {
   InboxBudgetReservation,
@@ -248,8 +249,15 @@ export class InboxProviderService
           'response_format',
           transcriptionResponseFormat(this.config.transcriptionModel),
         );
-        if (input.expectedLanguage)
-          form.set('language', input.expectedLanguage);
+        // `gpt-transcribe` takes a `languages` list and refuses `language`.
+        if (input.expectedLanguage) {
+          if (this.config.transcriptionModel === 'gpt-transcribe')
+            form.append(
+              'languages[]',
+              input.expectedLanguage.split(/[-_]/)[0].toLowerCase(),
+            );
+          else form.set('language', input.expectedLanguage);
+        }
         form.set(
           'file',
           new Blob([Uint8Array.from(input.bytes)], { type: input.mimeType }),
@@ -262,16 +270,28 @@ export class InboxProviderService
         );
         const body = (await response.json()) as Record<string, unknown>;
         const text = typeof body.text === 'string' ? body.text.trim() : '';
+        const usage = (body.usage ?? {}) as Record<string, unknown>;
+        const detected = Array.isArray(body.languages)
+          ? (body.languages[0] as { code?: unknown } | undefined)?.code
+          : body.language;
+        const audioSeconds =
+          numeric(usage.seconds) ??
+          numeric(body.duration) ??
+          (await measureAudioSeconds(input.bytes, input.mimeType));
         const completedAt = new Date();
         return {
           outcome: text ? ('content' as const) : ('empty' as const),
           text,
-          language: typeof body.language === 'string' ? body.language : null,
+          language: typeof detected === 'string' ? detected : null,
           confidence: null,
           provider: 'openai-compatible',
           model: this.config.transcriptionModel,
           processorVersion: this.config.transcriptionProcessorVersion,
-          usage: { audioSeconds: numeric(body.duration) },
+          usage: {
+            audioSeconds,
+            inputTokens: numeric(usage.input_tokens),
+            outputTokens: numeric(usage.output_tokens),
+          },
           startedAt,
           completedAt,
           latencyMs: completedAt.getTime() - startedAt.getTime(),

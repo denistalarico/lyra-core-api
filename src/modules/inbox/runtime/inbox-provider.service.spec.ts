@@ -214,6 +214,57 @@ describe('InboxProviderService', () => {
     ).toBe('a.wav');
   });
 
+  it('speaks the gpt-transcribe contract: languages list, detected code, billed seconds', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(
+      Response.json({
+        text: 'Could you send me the price list?',
+        languages: [{ code: 'en' }],
+        usage: {
+          type: 'tokens',
+          input_tokens: 14,
+          output_tokens: 45,
+          total_tokens: 59,
+        },
+      }),
+    );
+    const provider = liveTranscriptionProvider({
+      transcriptionModel: 'gpt-transcribe',
+    });
+
+    const result = await provider.transcribe({
+      ...transcriptionInput(),
+      expectedLanguage: 'pt-BR',
+      mimeType: 'audio/wav',
+      bytes: Buffer.from('RIFF'),
+    });
+
+    const form = (fetchMock.mock.calls[0][1] as RequestInit).body as FormData;
+    expect(form.getAll('languages[]')).toEqual(['pt']);
+    expect(form.has('language')).toBe(false);
+    expect(form.get('response_format')).toBe('json');
+    expect(result.language).toBe('en');
+    // Unreadable bytes: no duration is invented.
+    expect(result.usage).toMatchObject({
+      audioSeconds: undefined,
+      inputTokens: 14,
+      outputTokens: 45,
+    });
+  });
+
+  it('prefers the billed duration the provider reports', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      Response.json({
+        text: 'Olá',
+        usage: { type: 'duration', seconds: 12 },
+      }),
+    );
+    const result = await liveTranscriptionProvider({
+      transcriptionModel: 'gpt-transcribe',
+    }).transcribe(transcriptionInput());
+    expect(result.usage.audioSeconds).toBe(12);
+    expect(result.language).toBeNull();
+  });
+
   it('reads a PDF as a file input on the decision model and flags an unreadable one', async () => {
     const fetchMock = jest
       .spyOn(global, 'fetch')
