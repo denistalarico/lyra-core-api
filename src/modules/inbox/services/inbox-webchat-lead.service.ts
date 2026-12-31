@@ -346,7 +346,7 @@ export class InboxWebchatLeadService {
             (method) => method.type === 'phone' || method.type === 'whatsapp',
           )?.value ?? null,
         description: consent
-          ? `Formulário do webchat. Autorizou contato por telefone, WhatsApp ou e-mail: ${consent.granted ? 'SIM' : 'NÃO'}.`
+          ? `Formulário do webchat. Autorizou contato pelos dados informados: ${consent.granted ? 'SIM' : 'NÃO'}.`
           : null,
         inboxConversationId: conversation.id,
         title: `LeadFlow — ${displayName}`.slice(0, 180),
