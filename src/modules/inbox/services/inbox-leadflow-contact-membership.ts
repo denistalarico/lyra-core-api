@@ -1,7 +1,10 @@
-import type { EntityManager } from 'typeorm';
+import { IsNull, type EntityManager } from 'typeorm';
 import { ContactListEntity } from '../../contacts/entities/contact-list.entity';
 import { ContactListMemberEntity } from '../../contacts/entities/contact-list-member.entity';
 import { InboxChannelEntity } from '../entities/inbox-channel.entity';
+
+/** List names are unique among siblings (uq_contact_lists_workspace_parent_name). */
+const SIBLING_NAME = `(workspace_id,(COALESCE(parent_list_id,'00000000-0000-0000-0000-000000000000'::uuid)),name)`;
 
 /**
  * Puts a LeadFlow contact in the protected "LeadFlow" list and, for a
@@ -26,7 +29,7 @@ export async function ensureLeadFlowContactMembership(
        created_by_user_id,is_system,is_protected,source_product,source_context)
      VALUES ($1,$2,'LeadFlow','Contatos canônicos do LeadFlow.','#2563EB',NULL,
        'workspace',NULL,true,true,'leadflow','shared_contacts')
-     ON CONFLICT (workspace_id,name) DO UPDATE SET
+     ON CONFLICT ${SIBLING_NAME} DO UPDATE SET
        is_system=true,is_protected=true,source_product='leadflow'`,
     [scope.tenantId, scope.workspaceId],
   );
@@ -34,6 +37,8 @@ export async function ensureLeadFlowContactMembership(
     tenantId: scope.tenantId,
     workspaceId: scope.workspaceId,
     name: 'LeadFlow',
+    // A company folder may carry the same name further down the tree.
+    parentListId: IsNull(),
   });
   if (!parent) throw new Error('leadflow_contact_list_missing');
   const listIds = [parent.id];
@@ -53,7 +58,7 @@ export async function ensureLeadFlowContactMembership(
          created_by_user_id,is_system,is_protected,source_product,source_context)
        VALUES ($1,$2,$3,'Contatos do LeadFlow deste cliente.','#2563EB',$4,
          'workspace',NULL,true,true,'leadflow',$5)
-       ON CONFLICT (workspace_id,name) DO UPDATE SET
+       ON CONFLICT ${SIBLING_NAME} DO UPDATE SET
          is_system=true,is_protected=true,source_product='leadflow',
          source_context=EXCLUDED.source_context,parent_list_id=EXCLUDED.parent_list_id`,
       [
