@@ -25,6 +25,22 @@ describe('SocialPublicationNotificationPublisher', () => {
         { userId: 'user-blocked', role: 'member' },
         { userId: null, role: 'owner' },
       ]),
+      manager: {
+        query: jest.fn().mockResolvedValue([
+          {
+            contentTitle: 'Oferta de janeiro',
+            companyContextId: 'company-a',
+            clientName: 'Cliente A',
+            companyName: 'Loja Centro',
+            accountName: 'Loja',
+            accountUsername: 'lojacentro',
+            timezone: 'America/Sao_Paulo',
+            channel: 'instagram',
+            provider: 'instagram',
+            scheduledAt: '2026-12-31T12:00:00.000Z',
+          },
+        ]),
+      },
     };
     const permissions = {
       can: jest.fn(({ userId }) => Promise.resolve(userId === 'user-allowed')),
@@ -62,7 +78,10 @@ describe('SocialPublicationNotificationPublisher', () => {
           { userId: 'user-allowed', interestReason: 'responsible_role' },
         ],
         payload: expect.objectContaining({
-          actionUrl: '/social/planner/content/content-a',
+          title: 'Falha ao publicar · Cliente A / Loja Centro',
+          body: '“Oferta de janeiro” não foi publicado no Instagram (@lojacentro), programado para 31/12, 09:00. A rede recusou o formato ou o texto.',
+          actionUrl:
+            '/social/planner/content/content-a?client=client-a&company=company-a',
         }),
       }),
     );

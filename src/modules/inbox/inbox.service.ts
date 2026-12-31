@@ -1796,7 +1796,22 @@ export class InboxService {
       },
     });
 
+    // CRM routing compares the channel's client with the pipeline's: without
+    // this stamp a client company's Webchat lead never opens an opportunity.
+    const clientStamp = input.agencyClientId
+      ? {
+          productKey: 'leadflow',
+          operatingMode: 'client',
+          clientId: input.agencyClientId,
+          companyContextId: input.companyContextId,
+        }
+      : null;
+
     if (existing) {
+      if (clientStamp && existing.metadata?.clientId !== input.agencyClientId) {
+        existing.metadata = { ...(existing.metadata ?? {}), ...clientStamp };
+        return this.channelsRepository.save(existing);
+      }
       return existing;
     }
 
@@ -1819,6 +1834,7 @@ export class InboxService {
         metadata: {
           sourceModule: 'webchat',
           webchatWidgetId: input.widgetId,
+          ...(clientStamp ?? {}),
         },
       }),
     );
