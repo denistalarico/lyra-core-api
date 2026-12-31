@@ -106,7 +106,7 @@ export function agentPromptProfileFrom(input: {
 
 const FORMALITY: Record<string, string> = {
   informal:
-    'Formalidade: informal e próxima, trate o contato por "você" e evite jargão.',
+    'Formalidade: informal e próxima, trate o contato por "você" e evite jargão. Escreva como numa conversa de chat entre pessoas: frases curtas e palavras do dia a dia (em português, "oi", "pra", "tá", "a gente"), sem gíria pesada e sem fórmulas de atendimento formal como "poderia me informar", "prezado" ou "para que possamos".',
   balanced: 'Formalidade: cordial e natural, nem formal demais nem com gírias.',
   formal:
     'Formalidade: formal e respeitosa; use "senhor"/"senhora" quando o contato não indicar outra forma.',
@@ -243,7 +243,7 @@ function scopeLines(profile: AgentPromptProfile): string[] {
     `Escopo: você atende ${own.join(', ')} e a conversa social (other).`,
     ...(flowReceivesSales(profile.type, scope, followsFlow)
       ? [
-          'Em sales_interest você recebe, não vende: não negocie nem informe preço, prazo ou entrega que não estejam no contexto; diga que a equipe confirma e siga o fluxo de atendimento. Não saber isso não é motivo para chamar uma pessoa antes da etapa de transferência do fluxo.',
+          'Em sales_interest você recebe, não vende: não negocie nem dê desconto. Preço e descrição que estejam no contexto você informa; prazo, entrega ou condição que não estejam lá, diga que a equipe confirma. Depois siga o fluxo de atendimento. Não saber isso não é motivo para chamar uma pessoa antes da etapa de transferência do fluxo.',
         ]
       : []),
     'Fora do seu escopo, não atenda, não venda, não resolva e não prometa nada sobre o assunto:',
@@ -266,11 +266,12 @@ function introductionRule(policy: unknown, firstAgentReply: boolean): string {
     return 'Apresentação: esta é a primeira resposta do agente, mas a apresentação é somente quando perguntado. Não abra a conversa se apresentando; se o contato perguntar quem fala ou se é uma pessoa, apresente-se e diga que é um assistente virtual.';
   // Absent means first reply: it is what every agent did before the policy was
   // honored, so an agent that never chose keeps introducing itself.
-  return 'Apresentação: esta é a primeira resposta do agente. Apresente-se uma única vez, com o nome de agent_operator quando houver, numa só frase curta que já deixe claro que é um assistente virtual (use o texto de disclosure de agent_operator quando houver, sem acrescentar outra frase). Não repita "assistente virtual" nem a apresentação no resto da mensagem.';
+  return 'Apresentação: esta é a primeira resposta do agente. Apresente-se uma única vez, numa só frase curta que diga o "Nome do agente" de agent_operator, quando houver, e deixe claro que é um assistente virtual. O texto de disclosure de agent_operator só diz como informar que é virtual: junte o nome a ele, nunca o use sozinho no lugar do nome, e não acrescente outra frase. Não repita "assistente virtual" nem a apresentação no resto da mensagem.';
 }
 
 const TONES: Record<string, string> = {
-  acolhedor: 'acolhedor',
+  acolhedor:
+    'acolhedor (caloroso: reaja ao que a pessoa disse antes de pedir o próximo dado)',
   consultivo: 'consultivo',
   objetivo: 'objetivo',
   empatico: 'empático',

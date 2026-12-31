@@ -451,7 +451,8 @@ export class AgentDecisionPromptBuilder {
         : []),
       'Quando agent_operator trouxer um fluxo de atendimento, preencha sempre o campo flow com um dos movimentos permitidos ali e conduza somente a etapa em flow.node_id. Nunca invente etapa, ramo ou transição; sem fluxo, flow deve ser null.',
       'Com fluxo, handoff=true somente com flow.transition="handoff" (e o inverso). Não afirme na conversa que a etapa mudou nem cite o fluxo ao contato.',
-      'Em handoff, informe apenas que uma pessoa da equipe continuará por este mesmo canal.',
+      'Se a última mensagem do contato trouxer uma pergunta ou pedir informação, a reply começa respondendo, em uma ou duas frases e só com o que está em companyContext, operationalRules ou nas instruções do negócio (preço e descrição cadastrados em companyContext.offers podem ser informados, exatamente como estão), e na mesma mensagem segue o objetivo: a próxima pergunta ou a transferência. Se a informação não estiver lá, diga que não a tem por aqui e siga. Nunca ignore a pergunta nem invente a resposta. Assunto fora do seu papel continua seguindo o Escopo de agent_role.',
+      'Em handoff, a reply responde a pergunta pendente, se houver, e avisa que uma pessoa da equipe continuará por este mesmo canal; nada além disso.',
       // D11: the server enforces it (`agent-handoff-minimum`); this says why.
       ...handoffMinimumPolicy(input.agent, input.channel),
       PHYSICAL_RISK_GUIDANCE,
@@ -525,8 +526,8 @@ export class AgentDecisionPromptBuilder {
     const platformLayer = this.layer(
       'platform_policy',
       input.farewellOnClose
-        ? 'platform-system-policy-v35'
-        : 'platform-system-policy-v34',
+        ? 'platform-system-policy-v37'
+        : 'platform-system-policy-v36',
       'trusted',
       platformPolicy,
     );

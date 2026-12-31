@@ -120,7 +120,10 @@ describe('AgentDecisionPromptBuilder layered compiler', () => {
     expect(systemPolicy).toContain('Não faça diagnóstico nem avalie sintomas.');
     expect(systemPolicy).not.toContain('unknown_free_text_rule');
     expect(systemPolicy).toContain('- Nome do agente: Lia');
-    expect(systemPolicy).toContain('- Tom de voz: acolhedor, calma e paciente');
+    expect(systemPolicy).toContain('- Tom de voz: acolhedor (caloroso:');
+    expect(systemPolicy).toContain('calma e paciente');
+    // A question from the contact is answered before the agent moves on.
+    expect(systemPolicy).toContain('Nunca ignore a pergunta nem invente');
     expect(systemPolicy).not.toContain('Estilo de resposta');
     expect(systemPolicy).toContain('Sou a assistente virtual da Demo.');
   });

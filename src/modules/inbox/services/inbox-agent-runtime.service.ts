@@ -3955,8 +3955,12 @@ export function factualReplyIsSupported(
     factualTokenSupport(normalizedReply, normalizedContext) < 0.35
   )
     return false;
-  return /\?|\b(entendi|certo|perfeito|obrigad[oa]|ol[aá]|oi|posso|vou transferir)\b/i.test(
-    reply,
+  // A reply quoting a registered price, time or date is grounded in itself.
+  return (
+    exactClaims.length > 0 ||
+    /\?|\b(entendi|certo|perfeito|obrigad[oa]|ol[aá]|oi|posso|vou transferir)\b/i.test(
+      reply,
+    )
   );
 }
 
@@ -3964,7 +3968,8 @@ function normalizeFactualText(value: string): string {
   return value
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/r\$\s*/g, 'r$ ');
 }
 
 function factualTokenSupport(reply: string, context: string): number {

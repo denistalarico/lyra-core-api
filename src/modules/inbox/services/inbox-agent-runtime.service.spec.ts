@@ -937,6 +937,19 @@ describe('InboxAgentRuntimeService safety contracts', () => {
     ).toBe(false);
   });
 
+  it('lets a plain answer quote a registered price, and only that one', () => {
+    const context = JSON.stringify({ price: 'R$ 174,93' }).toLowerCase();
+    expect(
+      factualReplyIsSupported(
+        'O frasco sai por R$174,93. A equipe continua por aqui.',
+        context,
+      ),
+    ).toBe(true);
+    expect(factualReplyIsSupported('O frasco sai por R$ 99,90.', context)).toBe(
+      false,
+    );
+  });
+
   it('lets a reply cite the times the server listed, and only those (AG7)', () => {
     const listed = JSON.stringify({
       agendaSlots: [
