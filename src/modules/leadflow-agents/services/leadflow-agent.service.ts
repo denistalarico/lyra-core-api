@@ -563,6 +563,7 @@ export class LeadFlowAgentService {
         input.inboundFilter !== undefined ||
         input.support !== undefined ||
         input.offerScope !== undefined ||
+        input.sharePrices !== undefined ||
         (this.isRecord(previous) && previous.mode === 'flow'))
     ) {
       throw new ForbiddenException(
@@ -653,13 +654,16 @@ export class LeadFlowAgentService {
     const offerScope =
       input.offerScope === undefined ? previous.offerScope : undefined;
     const support = input.support === undefined ? previous.support : undefined;
+    const sharePrices =
+      input.sharePrices === undefined ? previous.sharePrices : undefined;
     if (
       mode === undefined &&
       flow === undefined &&
       scope === undefined &&
       inboundFilter === undefined &&
       support === undefined &&
-      offerScope === undefined
+      offerScope === undefined &&
+      sharePrices === undefined
     )
       return;
     if (mode === 'flow' && input.flow === null) {
@@ -677,6 +681,7 @@ export class LeadFlowAgentService {
       ...(inboundFilter === undefined ? {} : { inboundFilter }),
       ...(support === undefined ? {} : { support }),
       ...(offerScope === undefined ? {} : { offerScope }),
+      ...(sharePrices === undefined ? {} : { sharePrices }),
     };
   }
 

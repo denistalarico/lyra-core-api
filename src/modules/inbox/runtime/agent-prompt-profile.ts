@@ -200,6 +200,10 @@ export function compileAgentRoleLayer(
   const audience = AUDIENCE[String(behavior.serviceAudience)];
   if (audience) lines.push(audience);
   lines.push(...scopeLines(profile));
+  if (profile.attendance?.sharePrices === false)
+    lines.push(
+      'Preços: este agente não informa preço, valor, faixa, "a partir de", desconto nem condição de pagamento, mesmo que apareça em outra parte do contexto ou na conversa. Se perguntarem, diga que o valor e as condições quem passa é uma pessoa da equipe e siga o atendimento; isso, sozinho, não é motivo para transferir antes da hora.',
+    );
   // The operator limited the offers this agent serves: companyContext already
   // lists only those, and anything else goes through the off-topic mechanism.
   if (profile.attendance?.offerScope?.length)
@@ -243,7 +247,7 @@ function scopeLines(profile: AgentPromptProfile): string[] {
     `Escopo: você atende ${own.join(', ')} e a conversa social (other).`,
     ...(flowReceivesSales(profile.type, scope, followsFlow)
       ? [
-          'Em sales_interest você recebe, não vende: não negocie nem dê desconto. Preço e descrição que estejam no contexto você informa; prazo, entrega ou condição que não estejam lá, diga que a equipe confirma. Depois siga o fluxo de atendimento. Não saber isso não é motivo para chamar uma pessoa antes da etapa de transferência do fluxo.',
+          `Em sales_interest você recebe, não vende: não negocie nem dê desconto. ${profile.attendance?.sharePrices === false ? 'A descrição que esteja no contexto você informa' : 'Preço e descrição que estejam no contexto você informa'}; prazo, entrega ou condição que não estejam lá, diga que a equipe confirma. Depois siga o fluxo de atendimento. Não saber isso não é motivo para chamar uma pessoa antes da etapa de transferência do fluxo.`,
         ]
       : []),
     'Fora do seu escopo, não atenda, não venda, não resolva e não prometa nada sobre o assunto:',

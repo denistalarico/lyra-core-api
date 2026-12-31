@@ -90,6 +90,11 @@ export type AgentAttendance = {
    * ignored at read time; when none is left the agent has no offers at all.
    */
   offerScope?: string[];
+  /**
+   * `false` = the team negotiates: the offers reach the agent without price.
+   * Absent = it may quote the registered price.
+   */
+  sharePrices?: boolean;
 };
 
 export const AGENT_ATTENDANCE_LIMITS = {
@@ -295,6 +300,11 @@ export function normalizeAgentAttendance(
       );
     if (offers.length) result.offerScope = offers;
   }
+  if (input.sharePrices !== undefined && input.sharePrices !== null) {
+    if (typeof input.sharePrices !== 'boolean')
+      throw new AgentAttendanceInvalidError('sharePrices must be a boolean.');
+    if (!input.sharePrices) result.sharePrices = false;
+  }
   if (input.scope !== undefined && input.scope !== null) {
     const scope = normalizeAgentScope(input.scope);
     if (scope) result.scope = scope;
@@ -316,7 +326,8 @@ export function normalizeAgentAttendance(
     result.scope ||
     result.inboundFilter ||
     result.support ||
-    result.offerScope
+    result.offerScope ||
+    result.sharePrices === false
   )
     result.version = 2;
   // Turning the flow on is the only moment it has to be whole: a saved flow
@@ -529,21 +540,38 @@ export function offerName(item: unknown): string | null {
 }
 
 /**
- * The company context as this agent sees it. With no `offerScope` it is the
- * very same object (nothing changes for an existing agent); with one, only
- * the selected offers that are still registered stay. A selection that no
- * longer matches anything leaves no offers, the same as a company without.
+ * The company context as this agent sees it. With nothing restricted it is the
+ * very same object; with `offerScope`, only the selected offers that are still
+ * registered stay (a selection that matches nothing leaves none, the same as a
+ * company without offers). With `sharePrices: false` the price never leaves
+ * the server, so the model cannot quote it.
  */
 export function scopeCompanyContext<T extends Record<string, unknown>>(
   context: T,
-  attendance: Pick<AgentAttendance, 'offerScope'> | null | undefined,
+  attendance:
+    | Pick<AgentAttendance, 'offerScope' | 'sharePrices'>
+    | null
+    | undefined,
 ): T {
   const scope = attendance?.offerScope;
-  if (!scope?.length) return context;
-  return {
-    ...context,
-    offers: registeredOffers(context).filter((offer) => scope.includes(offer)),
-  };
+  const hidePrices = attendance?.sharePrices === false;
+  if (!scope?.length && !hidePrices) return context;
+  let offers: unknown[] = Array.isArray(context.offers) ? context.offers : [];
+  if (scope?.length)
+    offers = offers.filter((item) => {
+      const name = offerName(item);
+      return name !== null && scope.includes(name);
+    });
+  if (hidePrices) offers = offers.map(withoutPrice);
+  return { ...context, offers };
+}
+
+function withoutPrice(offer: unknown): unknown {
+  if (!offer || typeof offer !== 'object' || Array.isArray(offer)) return offer;
+  const rest = { ...(offer as Record<string, unknown>) };
+  delete rest.price;
+  delete rest.value;
+  return rest;
 }
 
 /** The flow the runtime walks, or null when the agent works from text. */

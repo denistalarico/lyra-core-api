@@ -176,6 +176,13 @@ describe('products and services this agent serves', () => {
       offerScope: ['Corte'],
     });
     expect(scoped.offers).toEqual(['Corte']);
+    // The selected offer arrives whole, with its description and price.
+    expect(
+      scopeCompanyContext(
+        { offers: [{ name: 'Corte', price: 'R$ 60,00' }, { name: 'Barba' }] },
+        { offerScope: ['Corte'] },
+      ).offers,
+    ).toEqual([{ name: 'Corte', price: 'R$ 60,00' }]);
     expect(scoped.identity).toBe(FULL_CONTEXT.identity);
     expect(FULL_CONTEXT.offers).toEqual(['Corte', 'Coloração']);
   });
@@ -192,6 +199,20 @@ describe('products and services this agent serves', () => {
     expect(empty.offers).toEqual([]);
     // ...which is the "no offers" case: the agent admits it, never invents.
     expect(companyContextGapLines(empty)[0]).toContain('produtos e serviços');
+  });
+
+  it('never hands over the price when the team negotiates it', () => {
+    const context = {
+      offers: [{ name: 'Corte', description: 'Curto', price: 'R$ 60,00' }],
+    };
+    const hidden = scopeCompanyContext(context, { sharePrices: false });
+    expect(hidden.offers).toEqual([{ name: 'Corte', description: 'Curto' }]);
+    expect(context.offers[0].price).toBe('R$ 60,00');
+    expect(readAgentAttendance({ sharePrices: false })).toMatchObject({
+      version: 2,
+      sharePrices: false,
+    });
+    expect(readAgentAttendance({ sharePrices: true })).toBeNull();
   });
 
   it('only ever reads the offers of the context it was given (own company)', () => {
