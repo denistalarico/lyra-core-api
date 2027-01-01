@@ -65,6 +65,8 @@ import {
   CLIENT_AREA_ENABLED_ENV,
   isClientAreaEnabled,
 } from './client-area.config';
+import { AiCreditsModule } from '../ai-credits/ai-credits.module';
+import { ClientAreaAiCreditsController } from './controllers/client-area-ai-credits.controller';
 import { ClientAreaAuthController } from './controllers/client-area-auth.controller';
 import { ClientAreaDirectoryController } from './controllers/client-area-directory.controller';
 import { ClientAreaInvitationsController } from './controllers/client-area-invitations.controller';
@@ -115,6 +117,7 @@ const AGENCY_CONNECTION = 'agency';
  */
 @Module({
   imports: [
+    AiCreditsModule,
     CompanyLogoRegistryModule,
     ClientAreaSettingsRegistryModule,
     ClientAreaBridgeRegistryModule,
@@ -159,6 +162,7 @@ const AGENCY_CONNECTION = 'agency';
     ),
   ],
   controllers: [
+    ClientAreaAiCreditsController,
     ClientAreaProductSettingsController,
     ClientAreaSettingsRequestsController,
     ClientAreaSettingsInvitationsController,

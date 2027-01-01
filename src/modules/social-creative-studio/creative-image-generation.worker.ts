@@ -219,6 +219,7 @@ export class CreativeImageGenerationWorker {
     let retryAfterSeconds: number | null = null;
     const started = Date.now();
     let referenceCount = 0;
+    let spendKey: string | null = null;
     try {
       // AI-ECO-E0: revalidated at every attempt, before anything is spent.
       await this.assertAttemptAllowed(generation);
@@ -229,7 +230,7 @@ export class CreativeImageGenerationWorker {
       referenceCount = references.length;
       if (references.length && !(await this.markDispatchStarted(generation)))
         return; // lease lost before the stamp: nothing is dispatched
-      const spendKey = await this.reserveSpend(generation);
+      spendKey = await this.reserveSpend(generation);
       let result: ImageGenerationProviderResult;
       try {
         result = await this.provider.generate({
@@ -248,11 +249,11 @@ export class CreativeImageGenerationWorker {
           retryAfterSeconds = error.retryAfterSeconds;
           await this.recordAmbiguousAttempt(generation, error, started);
         }
-        await this.settleSpend(spendKey, usage, error);
+        await this.settleSpend(spendKey, generation, usage, error);
         throw this.sanitize(error);
       }
       usage = result.usage ?? null;
-      await this.settleSpend(spendKey, usage);
+      await this.settleSpend(spendKey, generation, usage);
       const checked = this.checkOutputs(result.outputs, generation.outputCount);
       for (const [index, output] of checked.entries())
         stored.push(await this.store(scope, generation, index, output));
@@ -261,9 +262,15 @@ export class CreativeImageGenerationWorker {
         // Lease lost while working: the generation belongs to someone else now.
         await this.compensate(scope, stored);
         this.report(generation, usage, started, 'lease_lost', referenceCount);
+        await this.spend.undelivered(spendKey, 'lease_lost');
         return;
       }
       this.report(generation, usage, started, 'completed', referenceCount);
+      await this.spend.deliver(
+        spendKey,
+        { images: stored.length },
+        this.creditEvidence(generation, usage),
+      );
     } catch (error) {
       // CS3.3.1: a cleanup error must not skip the terminal write — a paid
       // generation left in `processing` is revived when its lease expires
@@ -288,7 +295,77 @@ export class CreativeImageGenerationWorker {
         referenceCount,
         failure.code,
       );
+      await this.spend.undelivered(spendKey, failure.code);
     }
+  }
+
+  /**
+   * AI-ECO-E3.1 — credits of attempts a process did not settle, decided by the
+   * generation itself: completed by that attempt = delivered; past it, failed
+   * or queued again = not delivered; still running = untouched.
+   */
+  @Interval(60_000)
+  async recoverCredits(): Promise<void> {
+    if (!this.config.workerEnabled) return;
+    try {
+      const rows: Array<{
+        id: string;
+        delivered: boolean;
+        images: number;
+        generationId: string;
+        attempt: number;
+        model: string | null;
+      }> = await this.dataSource.query(
+        `SELECT r.spend_reservation_id AS id,
+                g.status = 'completed' AND g.attempts = a.attempt AS delivered,
+                (SELECT count(*)::int FROM social_creative_generation_outputs o
+                  WHERE o.generation_id = g.id) AS images,
+                g.id AS "generationId", a.attempt, g.model
+           FROM ai_credit_reservations r
+           JOIN ai_spend_reservations s ON s.id = r.spend_reservation_id
+           CROSS JOIN LATERAL (
+             SELECT split_part(s.reservation_key, ':', 3)::int AS attempt) a
+           JOIN social_creative_generations g
+             ON g.id::text = r.logical_id AND g.tenant_id = r.tenant_id
+            AND g.workspace_id = r.workspace_id
+            AND g.agency_client_id IS NOT DISTINCT FROM r.agency_client_id
+          WHERE r.status = 'reserved' AND r.note IS NULL
+            AND r.feature = 'social.image_generation'
+            AND s.reservation_key LIKE 'image:%'
+            AND (g.attempts > a.attempt OR g.status <> 'processing')
+          LIMIT 100`,
+      );
+      for (const row of rows)
+        if (row.delivered)
+          await this.spend.deliver(
+            row.id,
+            row.images > 0 ? { images: row.images } : {},
+            {
+              recovered: true,
+              generationId: row.generationId,
+              attempt: row.attempt,
+              model: row.model,
+            },
+          );
+        else await this.spend.undelivered(row.id, 'not_delivered');
+    } catch (error) {
+      this.logger.warn(
+        `creative credit recovery failed: ${(error as Error)?.name ?? typeof error}`,
+      );
+    }
+  }
+
+  private creditEvidence(
+    generation: CreativeGenerationEntity,
+    usage: ImageGenerationUsage | null,
+  ) {
+    return {
+      generationId: generation.id,
+      attempt: generation.attempts,
+      provider: this.provider.id,
+      model: usage?.model ?? this.config.imageModel,
+      usage: usage?.metrics ?? null,
+    };
   }
 
   /** AI-ECO-E2 — held before the call; null when nothing is paid (mock). */
@@ -314,6 +391,7 @@ export class CreativeImageGenerationWorker {
         estimateUsd: hasImagePrice(this.provider.id, model)
           ? creativeImageReserveUsd(generation.quality, generation.outputCount)
           : null,
+        units: { images: generation.outputCount },
         // The ledger row totals the generation: after a single attempt it is
         // this attempt's cost, and settles it if the capture is lost.
         ...(generation.attempts === 1
@@ -334,6 +412,7 @@ export class CreativeImageGenerationWorker {
   /** Captured when usage prices it; released only when proven unbilled. */
   private async settleSpend(
     reservationId: string | null,
+    generation: CreativeGenerationEntity,
     usage: ImageGenerationUsage | null,
     error?: unknown,
   ): Promise<void> {
@@ -344,8 +423,15 @@ export class CreativeImageGenerationWorker {
       metrics: usage?.metrics ?? null,
       occurredAt: new Date(),
     });
-    if (priced.status === 'known')
+    if (priced.status === 'known') {
+      // Per attempt: the ledger row only totals the whole generation.
+      await this.spend.receipt(
+        reservationId,
+        priced.amount,
+        this.creditEvidence(generation, usage),
+      );
       return this.spend.capture(reservationId, priced.amount);
+    }
     const unbilled =
       !usage &&
       error instanceof ImageGenerationProviderError &&

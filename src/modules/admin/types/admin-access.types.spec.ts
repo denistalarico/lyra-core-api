@@ -12,16 +12,19 @@ const READS = {
   users: 'admin.customers.users.read',
   audit: 'admin.audit.read',
   ip: 'admin.audit.ip.read',
+  credits: 'admin.ai_credits.read',
+  grant: 'admin.ai_credits.manage',
 } as const satisfies Record<string, PlatformAdminPermission>;
 
-// AD-02.3 approved matrix: [customers, products, users, audit, ip]
+// AD-02.3 approved matrix, plus the AI wallet (AI-ECO-E3.1):
+// [customers, products, users, audit, ip, credits, grant]
 const MATRIX: Record<PlatformAdminRoleKey, boolean[]> = {
-  super_admin: [true, true, true, true, true],
-  admin: [true, true, true, true, true],
-  support_admin: [true, true, true, false, false],
-  billing_admin: [true, true, false, false, false],
-  operations_admin: [true, true, false, true, true],
-  read_only: [true, true, false, true, false],
+  super_admin: [true, true, true, true, true, true, true],
+  admin: [true, true, true, true, true, true, true],
+  support_admin: [true, true, true, false, false, false, false],
+  billing_admin: [true, true, false, false, false, true, false],
+  operations_admin: [true, true, false, true, true, false, false],
+  read_only: [true, true, false, true, false, false, false],
 };
 
 describe('AD-02.3 role permission matrix', () => {
@@ -84,7 +87,11 @@ describe('AD-02.3 role permission matrix', () => {
           permission.endsWith('.read') &&
           !PLATFORM_ADMIN_ROLE_PERMISSIONS.read_only.includes(permission),
       ).sort(),
-    ).toEqual(['admin.audit.ip.read', 'admin.customers.users.read']);
+    ).toEqual([
+      'admin.ai_credits.read',
+      'admin.audit.ip.read',
+      'admin.customers.users.read',
+    ]);
   });
 
   it('never grants wildcards and only knows catalog permissions', () => {

@@ -90,6 +90,7 @@ describe('AdminAccessService', () => {
       'admin.internal_users.read',
       'admin.customers.read',
       'admin.products.read',
+      'admin.ai_credits.read',
     ]);
     expect(service.permissionsForRole('operations_admin')).toContain(
       'admin.audit.read',

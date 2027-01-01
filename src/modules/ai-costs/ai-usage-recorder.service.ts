@@ -4,6 +4,7 @@ import {
   AiCostLedgerService,
   type AiCostEntryInput,
 } from './ai-cost-ledger.service';
+import { creditUnits } from '../ai-credits/ai-credit-meter.service';
 import { AI_FEATURES, economicClassOf, type AiFeature } from './ai-features';
 import { findAiPrice, priceAiUsage } from './ai-price-catalog';
 import { boundAiRequest } from './ai-spend-estimate';
@@ -135,6 +136,7 @@ export class AiUsageRecorder {
           model,
           estimateUsd: bound.usd,
           ledgerSource: { type: 'provider_attempt', id: attempt.id },
+          units: bound.units,
         });
       } catch (error) {
         if (error instanceof AiSpendDeniedError) {
@@ -145,8 +147,12 @@ export class AiUsageRecorder {
       }
       let response: Response;
       try {
-        // Observing changes nothing about the request itself.
-        const outgoing = this.spend.enforcing ? bound.init : init;
+        // Observing changes nothing about the request itself; a debit by
+        // output token needs the ceiling it was held for.
+        const outgoing =
+          this.spend.enforcing || this.spend.meters(context)
+            ? bound.init
+            : init;
         response = await fetch(
           url,
           timeoutMs
@@ -191,6 +197,7 @@ export class AiUsageRecorder {
         context,
         attempts.map((attempt, index) => ({
           reservationId: attempt.reservationId,
+          delivered: succeeded && attempt === last,
           entry: this.entry(context, model, attempt, {
             sequence: index + 1,
             succeeded: succeeded && attempt === last,
@@ -210,16 +217,34 @@ export class AiUsageRecorder {
     context: AiUsageContext,
     attempts: Array<{
       reservationId: string | null;
+      delivered: boolean;
       entry: AiCostEntryInput;
     }>,
   ): Promise<void> {
     const work = (async () => {
-      for (const { reservationId, entry } of attempts) {
+      for (const { reservationId, delivered, entry } of attempts) {
         await this.persist(entry);
         // Settled even when the ledger could not be written.
         if (entry.cost.status === 'known')
           await this.spend.capture(reservationId, entry.cost.amount);
         else await this.spend.hold(reservationId, entry.cost.reason);
+        // Credits follow the result: only the attempt that delivered it.
+        if (delivered)
+          await this.spend.deliver(
+            reservationId,
+            creditUnits(entry.usage.metrics),
+            // The evidence of the debit, kept even if the ledger row was not.
+            {
+              costSource: { type: entry.sourceType, id: entry.sourceId },
+              provider: entry.provider,
+              model: entry.model,
+              usage: entry.usage.metrics,
+              cost: entry.cost,
+              httpStatus: entry.metadata?.httpStatus,
+              providerRequestId: entry.metadata?.providerRequestId,
+            },
+          );
+        else await this.spend.undelivered(reservationId, 'not_delivered');
       }
     })();
     await within(AI_BOOKKEEPING_DEADLINE_MS, work).catch((error: unknown) =>

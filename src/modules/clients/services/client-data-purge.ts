@@ -83,6 +83,10 @@ export const CLIENT_PURGE_INTELLIGENCE_TABLES = [
 const UNTOUCHED_TABLES = new Set([
   // Immutable cost ledger of the agency (UPDATE/DELETE guarded).
   'ai_operational_costs',
+  // AI spend control and credit ledger: the money and the beneficiary's
+  // credits outlive the client record (AI-ECO-E2/E3).
+  'ai_spend_reservations',
+  'ai_credit_reservations',
 ]);
 
 /** Agency-side records: the client link is cleared, the record stays. */

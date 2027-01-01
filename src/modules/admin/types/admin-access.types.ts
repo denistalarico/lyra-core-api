@@ -48,6 +48,8 @@ export const PLATFORM_ADMIN_PERMISSIONS = [
   'admin.customers.read',
   'admin.customers.users.read',
   'admin.products.read',
+  'admin.ai_credits.read',
+  'admin.ai_credits.manage',
 ] as const;
 
 export type PlatformAdminPermission =
@@ -119,6 +121,7 @@ export const PLATFORM_ADMIN_ROLE_PERMISSIONS: Readonly<
   billing_admin: [
     ...BASE_SPECIALIZED_PERMISSIONS,
     ...PLATFORM_READ_PERMISSIONS,
+    'admin.ai_credits.read',
   ],
   operations_admin: [
     ...BASE_SPECIALIZED_PERMISSIONS,

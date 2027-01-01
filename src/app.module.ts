@@ -58,6 +58,7 @@ import { PlatformPrivacyModule } from './modules/platform-privacy/platform-priva
 import { BrandKitModule } from './modules/brand-kit/brand-kit.module';
 import { LeadFlowAgendaModule } from './modules/leadflow-agenda/leadflow-agenda.module';
 import { AdminModule } from './modules/admin';
+import { AgencyAiCreditsModule } from './modules/ai-credits';
 import { IntelligenceAnalyticsModule } from './modules/intelligence-analytics/intelligence-analytics.module';
 import { SocialIntegrationsModule } from './modules/social-integrations';
 import { SocialChannelPreferencesModule } from './modules/social-channel-preferences/social-channel-preferences.module';
@@ -153,6 +154,7 @@ import { ClientAreaAgencyModule } from './modules/client-area/agency/client-area
     InboxSocialAdLookupModule,
     IntelligenceAnalyticsModule,
     AdminModule,
+    AgencyAiCreditsModule,
     SocialPlannerModule,
     SocialCampaignsModule,
     SocialCreativeStudioModule,

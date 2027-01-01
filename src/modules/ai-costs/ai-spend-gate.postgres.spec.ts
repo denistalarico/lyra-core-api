@@ -4,6 +4,7 @@ import { DataSource, type DataSourceOptions } from 'typeorm';
 import { getAgencyTypeOrmConfig } from '../../config/typeorm.config';
 import { CreateAiOperationalCosts1799000000000 } from '../../database/migrations/1799000000000-create-ai-operational-costs';
 import { CreateAiSpendReservations1808200000000 } from '../../database/migrations/1808200000000-create-ai-spend-reservations';
+import { CreateAiCreditWallet1808300000000 } from '../../database/migrations/1808300000000-create-ai-credit-wallet';
 import { describePostgresIntegration } from '../../testing/postgres-integration';
 import {
   AiCostLedgerService,
@@ -68,6 +69,8 @@ run('AI spend gate (real PostgreSQL)', () => {
     await migration.down(runner);
     await migration.up(runner);
     await migration.up(runner);
+    // The sweep also reads the E3 attempt receipts.
+    await new CreateAiCreditWallet1808300000000().up(runner);
     await runner.release();
     // Only the columns the access policy reads.
     await db.query(

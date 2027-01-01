@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { SettingsCryptoService } from '../../common/crypto/settings-crypto.service';
+import { AiCreditsModule } from '../ai-credits/ai-credits.module';
 import { FilesModule } from '../../common/files/files.module';
 import { AgencyUserSecuritySettingsEntity } from '../agency/entities/agency-auth.entities';
 import { AgencyClient } from '../clients/entities/agency-client.entity';
@@ -18,6 +19,7 @@ import { CompositeAdminIdentityGateway } from './adapters/composite-admin-identi
 import { PlatformAdminIdentityAdapter } from './adapters/platform-admin-identity.adapter';
 import { AdminIdentityGateway } from './contracts/admin-identity.gateway';
 import { AdminAccessController } from './controllers/admin-access.controller';
+import { AdminAiCreditsController } from './controllers/admin-ai-credits.controller';
 import { AdminAuditEventsController } from './controllers/admin-audit-events.controller';
 import { AdminAuthController } from './controllers/admin-auth.controller';
 import { AdminCustomersController } from './controllers/admin-customers.controller';
@@ -38,6 +40,7 @@ import { AdminAccessGuard } from './guards/admin-access.guard';
 import { AdminAuthenticationGuard } from './guards/admin-authentication.guard';
 import { AdminBrowserOriginGuard } from './guards/admin-browser-origin.guard';
 import { AdminAccessService } from './services/admin-access.service';
+import { AdminAiCreditsService } from './services/admin-ai-credits.service';
 import { AdminAuthRateLimitService } from './services/admin-auth-rate-limit.service';
 import { AdminAuthTokenService } from './services/admin-auth-token.service';
 import { AdminAuthService } from './services/admin-auth.service';
@@ -62,6 +65,7 @@ const AGENCY_CONNECTION = 'agency';
     FilesModule,
     JwtModule.register({}),
     EmailModule,
+    AiCreditsModule,
     TypeOrmModule.forFeature(
       [
         PlatformInternalAdminEntity,
@@ -90,6 +94,7 @@ const AGENCY_CONNECTION = 'agency';
     AdminCustomersController,
     AdminProductsController,
     AdminAuditEventsController,
+    AdminAiCreditsController,
   ],
   providers: [
     AgencyAdminIdentityAdapter,
@@ -106,6 +111,7 @@ const AGENCY_CONNECTION = 'agency';
     AdminAuditQueryService,
     AdminCustomersService,
     AdminProductsService,
+    AdminAiCreditsService,
     AdminAuthTokenService,
     AdminAuthRateLimitService,
     AdminAuthService,

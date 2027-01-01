@@ -2,6 +2,12 @@ import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, type EntityManager } from 'typeorm';
+import {
+  AiCreditMeter,
+  type AiCreditEvidence,
+  type AiCreditHold,
+} from '../ai-credits/ai-credit-meter.service';
+import type { AiCreditUnits } from '../ai-credits/ai-credit-rate-card';
 import { toScaled } from './ai-cost-money';
 import {
   AI_FEATURES,
@@ -33,6 +39,9 @@ export const AI_SPEND_DENIAL_MESSAGES = {
   duplicate_attempt: 'Esta operação de IA já foi enviada ao provedor.',
   control_unavailable:
     'O controle de consumo de IA está indisponível. Tente novamente.',
+  insufficient_credits: 'Não há créditos de IA suficientes para esta operação.',
+  credits_not_estimable:
+    'Não foi possível calcular o consumo de créditos desta operação.',
 } as const;
 
 export type AiSpendDenialReason = keyof typeof AI_SPEND_DENIAL_MESSAGES;
@@ -77,11 +86,15 @@ export type AiSpendRequest = {
   estimateUsd: string | null;
   /** The cost ledger row that will tell what this attempt cost. */
   ledgerSource?: { type: string; id: string };
+  /** Ceiling of what the attempt may consume, for a credit rate. */
+  units?: AiCreditUnits;
 };
 
 type Admission = {
   reason: AiSpendDenialReason | null;
   id: string | null;
+  /** The call must not be made. */
+  blocked: boolean;
 };
 
 export type AiSpendConfig = {
@@ -191,6 +204,10 @@ const COMMITTED_SQL = `
  * a late or repeated settlement can never touch another attempt.
  *
  * It adds to the module limits (Inbox, Orion, images); it replaces none.
+ *
+ * AI-ECO-E3.1: the same reservation holds the beneficiary's credits, when the
+ * feature has a rate and `AI_CREDITS_MODE=enforce` (off by default). Settling
+ * them is apart: `deliver` / `undelivered`, about the result, not the cost.
  */
 @Injectable()
 export class AiSpendGate {
@@ -200,10 +217,16 @@ export class AiSpendGate {
   constructor(
     @InjectDataSource('agency') private readonly dataSource: DataSource,
     private readonly access: AiSpendAccessPolicy,
+    private readonly credits?: AiCreditMeter,
   ) {}
 
   get enforcing(): boolean {
     return this.config.mode === 'enforce';
+  }
+
+  /** Is this operation debited from a wallet? */
+  meters(context: AiSpendRequest['context']): boolean {
+    return Boolean(this.credits?.rateFor(context));
   }
 
   /**
@@ -234,25 +257,27 @@ export class AiSpendGate {
       if (client) this.refuse('client_social_ai_unavailable', request);
     }
     const admission = { abandoned: false };
+    // A debit that cannot be held refuses too, whatever the USD mode.
+    const strict = this.enforcing || this.meters(context);
     try {
       if (!context.tenantId || !context.workspaceId) {
         this.note('context_missing', request);
-        if (this.enforcing) throw new AiSpendDeniedError('context_missing');
+        if (strict) throw new AiSpendDeniedError('context_missing');
         return null;
       }
-      const { reason, id } = await within(
-        AI_ADMISSION_DEADLINE_MS[this.config.mode],
-        this.admit(request, product, admission),
+      const { reason, id, blocked } = await within(
+        AI_ADMISSION_DEADLINE_MS[strict ? 'enforce' : 'observe'],
+        this.admit(request, product, admission, strict),
       );
       if (!reason) return id;
-      this.note(reason, request);
-      if (this.enforcing) throw new AiSpendDeniedError(reason);
+      this.note(reason, request, blocked);
+      if (blocked) throw new AiSpendDeniedError(reason);
       return id;
     } catch (error) {
       if (error instanceof AiSpendDeniedError) throw error;
       admission.abandoned = true;
       this.failed(error, request);
-      if (this.enforcing) throw new AiSpendDeniedError('control_unavailable');
+      if (strict) throw new AiSpendDeniedError('control_unavailable');
       return null;
     }
   }
@@ -287,6 +312,49 @@ export class AiSpendGate {
             SET status = 'released', note = $2, settled_at = now()
           WHERE id = $1 AND status IN ('reserved','held')`,
         [id, note.slice(0, 40)],
+      ),
+    );
+    // Not billed is not delivered either.
+    await this.undelivered(id, note);
+  }
+
+  /** The result reached its consumer: debit the credits held for it. */
+  async deliver(
+    id: string | null,
+    units: AiCreditUnits,
+    evidence: AiCreditEvidence,
+  ): Promise<void> {
+    // In any mode: what was held is settled even after the mode goes off.
+    if (!id || !this.credits) return;
+    await this.bounded(
+      'deliver',
+      id,
+      this.credits.deliver(id, { units, evidence }),
+    );
+  }
+
+  /** Nothing was delivered by this attempt: give its credits back. */
+  async undelivered(id: string | null, note: string): Promise<void> {
+    if (!id || !this.credits) return;
+    await this.bounded('undelivered', id, this.credits.undelivered(id, note));
+  }
+
+  /**
+   * What an asynchronous attempt cost, written apart from its settlement: if
+   * the capture is lost, the sweep takes it from here, attempt by attempt.
+   */
+  async receipt(
+    id: string | null,
+    amountUsd: string,
+    evidence: AiCreditEvidence,
+  ): Promise<void> {
+    await this.settle('receipt', id, (manager) =>
+      manager.query(
+        `INSERT INTO ai_attempt_receipts
+           (spend_reservation_id, cost_usd, evidence)
+         VALUES ($1, $2::numeric, $3)
+         ON CONFLICT (spend_reservation_id) DO NOTHING`,
+        [id, amountUsd, JSON.stringify(evidence)],
       ),
     );
   }
@@ -355,6 +423,15 @@ export class AiSpendGate {
             AND c.cost_status = 'known' AND c.provider_currency = 'USD'`,
       );
       await this.dataSource.query(
+        `UPDATE ai_spend_reservations AS r
+            SET status = 'captured', captured_usd = c.cost_usd,
+                overrun_usd = GREATEST(c.cost_usd - r.reserved_usd, 0),
+                note = 'from_receipt', settled_at = now()
+           FROM ai_attempt_receipts AS c
+          WHERE r.status IN ('reserved','held')
+            AND c.spend_reservation_id = r.id`,
+      );
+      await this.dataSource.query(
         `UPDATE ai_spend_reservations SET status = 'held', note = 'orphaned'
           WHERE status = 'reserved' AND expires_at < now()`,
       );
@@ -369,6 +446,7 @@ export class AiSpendGate {
     request: AiSpendRequest,
     product: AiProduct,
     admission: { abandoned: boolean },
+    strict: boolean,
   ): Promise<Admission> {
     const denied = await this.access.refusal({
       tenantId: request.context.tenantId,
@@ -378,7 +456,7 @@ export class AiSpendGate {
       const booked = await this.book(manager, request, denied);
       // Enforcing, nobody will make this call anymore: nothing is left held.
       // Observing, the call went on and a late row is still a true record.
-      if (this.enforcing && admission.abandoned)
+      if (strict && admission.abandoned)
         throw new Error('ai spend admission abandoned');
       return booked;
     });
@@ -401,9 +479,22 @@ export class AiSpendGate {
       [request.key],
     );
     // The row that exists keeps speaking for this attempt.
-    if (existing.length) return { reason: 'duplicate_attempt', id: null };
-    const reason =
+    if (existing.length)
+      return {
+        reason: 'duplicate_attempt',
+        id: null,
+        blocked: this.enforcing || this.meters(context),
+      };
+    const usd =
       denied ?? (await this.budgetRefusal(manager, request, economicClass));
+    // No credits are touched by an attempt the USD control already refuses.
+    const credit: AiCreditHold | null =
+      usd && this.enforcing
+        ? null
+        : ((await this.credits?.hold(manager, context, request.units)) ?? null);
+    const refusal = credit && 'refusal' in credit ? credit.refusal : null;
+    const reason = refusal ?? usd;
+    const blocked = Boolean(refusal) || Boolean(usd && this.enforcing);
     const [row]: Array<{ id: string }> = await manager.query(
       `INSERT INTO ai_spend_reservations
          (reservation_key, tenant_id, workspace_id, agency_client_id,
@@ -426,15 +517,16 @@ export class AiSpendGate {
         request.provider,
         request.model,
         this.config.mode,
-        reason && this.enforcing ? 'denied' : 'reserved',
+        blocked ? 'denied' : 'reserved',
         reason,
         request.estimateUsd,
         request.ledgerSource?.type ?? null,
         request.ledgerSource?.id ?? null,
       ],
     );
+    if (!blocked && credit && 'commit' in credit) await credit.commit(row.id);
     // A refused attempt leaves a record, never something to settle.
-    return { reason, id: reason && this.enforcing ? null : row.id };
+    return { reason, id: blocked ? null : row.id, blocked };
   }
 
   private async budgetRefusal(
@@ -496,6 +588,15 @@ export class AiSpendGate {
           `ai spend ${action} not persisted (${(error as Error)?.name ?? 'error'}) reservation=${id}`,
         );
       });
+    await this.bounded(action, id, work);
+  }
+
+  /** The answer waits for bookkeeping only so long; it goes on by itself. */
+  private async bounded(
+    action: string,
+    id: string,
+    work: Promise<unknown>,
+  ): Promise<void> {
     await within(AI_BOOKKEEPING_DEADLINE_MS, work).catch(() =>
       this.logger.warn(`ai spend ${action} still pending reservation=${id}`),
     );

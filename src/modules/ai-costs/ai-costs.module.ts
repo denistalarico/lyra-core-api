@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { AiCreditsModule } from '../ai-credits/ai-credits.module';
 import { AiCostLedgerService } from './ai-cost-ledger.service';
 import { AiSpendAccessPolicy } from './ai-spend-access.policy';
 import { AiSpendGate } from './ai-spend-gate.service';
@@ -12,7 +13,10 @@ import { AiOperationalCostEntity } from './entities';
  * to read. Neither direction ever reaches a provider's own tables.
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([AiOperationalCostEntity], 'agency')],
+  imports: [
+    TypeOrmModule.forFeature([AiOperationalCostEntity], 'agency'),
+    AiCreditsModule,
+  ],
   providers: [
     AiCostLedgerService,
     AiUsageRecorder,

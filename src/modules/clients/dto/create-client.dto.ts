@@ -1,6 +1,7 @@
 import {
   ArrayMaxSize,
   ArrayUnique,
+  Equals,
   IsArray,
   IsDateString,
   IsEnum,
@@ -58,8 +59,8 @@ export class CreateClientDto {
   @IsUUID()
   accountOwnerId?: string | null;
 
-  @IsOptional()
-  @IsUUID()
+  /** It names the client's AI credit wallet: no request chooses it. */
+  @Equals(undefined, { message: 'managedTenantId is assigned by the platform' })
   managedTenantId?: string | null;
 
   @IsOptional()

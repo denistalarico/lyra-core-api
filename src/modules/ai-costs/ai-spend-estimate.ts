@@ -1,4 +1,5 @@
 import pdfParse from 'pdf-parse';
+import type { AiCreditUnits } from '../ai-credits/ai-credit-rate-card';
 import type { AiFeature } from './ai-features';
 import {
   findAiPrice,
@@ -36,6 +37,8 @@ export type AiRequestBound = {
   usd: string | null;
   /** The request with its output ceiling; what `enforce` must send. */
   init: RequestInit;
+  /** The ceiling of each unit, for a credit rate. Absent = not bounded. */
+  units?: AiCreditUnits;
 };
 
 export async function boundAiRequest(input: {
@@ -52,7 +55,7 @@ export async function boundAiRequest(input: {
     const { body } = input.init;
     if (body instanceof FormData)
       return {
-        usd: boundAudio(price, body, input.audioSeconds),
+        ...boundAudio(price, body, input.audioSeconds),
         init: input.init,
       };
     if (typeof body !== 'string') return unbounded;
@@ -81,6 +84,7 @@ export async function boundAiRequest(input: {
     });
     return {
       usd: priced.status === 'known' ? priced.amount : null,
+      units: { input_tokens: tokens, output_tokens: output },
       init:
         typeof own === 'number'
           ? input.init
@@ -98,15 +102,18 @@ function boundAudio(
   price: AiPriceEntry,
   form: FormData,
   measuredSeconds: number | undefined,
-): string | null {
+): Pick<AiRequestBound, 'usd' | 'units'> {
   const file = form.get('file');
-  if (!price.perAudioMinute || !(file instanceof Blob)) return null;
+  if (!price.perAudioMinute || !(file instanceof Blob)) return { usd: null };
   const seconds =
     measuredSeconds ?? Math.ceil(file.size / MIN_AUDIO_BYTES_PER_SECOND);
   const priced = priceAiUsage(price, {
     audio_seconds: seconds * AUDIO_MARGIN,
   });
-  return priced.status === 'known' ? priced.amount : null;
+  return {
+    usd: priced.status === 'known' ? priced.amount : null,
+    units: { audio_seconds: seconds * AUDIO_MARGIN },
+  };
 }
 
 /**

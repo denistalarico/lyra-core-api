@@ -58,6 +58,12 @@ const permission: MetadataProjector = (value) =>
   isPlatformAdminPermission(value) ? value : undefined;
 const role: MetadataProjector = (value) =>
   isPlatformAdminRoleKey(value) ? value : undefined;
+const uuid: MetadataProjector = (value) =>
+  typeof value === 'string' && /^[0-9a-f-]{36}$/i.test(value)
+    ? value
+    : undefined;
+const integer: MetadataProjector = (value) =>
+  Number.isSafeInteger(value) ? (value as number) : undefined;
 
 /**
  * Public values come from administrative event producers and historical
@@ -114,6 +120,12 @@ const METADATA_PROJECTORS: Readonly<Record<string, MetadataProjector>> = {
   ]),
   method: oneOf(['authenticator', 'email']),
   changedFields: listOf(oneOf(['displayName'])),
+  // AI wallet. The free-text reason stays in the ledger's own statement.
+  operationId: uuid,
+  lotId: uuid,
+  reservationId: uuid,
+  credits: integer,
+  category: oneOf(['included', 'promotional', 'purchased']),
 };
 
 export type AdminAuditActorView = {

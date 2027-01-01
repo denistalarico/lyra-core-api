@@ -24,6 +24,10 @@ export function fakeAiUsage() {
 export function fakeAiSpend() {
   return {
     enforcing: false,
+    meters: jest.fn(() => false),
+    deliver: jest.fn(() => Promise.resolve()),
+    undelivered: jest.fn(() => Promise.resolve()),
+    receipt: jest.fn(() => Promise.resolve()),
     reserve: jest.fn(() => Promise.resolve('reservation' as string | null)),
     capture: jest.fn(() => Promise.resolve()),
     release: jest.fn(() => Promise.resolve()),
